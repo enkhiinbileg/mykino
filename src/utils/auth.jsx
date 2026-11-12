@@ -1,0 +1,1063 @@
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+} from "react";
+import { getSupabase } from "./supabase";
+
+const AuthContext = createContext(null);
+
+const OWNER_EMAILS = new Set(["artmongolian1@gmail.com"]);
+
+export function isOwnerEmail(email = "") {
+  return OWNER_EMAILS.has(String(email || "").trim().toLowerCase());
+}
+
+export const FALLBACK_PRICING_PLANS = [
+  {
+    id: "kat-plan-1m",
+    title: "1 Сар VIP",
+    price: 6000,
+    duration_value: 1,
+    duration_unit: "months",
+    features: [
+      "Бүх кино, драма, анимэ үзэх",
+      "1080p Full HD чанар",
+      "Зар сурталчилгаагүй",
+      "VIP цол тэмдэг",
+    ],
+    is_recommended: false,
+    order_index: 1,
+  },
+  {
+    id: "kat-plan-3m",
+    title: "3 Сар VIP",
+    price: 15000,
+    duration_value: 3,
+    duration_unit: "months",
+    features: [
+      "Бүх кино, драма, анимэ үзэх",
+      "1080p Full HD чанар",
+      "Зар сурталчилгаагүй",
+      "VIP цол тэмдэг",
+      "15% Хэмнэлттэй",
+    ],
+    is_recommended: true,
+    order_index: 2,
+  },
+  {
+    id: "kat-plan-1y",
+    title: "1 Жил VIP",
+    price: 50000,
+    duration_value: 1,
+    duration_unit: "years",
+    features: [
+      "Бүх кино, драма, анимэ бүтэн жил үзэх",
+      "1080p Full HD чанар",
+      "Зар сурталчилгаагүй",
+      "VIP цол тэмдэг",
+      "2 Сар үнэгүй",
+    ],
+    is_recommended: false,
+    order_index: 3,
+  },
+];
+
+function translateAuthError(msg = "") {
+  const m = String(msg).toLowerCase();
+  if (m.includes("invalid login credentials")) {
+    return "И-мэйл эсвэл нууц үг буруу байна.";
+  }
+  if (m.includes("email not confirmed")) {
+    return "Та и-мэйл хаягаа баталгаажуулаагүй байна. И-мэйлээ шалгана уу.";
+  }
+  if (
+    m.includes("user already registered") ||
+    m.includes("already been registered")
+  ) {
+    return "Энэ и-мэйл хаяг аль хэдийн бүртгэлтэй байна. Нэвтрэх хэсгээр орно уу.";
+  }
+  if (m.includes("password should be at least")) {
+    return "Нууц үг хамгийн багадаа 6 тэмдэгт байх ёстой.";
+  }
+  if (m.includes("rate limit") || m.includes("too many requests")) {
+    return "Хэт олон удаа оролдлоо. Түр хүлээгээд дахин оролдоно уу.";
+  }
+  if (m.includes("duplicate key") && m.includes("username")) {
+    return "Энэ хэрэглэгчийн нэр (username) бүртгэлтэй байна. Өөр нэр сонгоно уу.";
+  }
+  return msg || "Алдаа гарлаа. Дахин оролдоно уу.";
+}
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [configTick, setConfigTick] = useState(0);
+
+  useEffect(() => {
+    const onCfg = () => setConfigTick((t) => t + 1);
+    window.addEventListener("streambert:supabase-config-changed", onCfg);
+    return () =>
+      window.removeEventListener("streambert:supabase-config-changed", onCfg);
+  }, []);
+
+  const fetchProfile = useCallback(async (authUser) => {
+    if (!authUser?.id) {
+      setProfile(null);
+      return null;
+    }
+    const sb = getSupabase();
+    if (!sb) return null;
+
+    try {
+      // Read from KATDRAMA's dedicated `streambert_profiles` table
+      const { data, error } = await sb
+        .from("streambert_profiles")
+        .select("*")
+        .eq("id", authUser.id)
+        .maybeSingle();
+
+      if (!error && data) {
+        setProfile(data);
+        sb.from("streambert_profiles")
+          .update({ last_seen: new Date().toISOString() })
+          .eq("id", authUser.id)
+          .then(() => {})
+          .catch(() => {});
+        return data;
+      }
+
+      // First time logging into KATDRAMA -> create a fresh KATDRAMA profile with is_vip = false!
+      const meta = authUser.user_metadata || {};
+      const fallbackName =
+        meta.full_name ||
+        meta.name ||
+        (authUser.email ? authUser.email.split("@")[0] : "Хэрэглэгч");
+      const fallbackAvatar = meta.avatar_url || meta.picture || null;
+      const baseUsername = (
+        meta.username ||
+        (authUser.email ? authUser.email.split("@")[0] : "user")
+      )
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "");
+      const randomUniqueId = String(
+        Math.floor(10000000 + Math.random() * 90000000),
+      );
+      const isOwner = OWNER_EMAILS.has(
+        (authUser.email || "").trim().toLowerCase(),
+      );
+
+      const newRow = {
+        id: authUser.id,
+        email: authUser.email || null,
+        full_name: fallbackName,
+        avatar_url: fallbackAvatar,
+        username: baseUsername || `user_${randomUniqueId.slice(-4)}`,
+        unique_id: randomUniqueId,
+        is_vip: false,
+        vip_expiration: null,
+        is_admin: isOwner,
+        last_seen: new Date().toISOString(),
+      };
+
+      const { data: inserted } = await sb
+        .from("streambert_profiles")
+        .upsert(newRow, { onConflict: "id" })
+        .select("*")
+        .maybeSingle();
+
+      const resolved = inserted || newRow;
+      setProfile(resolved);
+      return resolved;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const sb = getSupabase();
+    if (!sb) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+
+    sb.auth
+      .getSession()
+      .then(async ({ data }) => {
+        if (!mounted) return;
+        const currentUser = data?.session?.user ?? null;
+        setUser(currentUser);
+        if (currentUser) {
+          await fetchProfile(currentUser);
+        } else {
+          setProfile(null);
+        }
+        if (mounted) setAuthLoading(false);
+      })
+      .catch(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      if (nextUser) {
+        fetchProfile(nextUser);
+      } else {
+        setProfile(null);
+      }
+      setAuthLoading(false);
+    });
+
+    return () => {
+      mounted = false;
+      sub?.subscription?.unsubscribe?.();
+    };
+  }, [fetchProfile, configTick]);
+
+  const refreshProfile = useCallback(async () => {
+    if (!user) return null;
+    return fetchProfile(user);
+  }, [user, fetchProfile]);
+
+  // ── Google OAuth Sign-In (works in both Web and Electron Desktop) ──────────
+  const signInWithGoogle = useCallback(async () => {
+    const sb = getSupabase();
+    if (!sb) {
+      return { ok: false, error: "Supabase холболт тохируулаагүй байна." };
+    }
+
+    try {
+      const isElectronPopup =
+        typeof window !== "undefined" &&
+        typeof window.electron?.openOAuthWindow === "function";
+
+      if (isElectronPopup) {
+        const redirectTo = "http://localhost:3000";
+        const { data, error } = await sb.auth.signInWithOAuth({
+          provider: "google",
+          options: {
+            redirectTo,
+            skipBrowserRedirect: true,
+            queryParams: {
+              prompt: "select_account",
+            },
+          },
+        });
+
+        if (error || !data?.url) {
+          return {
+            ok: false,
+            error: translateAuthError(
+              error?.message || "Google URL үүсгэж чадсангүй.",
+            ),
+          };
+        }
+
+        const popupRes = await window.electron.openOAuthWindow({
+          url: data.url,
+          redirectPrefix: redirectTo,
+        });
+
+        if (!popupRes?.ok) {
+          if (popupRes?.cancelled) {
+            return { ok: false, cancelled: true };
+          }
+          return {
+            ok: false,
+            error: popupRes?.error || "Google нэвтрэлт цуцлагдлаа.",
+          };
+        }
+
+        const cbUrl = popupRes.callbackUrl || "";
+        const hashIdx = cbUrl.indexOf("#");
+        const queryIdx = cbUrl.indexOf("?");
+        const hashParams =
+          hashIdx >= 0 ? new URLSearchParams(cbUrl.slice(hashIdx + 1)) : null;
+        const queryParams =
+          queryIdx >= 0
+            ? new URLSearchParams(
+                cbUrl.slice(queryIdx + 1, hashIdx >= 0 ? hashIdx : undefined),
+              )
+            : null;
+
+        const accessToken =
+          hashParams?.get("access_token") || queryParams?.get("access_token");
+        const refreshToken =
+          hashParams?.get("refresh_token") || queryParams?.get("refresh_token");
+        const code = queryParams?.get("code") || hashParams?.get("code");
+
+        if (accessToken && refreshToken) {
+          const { data: sessionData, error: sessionErr } =
+            await sb.auth.setSession({
+              access_token: accessToken,
+              refresh_token: refreshToken,
+            });
+          if (sessionErr) {
+            return { ok: false, error: translateAuthError(sessionErr.message) };
+          }
+          if (sessionData?.user) {
+            await fetchProfile(sessionData.user);
+          }
+          return { ok: true, user: sessionData?.user };
+        }
+
+        if (code) {
+          const { data: codeData, error: codeErr } =
+            await sb.auth.exchangeCodeForSession(code);
+          if (codeErr) {
+            return { ok: false, error: translateAuthError(codeErr.message) };
+          }
+          if (codeData?.user) {
+            await fetchProfile(codeData.user);
+          }
+          return { ok: true, user: codeData?.user };
+        }
+
+        return {
+          ok: false,
+          error: "Google нэвтрэх токен олдсонгүй. Дахин оролдоно уу.",
+        };
+      }
+
+      // Standard Web Browser OAuth redirect
+      const redirectTo =
+        typeof window !== "undefined" ? window.location.origin : undefined;
+      const { error } = await sb.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo,
+          queryParams: {
+            prompt: "select_account",
+          },
+        },
+      });
+
+      if (error) {
+        return { ok: false, error: translateAuthError(error.message) };
+      }
+      return { ok: true, redirecting: true };
+    } catch (err) {
+      return { ok: false, error: translateAuthError(err?.message) };
+    }
+  }, [fetchProfile]);
+
+  // ── Email & Password Sign-In ───────────────────────────────────────────────
+  const signInWithEmail = useCallback(
+    async (email, password) => {
+      const sb = getSupabase();
+      if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
+      try {
+        const { data, error } = await sb.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (error) {
+          return { ok: false, error: translateAuthError(error.message) };
+        }
+        if (data?.user) {
+          await fetchProfile(data.user);
+        }
+        return { ok: true, user: data?.user };
+      } catch (err) {
+        return { ok: false, error: translateAuthError(err?.message) };
+      }
+    },
+    [fetchProfile],
+  );
+
+  // ── Email & Password Sign-Up ───────────────────────────────────────────────
+  const signUpWithEmail = useCallback(
+    async ({ email, password, fullName = "", username = "" }) => {
+      const sb = getSupabase();
+      if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
+      try {
+        const cleanEmail = email.trim();
+        const cleanName = fullName.trim() || cleanEmail.split("@")[0];
+        const cleanUsername =
+          username
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_]/g, "") ||
+          `${cleanEmail.split("@")[0].toLowerCase().replace(/[^a-z0-9_]/g, "")}_${String(Date.now()).slice(-4)}`;
+
+        const { data, error } = await sb.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            data: {
+              full_name: cleanName,
+              username: cleanUsername,
+            },
+          },
+        });
+
+        if (error) {
+          return { ok: false, error: translateAuthError(error.message) };
+        }
+
+        if (data?.user && data.session) {
+          await fetchProfile(data.user);
+        }
+
+        return {
+          ok: true,
+          user: data?.user,
+          needsConfirmation: !data?.session,
+        };
+      } catch (err) {
+        return { ok: false, error: translateAuthError(err?.message) };
+      }
+    },
+    [fetchProfile],
+  );
+
+  // ── Password Reset ─────────────────────────────────────────────────────────
+  const resetPassword = useCallback(async (email) => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
+    try {
+      const redirectTo =
+        typeof window !== "undefined" ? window.location.origin : undefined;
+      const { error } = await sb.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo,
+      });
+      if (error) {
+        return { ok: false, error: translateAuthError(error.message) };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: translateAuthError(err?.message) };
+    }
+  }, []);
+
+  // ── Sign Out ───────────────────────────────────────────────────────────────
+  const signOut = useCallback(async () => {
+    const sb = getSupabase();
+    if (sb) {
+      try {
+        await sb.auth.signOut();
+      } catch {}
+    }
+    setUser(null);
+    setProfile(null);
+  }, []);
+
+  // ── Update Profile ─────────────────────────────────────────────────────────
+  const updateProfile = useCallback(
+    async (updates) => {
+      const sb = getSupabase();
+      if (!sb || !user?.id) {
+        return { ok: false, error: "Нэвтэрсэн хэрэглэгч олдсонгүй." };
+      }
+      try {
+        const payload = {
+          ...updates,
+          updated_at: new Date().toISOString(),
+        };
+        const { data, error } = await sb
+          .from("streambert_profiles")
+          .update(payload)
+          .eq("id", user.id)
+          .select("*")
+          .maybeSingle();
+
+        if (error) {
+          return { ok: false, error: translateAuthError(error.message) };
+        }
+        if (data) setProfile(data);
+        return { ok: true, profile: data };
+      } catch (err) {
+        return { ok: false, error: translateAuthError(err?.message) };
+      }
+    },
+    [user],
+  );
+
+  // ── Computed VIP & Role states (strictly from streambert_profiles) ─────────
+  const isVip = useMemo(() => {
+    if (!profile?.is_vip) return false;
+    if (!profile.vip_expiration) return true;
+    return new Date(profile.vip_expiration).getTime() > Date.now();
+  }, [profile]);
+
+  const isNsfwVip = false;
+
+  const vipDaysLeft = useMemo(() => {
+    if (!isVip) return 0;
+    if (!profile?.vip_expiration) return null;
+    const diffMs = new Date(profile.vip_expiration).getTime() - Date.now();
+    return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+  }, [isVip, profile]);
+
+  const isOwner = useMemo(() => isOwnerEmail(user?.email), [user]);
+
+  const isAdmin = useMemo(
+    () => isOwner || Boolean(profile?.is_admin),
+    [isOwner, profile],
+  );
+
+  const value = useMemo(
+    () => ({
+      user,
+      profile,
+      authLoading,
+      isVip,
+      isNsfwVip,
+      vipDaysLeft,
+      isAdmin,
+      isOwner,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      resetPassword,
+      signOut,
+      updateProfile,
+      refreshProfile,
+    }),
+    [
+      user,
+      profile,
+      authLoading,
+      isVip,
+      isNsfwVip,
+      vipDaysLeft,
+      isAdmin,
+      isOwner,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      resetPassword,
+      signOut,
+      updateProfile,
+      refreshProfile,
+    ],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used inside <AuthProvider>");
+  }
+  return ctx;
+}
+
+// ── KATDRAMA VIP & Pricing Plans DB Helpers (streambert_* tables) ───────────
+
+export async function fetchPricingPlans() {
+  const sb = getSupabase();
+  if (!sb) return FALLBACK_PRICING_PLANS;
+  try {
+    const { data, error } = await sb
+      .from("streambert_pricing_plans")
+      .select("*")
+      .order("order_index", { ascending: true });
+    if (error || !Array.isArray(data) || data.length === 0) {
+      return FALLBACK_PRICING_PLANS;
+    }
+    return data;
+  } catch {
+    return FALLBACK_PRICING_PLANS;
+  }
+}
+
+export async function fetchUserPayments(userId) {
+  const sb = getSupabase();
+  if (!sb || !userId) return [];
+  try {
+    const [grantsRes, qpayRes] = await Promise.all([
+      sb
+        .from("streambert_vip_grants")
+        .select("*")
+        .eq("user_id", userId)
+        .order("granted_at", { ascending: false })
+        .limit(10),
+      sb
+        .from("payments")
+        .select("id, amount, status, transaction_id, plan_id, created_at")
+        .eq("user_id", userId)
+        .eq("access_type", "katdrama_vip")
+        .eq("status", "pending")
+        .order("created_at", { ascending: false })
+        .limit(5),
+    ]);
+
+    const grants = Array.isArray(grantsRes.data)
+      ? grantsRes.data.map((row) => ({
+          id: `grant-${row.id}`,
+          amount: row.price,
+          package_type: row.package_type,
+          duration_days: row.duration_days,
+          status: "completed",
+          created_at: row.granted_at,
+        }))
+      : [];
+
+    const pendingQpay = Array.isArray(qpayRes.data)
+      ? qpayRes.data.map((row) => ({
+          id: `qpay-${row.id}`,
+          amount: row.amount,
+          package_type: `QPay (${row.transaction_id || "Нэхэмжлэх"})`,
+          status: row.status,
+          created_at: row.created_at,
+        }))
+      : [];
+
+    return [...pendingQpay, ...grants]
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+async function callLocalQpayApi(endpoint, payload, sb) {
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (sb) {
+      const { data: sessionData } = await sb.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload || {}),
+    });
+    const ct = res.headers.get("content-type") || "";
+    if (!ct.includes("application/json")) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function checkQpayStatus() {
+  const sb = getSupabase();
+  if (sb) {
+    try {
+      const { data, error } = await sb.functions.invoke("qpay", {
+        body: { action: "status" },
+      });
+      if (!error && data?.configured) {
+        return { ...data, mode: "edge" };
+      }
+    } catch {}
+  }
+
+  const localRes = await callLocalQpayApi("/api/qpay/status", {}, sb);
+  if (localRes?.configured) {
+    return localRes;
+  }
+  return { ok: true, configured: false };
+}
+
+export async function createQpayInvoice(planId) {
+  const sb = getSupabase();
+  if (!sb) {
+    return { ok: false, error: "Supabase холболт тохируулаагүй байна." };
+  }
+
+  let edgeErrBody = null;
+  try {
+    const { data, error } = await sb.functions.invoke("qpay", {
+      body: { action: "create_invoice", planId },
+    });
+    if (!error && data?.ok) {
+      return data;
+    }
+    if (error) {
+      try {
+        edgeErrBody = await error.context?.json?.();
+      } catch {}
+    } else if (data) {
+      edgeErrBody = data;
+    }
+  } catch {}
+
+  if (!edgeErrBody || edgeErrBody.notConfigured) {
+    const localData = await callLocalQpayApi(
+      "/api/qpay/create",
+      { planId },
+      sb,
+    );
+    if (localData) return localData;
+  }
+
+  return (
+    edgeErrBody || {
+      ok: false,
+      error: "QPay нэхэмжлэх үүсгэж чадсангүй.",
+    }
+  );
+}
+
+export async function checkQpayPayment({ paymentId, qpayInvoiceId }) {
+  const sb = getSupabase();
+  if (!sb) return { ok: false, paid: false, error: "Supabase холболт алга." };
+
+  let edgeErrBody = null;
+  try {
+    const { data, error } = await sb.functions.invoke("qpay", {
+      body: { action: "check_payment", paymentId, qpayInvoiceId },
+    });
+    if (!error && data?.ok) {
+      return data;
+    }
+    if (error) {
+      try {
+        edgeErrBody = await error.context?.json?.();
+      } catch {}
+    } else if (data) {
+      edgeErrBody = data;
+    }
+  } catch {}
+
+  if (!edgeErrBody || edgeErrBody.notConfigured) {
+    const localData = await callLocalQpayApi(
+      "/api/qpay/check",
+      { paymentId, qpayInvoiceId },
+      sb,
+    );
+    if (localData) return localData;
+  }
+
+  return (
+    edgeErrBody || {
+      ok: false,
+      paid: false,
+      error: "QPay төлбөр шалгахад алдаа гарлаа.",
+    }
+  );
+}
+
+export async function adminSearchUsers(opts = "") {
+  const sb = getSupabase();
+  if (!sb) return [];
+  const options =
+    typeof opts === "string" ? { query: opts } : opts || {};
+  const q = String(options.query || "").trim();
+  const sortBy = options.sortBy || "created_at";
+  const limit = Number(options.limit) || 60;
+
+  try {
+    const validSortColumns = new Set([
+      "created_at",
+      "last_seen",
+      "vip_expiration",
+      "updated_at",
+    ]);
+    const sortCol = validSortColumns.has(sortBy) ? sortBy : "created_at";
+
+    let builder = sb
+      .from("streambert_profiles")
+      .select(
+        "id, email, username, full_name, avatar_url, unique_id, is_vip, vip_expiration, is_admin, last_seen, created_at, updated_at",
+      )
+      .order(sortCol, { ascending: false, nullsFirst: false })
+      .limit(limit);
+
+    if (q) {
+      builder = builder.or(
+        `email.ilike.%${q}%,username.ilike.%${q}%,full_name.ilike.%${q}%,unique_id.ilike.%${q}%`,
+      );
+    }
+
+    const { data, error } = await builder;
+    if (error || !Array.isArray(data)) return [];
+    return data;
+  } catch {
+    return [];
+  }
+}
+
+export async function adminFetchUserStats() {
+  const sb = getSupabase();
+  const empty = {
+    totalUsers: 0,
+    activeVipCount: 0,
+    expiringSoonCount: 0,
+    expiredVipCount: 0,
+    adminCount: 0,
+  };
+  if (!sb) return empty;
+
+  try {
+    const { data, error } = await sb
+      .from("streambert_profiles")
+      .select("id, email, is_vip, vip_expiration, is_admin");
+
+    if (error || !Array.isArray(data)) return empty;
+
+    const now = Date.now();
+    const soonThresholdMs = 5 * 24 * 60 * 60 * 1000;
+    let activeVipCount = 0;
+    let expiringSoonCount = 0;
+    let expiredVipCount = 0;
+    let adminCount = 0;
+
+    for (const row of data) {
+      const expTime = row.vip_expiration
+        ? new Date(row.vip_expiration).getTime()
+        : null;
+      const isActiveVip =
+        Boolean(row.is_vip) && (expTime === null || expTime > now);
+      const isExpired =
+        (Boolean(row.is_vip) && expTime !== null && expTime <= now) ||
+        (!row.is_vip && expTime !== null && expTime <= now);
+
+      if (isActiveVip) {
+        activeVipCount++;
+        if (expTime !== null && expTime - now <= soonThresholdMs) {
+          expiringSoonCount++;
+        }
+      } else if (isExpired) {
+        expiredVipCount++;
+      }
+
+      if (row.is_admin || isOwnerEmail(row.email)) {
+        adminCount++;
+      }
+    }
+
+    return {
+      totalUsers: data.length,
+      activeVipCount,
+      expiringSoonCount,
+      expiredVipCount,
+      adminCount,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export async function adminGrantVip({
+  targetUser,
+  plan = null,
+  adminUserId,
+  customDays = null,
+  isLifetime = false,
+  customExpirationDate = null,
+  note = "",
+}) {
+  const sb = getSupabase();
+  if (!sb || !targetUser?.id) {
+    return { ok: false, error: "Хэрэглэгч сонгогдоогүй байна." };
+  }
+
+  try {
+    const currentExp = targetUser.vip_expiration;
+    const baseDate =
+      targetUser.is_vip &&
+      currentExp &&
+      new Date(currentExp).getTime() > Date.now()
+        ? new Date(currentExp)
+        : new Date();
+
+    let durationDays = 30;
+    let newExp = null;
+    let baseTitle = "";
+    let grantPrice = 0;
+
+    if (isLifetime) {
+      newExp = null;
+      durationDays = 36500;
+      baseTitle = "♾️ Хугацаагүй VIP";
+      grantPrice = 0;
+    } else if (customExpirationDate) {
+      const parsedDate = new Date(customExpirationDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        return { ok: false, error: "Огноо буруу байна." };
+      }
+      // Set to end of that day
+      parsedDate.setHours(23, 59, 59, 999);
+      newExp = parsedDate.toISOString();
+      durationDays = Math.max(
+        1,
+        Math.ceil((parsedDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
+      );
+      baseTitle = `VIP (${parsedDate.toLocaleDateString("mn-MN")} хүртэл)`;
+      grantPrice = 0;
+    } else if (customDays && Number(customDays) > 0) {
+      durationDays = Math.max(1, Math.round(Number(customDays)));
+      newExp = new Date(
+        baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
+      ).toISOString();
+      baseTitle = `${durationDays} хоног VIP`;
+      grantPrice = 0;
+    } else {
+      if (plan) {
+        if (plan.duration_unit === "years") {
+          durationDays = (Number(plan.duration_value) || 1) * 365;
+        } else if (plan.duration_unit === "months") {
+          durationDays = (Number(plan.duration_value) || 1) * 30;
+        } else {
+          durationDays = Number(plan.duration_value) || 30;
+        }
+        baseTitle = plan.title || `${durationDays} хоног VIP`;
+        grantPrice = Number(plan.price) || 0;
+      } else {
+        durationDays = 30;
+        baseTitle = "30 хоног VIP";
+      }
+      newExp = new Date(
+        baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
+      ).toISOString();
+    }
+
+    const cleanNote = String(note || "").trim();
+    const packageLabel = cleanNote ? `${baseTitle} • ${cleanNote}` : baseTitle;
+
+    const profileUpdates = {
+      is_vip: true,
+      vip_expiration: newExp,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: updatedProfile, error: updateErr } = await sb
+      .from("streambert_profiles")
+      .update(profileUpdates)
+      .eq("id", targetUser.id)
+      .select("*")
+      .maybeSingle();
+
+    if (updateErr) {
+      return { ok: false, error: updateErr.message };
+    }
+
+    await sb
+      .from("streambert_vip_grants")
+      .insert({
+        user_id: targetUser.id,
+        granted_by: adminUserId || targetUser.id,
+        package_type: packageLabel,
+        price: grantPrice,
+        duration_days: durationDays,
+      })
+      .then(() => {})
+      .catch(() => {});
+
+    return {
+      ok: true,
+      profile: updatedProfile || { ...targetUser, ...profileUpdates },
+      newExpiration: newExp,
+      packageTitle: packageLabel,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || "VIP эрх олгоход алдаа гарлаа." };
+  }
+}
+
+export async function adminRevokeVip(targetUserId) {
+  const sb = getSupabase();
+  if (!sb || !targetUserId) return { ok: false, error: "Хэрэглэгч олдсонгүй." };
+  try {
+    const { data, error } = await sb
+      .from("streambert_profiles")
+      .update({
+        is_vip: false,
+        vip_expiration: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", targetUserId)
+      .select("*")
+      .maybeSingle();
+
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, profile: data };
+  } catch (err) {
+    return { ok: false, error: err?.message || "VIP цуцлахад алдаа гарлаа." };
+  }
+}
+
+export async function adminToggleAdminRole({ targetUser, makeAdmin }) {
+  const sb = getSupabase();
+  if (!sb || !targetUser?.id) {
+    return { ok: false, error: "Хэрэглэгч сонгогдоогүй байна." };
+  }
+  if (!makeAdmin && isOwnerEmail(targetUser.email)) {
+    return {
+      ok: false,
+      error: "Үндсэн эзэмшигчийн (Owner) админ эрхийг цуцлах боломжгүй.",
+    };
+  }
+
+  try {
+    const { data, error } = await sb
+      .from("streambert_profiles")
+      .update({
+        is_admin: Boolean(makeAdmin),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", targetUser.id)
+      .select("*")
+      .maybeSingle();
+
+    if (error) return { ok: false, error: error.message };
+    return {
+      ok: true,
+      profile: data || { ...targetUser, is_admin: Boolean(makeAdmin) },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || "Админ эрх өөрчлөхөд алдаа гарлаа.",
+    };
+  }
+}
+
+export async function adminFetchVipGrantsHistory(limit = 50) {
+  const sb = getSupabase();
+  if (!sb) return [];
+
+  try {
+    const { data: grants, error } = await sb
+      .from("streambert_vip_grants")
+      .select("*")
+      .order("granted_at", { ascending: false })
+      .limit(limit);
+
+    if (error || !Array.isArray(grants) || grants.length === 0) return [];
+
+    const userIds = Array.from(
+      new Set(
+        grants
+          .flatMap((g) => [g.user_id, g.granted_by])
+          .filter(Boolean),
+      ),
+    );
+
+    let profileMap = {};
+    if (userIds.length > 0) {
+      const { data: profiles } = await sb
+        .from("streambert_profiles")
+        .select("id, email, username, full_name, avatar_url, unique_id")
+        .in("id", userIds);
+
+      if (Array.isArray(profiles)) {
+        for (const p of profiles) {
+          profileMap[p.id] = p;
+        }
+      }
+    }
+
+    return grants.map((g) => ({
+      ...g,
+      targetUser: profileMap[g.user_id] || null,
+      grantedByUser: profileMap[g.granted_by] || null,
+    }));
+  } catch {
+    return [];
+  }
+}

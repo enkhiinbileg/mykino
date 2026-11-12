@@ -1,0 +1,16 @@
+{
+  "functions": {
+    "api/ai/gemini.js": {
+      "maxDuration": 60
+    },
+    "api/subtitles/fetch-source.js": {
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/|assets/|subtitles/|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

@@ -1,0 +1,561 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
+const FALLBACK_PLANS: Record<
+  string,
+  {
+    id: string;
+    title: string;
+    price: number;
+    duration_value: number;
+    duration_unit: string;
+  }
+> = {
+  "kat-plan-1m": {
+    id: "kat-plan-1m",
+    title: "1 Сар VIP",
+    price: 6000,
+    duration_value: 1,
+    duration_unit: "months",
+  },
+  "kat-plan-3m": {
+    id: "kat-plan-3m",
+    title: "3 Сар VIP",
+    price: 15000,
+    duration_value: 3,
+    duration_unit: "months",
+  },
+  "kat-plan-1y": {
+    id: "kat-plan-1y",
+    title: "1 Жил VIP",
+    price: 50000,
+    duration_value: 1,
+    duration_unit: "years",
+  },
+};
+
+let cachedQpayToken: string | null = null;
+let cachedQpayExpiry = 0;
+
+function jsonResponse(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function getDurationDays(plan: {
+  duration_value?: number | null;
+  duration_unit?: string | null;
+}) {
+  const val = Number(plan?.duration_value) || 1;
+  if (plan?.duration_unit === "years") return val * 365;
+  if (plan?.duration_unit === "months") return val * 30;
+  return val;
+}
+
+function getQpayConfig() {
+  const username = (
+    Deno.env.get("QPAY_CLIENT_ID") ||
+    Deno.env.get("QPAY_USERNAME") ||
+    ""
+  ).trim();
+  const password = (
+    Deno.env.get("QPAY_CLIENT_SECRET") ||
+    Deno.env.get("QPAY_PASSWORD") ||
+    ""
+  ).trim();
+  const invoiceCode = (Deno.env.get("QPAY_INVOICE_CODE") || "").trim();
+  const baseUrl = (
+    Deno.env.get("QPAY_BASE_URL") || "https://merchant.qpay.mn/v2"
+  )
+    .trim()
+    .replace(/\/+$/, "");
+
+  return {
+    username,
+    password,
+    invoiceCode,
+    baseUrl,
+    configured: Boolean(username && password && invoiceCode),
+  };
+}
+
+async function getQpayToken(cfg: ReturnType<typeof getQpayConfig>) {
+  const now = Date.now();
+  if (cachedQpayToken && cachedQpayExpiry > now + 30_000) {
+    return cachedQpayToken;
+  }
+
+  const basic = btoa(`${cfg.username}:${cfg.password}`);
+  const res = await fetch(`${cfg.baseUrl}/auth/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/json",
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    throw new Error(
+      data?.message || data?.error || `QPay auth failed (${res.status})`,
+    );
+  }
+  cachedQpayToken = data.access_token as string;
+  const expiresSec = Number(data?.expires_in) || 3600;
+  // QPay sometimes returns unix epoch or duration seconds
+  cachedQpayExpiry =
+    expiresSec > 1_000_000_000 ? expiresSec * 1000 : now + expiresSec * 1000;
+  return cachedQpayToken;
+}
+
+function isQpayDataPaid(
+  data: Record<string, unknown>,
+  expectedAmount: number,
+) {
+  if (!data) return { isPaid: false, qpayPaymentId: null };
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const paidRow = rows.find((r: Record<string, unknown>) => {
+    const s = String(
+      r?.payment_status || r?.status || r?.payment_state || "",
+    ).toUpperCase();
+    return s === "PAID" || s === "SUCCESS" || s === "COMPLETED";
+  }) as Record<string, unknown> | undefined;
+
+  if (paidRow) {
+    return {
+      isPaid: true,
+      qpayPaymentId: paidRow?.payment_id ? String(paidRow.payment_id) : null,
+    };
+  }
+
+  const topStatus = String(
+    data.payment_status || data.status || data.payment_state || "",
+  ).toUpperCase();
+  if (["PAID", "SUCCESS", "COMPLETED"].includes(topStatus)) {
+    return { isPaid: true, qpayPaymentId: null };
+  }
+
+  const paidAmount = Number(data.paid_amount || 0);
+  if (Number(data.count || 0) > 0 && paidAmount >= expectedAmount) {
+    return { isPaid: true, qpayPaymentId: null };
+  }
+
+  return { isPaid: false, qpayPaymentId: null };
+}
+
+async function checkQpayInvoiceStatus(
+  cfg: ReturnType<typeof getQpayConfig>,
+  token: string,
+  qpayInvoiceId: string,
+  expectedAmount: number,
+) {
+  const res = await fetch(`${cfg.baseUrl}/payment/check`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      object_type: "INVOICE",
+      object_id: qpayInvoiceId,
+      offset: { page_number: 1, page_size: 100 },
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      String(data?.message || `QPay check failed (${res.status})`),
+    );
+  }
+
+  const status = isQpayDataPaid(data, expectedAmount);
+  return {
+    isPaid: status.isPaid,
+    qpayPaymentId: status.qpayPaymentId,
+    paidAmount: Number(data?.paid_amount || 0),
+    raw: data,
+  };
+}
+
+async function resolvePlan(
+  adminDb: ReturnType<typeof createClient>,
+  planId: string,
+) {
+  if (FALLBACK_PLANS[planId]) {
+    return FALLBACK_PLANS[planId];
+  }
+  const { data } = await adminDb
+    .from("streambert_pricing_plans")
+    .select("*")
+    .eq("id", planId)
+    .maybeSingle();
+  return data || null;
+}
+
+async function fulfillKatdramaPayment(
+  adminDb: ReturnType<typeof createClient>,
+  payment: {
+    id: string;
+    user_id: string;
+    plan_id: string;
+    amount: number;
+    status: string;
+  },
+) {
+  const { data: claimed, error: claimErr } = await adminDb
+    .from("payments")
+    .update({
+      status: "completed",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", payment.id)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+
+  if (claimErr || !claimed) {
+    const { data: prof } = await adminDb
+      .from("streambert_profiles")
+      .select("vip_expiration")
+      .eq("id", payment.user_id)
+      .maybeSingle();
+    return { granted: false, newExpiration: prof?.vip_expiration || null };
+  }
+
+  const plan = await resolvePlan(adminDb, String(payment.plan_id || ""));
+  const durationDays = plan ? getDurationDays(plan) : 30;
+  const planTitle = plan?.title || `${durationDays} хоног VIP`;
+
+  const { data: profile } = await adminDb
+    .from("streambert_profiles")
+    .select("id, is_vip, vip_expiration")
+    .eq("id", payment.user_id)
+    .maybeSingle();
+
+  const currentExp = profile?.vip_expiration;
+  const baseDate =
+    profile?.is_vip &&
+    currentExp &&
+    new Date(currentExp).getTime() > Date.now()
+      ? new Date(currentExp)
+      : new Date();
+
+  const newExp = new Date(
+    baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  await adminDb
+    .from("streambert_profiles")
+    .update({
+      is_vip: true,
+      vip_expiration: newExp,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", payment.user_id);
+
+  await adminDb.from("streambert_vip_grants").insert({
+    user_id: payment.user_id,
+    granted_by: payment.user_id,
+    package_type: `${planTitle} (QPay)`,
+    price: Number(payment.amount) || 0,
+    duration_days: durationDays,
+  });
+
+  return { granted: true, newExpiration: newExp, planTitle };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+  const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const adminDb = createClient(supabaseUrl, supabaseServiceKey);
+  const qpayCfg = getQpayConfig();
+
+  const url = new URL(req.url);
+  const queryAction = url.searchParams.get("action");
+
+  if (queryAction === "callback") {
+    const invoiceNo =
+      url.searchParams.get("invoice_no") ||
+      url.searchParams.get("sender_invoice_no") ||
+      "";
+    if (!invoiceNo || !qpayCfg.configured) {
+      return new Response("SUCCESS", { status: 200, headers: corsHeaders });
+    }
+
+    try {
+      const { data: payment } = await adminDb
+        .from("payments")
+        .select("*")
+        .eq("transaction_id", invoiceNo)
+        .eq("access_type", "katdrama_vip")
+        .maybeSingle();
+
+      if (payment && payment.status === "pending" && payment.qpay_invoice_id) {
+        const token = await getQpayToken(qpayCfg);
+        const status = await checkQpayInvoiceStatus(
+          qpayCfg,
+          token,
+          payment.qpay_invoice_id,
+          Number(payment.amount),
+        );
+        if (status.isPaid) {
+          await fulfillKatdramaPayment(adminDb, payment);
+        }
+      }
+    } catch (err) {
+      console.error("QPay callback error:", err);
+    }
+
+    return new Response("SUCCESS", { status: 200, headers: corsHeaders });
+  }
+
+  let body: Record<string, unknown> = {};
+  if (req.method === "POST") {
+    body = await req.json().catch(() => ({}));
+  }
+
+  const action = String(body.action || queryAction || "");
+
+  if (action === "status") {
+    return jsonResponse({
+      ok: true,
+      configured: qpayCfg.configured,
+    });
+  }
+
+  const authHeader = req.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return jsonResponse({ ok: false, error: "Нэвтрэх шаардлагатай." }, 401);
+  }
+
+  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const {
+    data: { user },
+    error: authErr,
+  } = await userClient.auth.getUser();
+
+  if (authErr || !user) {
+    return jsonResponse(
+      { ok: false, error: "Хэрэглэгчийн эрх баталгаажсангүй." },
+      401,
+    );
+  }
+
+  if (!qpayCfg.configured) {
+    return jsonResponse(
+      {
+        ok: false,
+        notConfigured: true,
+        error:
+          "QPay Merchant API түлхүүрүүд (QPAY_CLIENT_ID, QPAY_CLIENT_SECRET, QPAY_INVOICE_CODE) Supabase дээр тохируулагдаагүй байна.",
+      },
+      400,
+    );
+  }
+
+  if (action === "create_invoice") {
+    const planId = String(body.planId || "");
+    if (!planId) {
+      return jsonResponse({ ok: false, error: "VIP багц сонгоно уу." }, 400);
+    }
+
+    const plan = await resolvePlan(adminDb, planId);
+    if (!plan) {
+      return jsonResponse(
+        { ok: false, error: "Сонгосон багц олдсонгүй." },
+        404,
+      );
+    }
+
+    const { data: profile } = await adminDb
+      .from("streambert_profiles")
+      .select("id, unique_id, email, full_name")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    const senderInvoiceNo = `KAT-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)
+      .toUpperCase()}`;
+    const amount = Number(plan.price);
+    const callbackUrl = `${supabaseUrl}/functions/v1/qpay?action=callback&invoice_no=${encodeURIComponent(
+      senderInvoiceNo,
+    )}`;
+
+    try {
+      const token = await getQpayToken(qpayCfg);
+      const qpayRes = await fetch(`${qpayCfg.baseUrl}/invoice`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          invoice_code: qpayCfg.invoiceCode,
+          sender_invoice_no: senderInvoiceNo,
+          invoice_receiver_code: "terminal",
+          invoice_description: `KATDRAMA ${plan.title} (${profile?.unique_id || user.email || user.id})`,
+          amount,
+          callback_url: callbackUrl,
+        }),
+      });
+
+      const qpayData = await qpayRes.json().catch(() => ({}));
+      if (!qpayRes.ok || !qpayData?.invoice_id) {
+        return jsonResponse(
+          {
+            ok: false,
+            error:
+              qpayData?.message ||
+              qpayData?.error ||
+              `QPay нэхэмжлэх үүсгэхэд алдаа гарлаа (${qpayRes.status})`,
+          },
+          400,
+        );
+      }
+
+      const { data: paymentRow, error: insertErr } = await adminDb
+        .from("payments")
+        .insert({
+          user_id: user.id,
+          plan_id: String(plan.id),
+          amount,
+          qpay_invoice_id: String(qpayData.invoice_id),
+          status: "pending",
+          transaction_id: senderInvoiceNo,
+          access_type: "katdrama_vip",
+        })
+        .select("*")
+        .single();
+
+      if (insertErr) {
+        return jsonResponse({ ok: false, error: insertErr.message }, 500);
+      }
+
+      return jsonResponse({
+        ok: true,
+        paymentId: paymentRow.id,
+        qpayInvoiceId: qpayData.invoice_id,
+        senderInvoiceNo,
+        qrText: qpayData.qr_text || "",
+        qrImage: qpayData.qr_image || "",
+        shortUrl: qpayData.qPay_shortUrl || qpayData.qpay_short_url || "",
+        urls: Array.isArray(qpayData.urls) ? qpayData.urls : [],
+        amount,
+        planTitle: plan.title,
+        durationDays: getDurationDays(plan),
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : "QPay холболтын алдаа.",
+        },
+        500,
+      );
+    }
+  }
+
+  if (action === "check_payment") {
+    const paymentId = String(body.paymentId || "");
+    const qpayInvoiceId = String(body.qpayInvoiceId || "");
+
+    if (!paymentId && !qpayInvoiceId) {
+      return jsonResponse(
+        { ok: false, error: "Төлбөрийн мэдээлэл дутуу байна." },
+        400,
+      );
+    }
+
+    let query = adminDb
+      .from("payments")
+      .select("*")
+      .eq("user_id", user.id)
+      .eq("access_type", "katdrama_vip");
+
+    if (paymentId) {
+      query = query.eq("id", paymentId);
+    } else {
+      query = query.eq("qpay_invoice_id", qpayInvoiceId);
+    }
+
+    const { data: payment, error: fetchErr } = await query.maybeSingle();
+    if (fetchErr || !payment) {
+      return jsonResponse({ ok: false, error: "Нэхэмжлэх олдсонгүй." }, 404);
+    }
+
+    if (payment.status === "completed") {
+      const { data: prof } = await adminDb
+        .from("streambert_profiles")
+        .select("vip_expiration")
+        .eq("id", user.id)
+        .maybeSingle();
+      return jsonResponse({
+        ok: true,
+        paid: true,
+        alreadyCompleted: true,
+        newExpiration: prof?.vip_expiration || null,
+      });
+    }
+
+    if (!payment.qpay_invoice_id) {
+      return jsonResponse({ ok: true, paid: false });
+    }
+
+    try {
+      const token = await getQpayToken(qpayCfg);
+      const status = await checkQpayInvoiceStatus(
+        qpayCfg,
+        token,
+        payment.qpay_invoice_id,
+        Number(payment.amount),
+      );
+
+      if (!status.isPaid) {
+        return jsonResponse({
+          ok: true,
+          paid: false,
+          paidAmount: status.paidAmount,
+        });
+      }
+
+      const result = await fulfillKatdramaPayment(adminDb, payment);
+      return jsonResponse({
+        ok: true,
+        paid: true,
+        newExpiration: result.newExpiration,
+        planTitle: result.planTitle,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "QPay төлбөр шалгахад алдаа гарлаа.",
+        },
+        500,
+      );
+    }
+  }
+
+  return jsonResponse({ ok: false, error: "Тодорхойгүй үйлдэл." }, 400);
+});
