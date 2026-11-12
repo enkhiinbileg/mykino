@@ -5,19 +5,27 @@ const SUPABASE_CONFIG_KEY = "supabaseConfig";
 
 const ENV_SUPABASE_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
-  "https://jtlwllzaxscxqtcoqpll.supabase.co";
+  "https://lbyvrpbvgfpffjrioppf.supabase.co";
 const ENV_SUPABASE_ANON_KEY =
   (typeof import.meta !== "undefined" &&
     import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
-  "sb_publishable_NvSar9oXpw34tWyz3vqRBg_oVhNlAib";
+  "sb_publishable_2y9oHEzEJ1STAblWsUz_zg_VKMFI1K4";
+
+const LEGACY_SUPABASE_URL = "https://jtlwllzaxscxqtcoqpll.supabase.co";
 
 let cachedClient = null;
 let cachedSignature = "";
 
 export function getSupabaseConfig() {
   const stored = storage.get(SUPABASE_CONFIG_KEY) || {};
-  const url = (stored.url || ENV_SUPABASE_URL || "").trim();
-  const anonKey = (stored.anonKey || ENV_SUPABASE_ANON_KEY || "").trim();
+  const isLegacy =
+    (stored.url || "").trim().replace(/\/+$/, "") === LEGACY_SUPABASE_URL;
+  const url = ((!isLegacy && stored.url) || ENV_SUPABASE_URL || "").trim();
+  const anonKey = (
+    (!isLegacy && stored.anonKey) ||
+    ENV_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
   return { url, anonKey };
 }
 

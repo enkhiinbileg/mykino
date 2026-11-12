@@ -659,11 +659,11 @@ function qpayServerPlugin(env) {
   const supabaseUrl = (
     env.SUPABASE_URL ||
     env.VITE_SUPABASE_URL ||
-    "https://jtlwllzaxscxqtcoqpll.supabase.co"
+    "https://lbyvrpbvgfpffjrioppf.supabase.co"
   ).trim();
   const supabaseAnonKey = (
     env.VITE_SUPABASE_ANON_KEY ||
-    "sb_publishable_NvSar9oXpw34tWyz3vqRBg_oVhNlAib"
+    "sb_publishable_2y9oHEzEJ1STAblWsUz_zg_VKMFI1K4"
   ).trim();
   const supabaseServiceKey = (env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
