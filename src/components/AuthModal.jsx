@@ -464,7 +464,7 @@ export default function AuthModal({
           >
             <span className="kat-brand-dash" />
             <span className="kat-brand-text" style={{ fontSize: 20 }}>
-              KATDRAMA
+              MyKino
             </span>
           </div>
           <div style={{ fontSize: 13.5, color: "var(--text2)" }}>

@@ -817,7 +817,7 @@ ipcMain.handle("open-oauth-window", async (_, { url, redirectPrefix }) => {
       parent: mainWindow || undefined,
       modal: false,
       show: true,
-      title: "Google-ээр нэвтрэх — KATDRAMA",
+      title: "Google-ээр нэвтрэх — MyKino",
       backgroundColor: "#0f0f13",
       autoHideMenuBar: true,
       webPreferences: {

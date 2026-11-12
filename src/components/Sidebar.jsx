@@ -87,7 +87,7 @@ export default function Sidebar({
           tabIndex={0}
         >
           <span className="kat-brand-dash" />
-          <span className="kat-brand-text">KATDRAMA</span>
+          <span className="kat-brand-text">MyKino</span>
         </div>
       </div>
 

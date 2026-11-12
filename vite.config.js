@@ -836,7 +836,7 @@ function qpayServerPlugin(env) {
               invoice_code: qpayInvoiceCode,
               sender_invoice_no: senderInvoiceNo,
               invoice_receiver_code: "terminal",
-              invoice_description: `KATDRAMA ${plan.title} (${profile?.unique_id || user.email || user.id})`,
+              invoice_description: `MyKino ${plan.title} (${profile?.unique_id || user.email || user.id})`,
               amount,
               callback_url: callbackUrl,
             }),

@@ -364,7 +364,7 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
               marginBottom: 10,
             }}
           >
-            <span>👑</span> KATDRAMA PREMIUM VIP
+            <span>👑</span> MyKino PREMIUM VIP
           </div>
           <h2
             style={{

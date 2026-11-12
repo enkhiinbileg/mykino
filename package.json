@@ -1,7 +1,7 @@
 {
   "name": "streambert",
   "version": "2.7.0",
-  "description": "Streambert Desktop App",
+  "description": "MyKino Desktop App",
   "author": {
     "name": "truelockmc",
     "email": "anonyson@proton.me"
@@ -42,7 +42,7 @@
   },
   "build": {
     "appId": "com.truelockmc.streambert",
-    "productName": "Streambert",
+    "productName": "MyKino",
     "asar": true,
     "compression": "normal",
     "directories": {
@@ -97,7 +97,7 @@
       "createStartMenuShortcut": true,
       "selectPerMachineByDefault": false,
       "license": "LICENSE",
-      "uninstallDisplayName": "Uninstall Streambert",
+      "uninstallDisplayName": "Uninstall MyKino",
       "installerSidebar": "public/installer-sidebar.bmp"
     },
     "win": {
@@ -163,11 +163,11 @@
       "icon": "public/sized",
       "desktop": {
         "entry": {
-          "Name": "Streambert",
-          "Comment": "Streambert Desktop App",
+          "Name": "MyKino",
+          "Comment": "MyKino Desktop App",
           "Categories": "AudioVideo;Video;Player;Multimedia;Internet;",
           "Icon": "streambert",
-          "StartupWMClass": "Streambert"
+          "StartupWMClass": "MyKino"
         }
       }
     },
