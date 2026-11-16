@@ -1,4 +1,5 @@
 import { Component } from "react";
+import { captureClientError } from "../utils/errorTracker";
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -11,7 +12,10 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    // Could send to a logging service here
+    captureClientError(error, {
+      source: "ErrorBoundary",
+      componentStack: info?.componentStack,
+    });
     console.error("[ErrorBoundary]", error, info);
   }
 
@@ -60,19 +64,19 @@ export default class ErrorBoundary extends Component {
             color: "#fff",
           }}
         >
-          SOMETHING WENT WRONG
+          АЛДАА ГАРЛАА
         </div>
 
         <div
           style={{
             fontSize: 14,
-            color: "rgba(255,255,255,0.5)",
+            color: "rgba(255,255,255,0.65)",
             textAlign: "center",
             maxWidth: 500,
           }}
         >
-          An unexpected error occurred in this section. Your data is safe, you
-          can try reloading the app.
+          Энэ хэсэгт гэнэтийн алдаа гарлаа. Таны хадгалсан мэдээлэл аюулгүй тул
+          дахин ачаалж оролдоно уу.
         </div>
 
         {error && (
@@ -108,7 +112,7 @@ export default class ErrorBoundary extends Component {
               padding: "10px 22px",
             }}
           >
-            Try Again
+            Дахин оролдох
           </button>
           <button
             onClick={() => window.location.reload()}
@@ -123,7 +127,7 @@ export default class ErrorBoundary extends Component {
               padding: "10px 22px",
             }}
           >
-            Reload App
+            Хуудсыг дахин ачаалах
           </button>
         </div>
       </div>

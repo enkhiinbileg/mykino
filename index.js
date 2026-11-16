@@ -305,7 +305,7 @@ ipcMain.on("get-clean-user-agent", (event) => {
 // playback" when it returns null. For those hosts, hand out a real but
 // hidden, stopped window instead (window.open succeeds, nothing is shown).
 // Add a host here if another player shows the same message.
-const POPUP_STUB_HOSTS = ["vidrift.net", "vidrift.in"];
+const POPUP_STUB_HOSTS = ["vidrift.net", "vidrift.in", "vidnest.fun", "vidfast.vc"];
 
 function urlMatchesHosts(url, hosts) {
   try {

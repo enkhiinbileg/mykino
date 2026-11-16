@@ -4,11 +4,14 @@ import {
   BackIcon,
   HelpIcon,
   DownloadsQueueIcon,
+  HomeIcon,
+  BookmarkIcon,
+  SettingsIcon,
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
 
-const NAV_CATEGORIES = [
+export const NAV_CATEGORIES = [
   { id: "all", label: "Нүүр" },
   { id: "kdrama", label: "К-Драма" },
   { id: "cdrama", label: "Хятад драма" },
@@ -69,7 +72,8 @@ export default function Sidebar({
     null;
 
   return (
-    <header className="kat-navbar">
+    <>
+      <header className="kat-navbar">
       <div className="kat-navbar-left">
         {canGoBack && (
           <button
@@ -174,7 +178,7 @@ export default function Sidebar({
         )}
 
         <button
-          className="kat-nav-icon-btn"
+          className="kat-nav-icon-btn kat-nav-hide-mobile"
           onClick={onShowShortcuts}
           title="Тусламж ба гарын товчлуурууд (?)"
         >
@@ -317,6 +321,61 @@ export default function Sidebar({
           </button>
         )}
       </div>
-    </header>
+      </header>
+
+      <nav className="kat-mobile-bottom-nav" aria-label="Гар утасны цэс">
+        <button
+          type="button"
+          className={`kat-bottom-tab${page === "home" ? " active" : ""}`}
+          onClick={() => handleCatClick("all")}
+        >
+          <HomeIcon />
+          <span>Нүүр</span>
+        </button>
+
+        <button
+          type="button"
+          className="kat-bottom-tab"
+          onClick={onSearch}
+        >
+          <SearchIcon />
+          <span>Хайлт</span>
+        </button>
+
+        <button
+          type="button"
+          className={`kat-bottom-tab${page === "library" || page === "history" ? " active" : ""}`}
+          onClick={() => onNavigate("history")}
+        >
+          <span className="kat-bottom-tab-icon">
+            <BookmarkIcon />
+            {savedList.length > 0 && (
+              <span className="kat-bottom-badge">{savedList.length}</span>
+            )}
+          </span>
+          <span>Хадгалсан</span>
+        </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            className={`kat-bottom-tab${page === "admin" ? " active" : ""}`}
+            onClick={() => onNavigate("admin")}
+          >
+            <span style={{ fontSize: 18, lineHeight: 1 }}>👑</span>
+            <span>Админ</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`kat-bottom-tab${page === "settings" ? " active" : ""}`}
+          onClick={() => onNavigate("settings")}
+        >
+          <SettingsIcon />
+          <span>Тохиргоо</span>
+        </button>
+      </nav>
+    </>
   );
 }

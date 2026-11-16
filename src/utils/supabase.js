@@ -57,6 +57,26 @@ export function getSupabase() {
   }
 }
 
+export async function getSupabaseAccessToken() {
+  const sb = getSupabase();
+  if (!sb) return "";
+  try {
+    const { data } = await sb.auth.getSession();
+    return data?.session?.access_token || "";
+  } catch {
+    return "";
+  }
+}
+
+export async function getSupabaseAuthHeaders(extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  const token = await getSupabaseAccessToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export function saveSupabaseConfig({ url = "", anonKey = "" }) {
   const cleanUrl = url.trim().replace(/\/+$/, "");
   const cleanKey = anonKey.trim();

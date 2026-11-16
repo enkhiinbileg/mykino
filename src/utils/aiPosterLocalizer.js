@@ -1,25 +1,24 @@
 import { storage } from "./storage";
-import { imgUrl } from "./api";
+import { imgUrl, tmdbFetch } from "./api";
+import { getSupabaseAuthHeaders } from "./supabase";
 import {
   getGeminiSubtitleConfig,
   checkServerGeminiStatus,
   callGeminiGenerateContent,
+  getCachedMediaMetadata,
+  resolveKnownMongolianTitle,
 } from "./aiSubtitleTranslator";
 
 const AI_POSTER_CONFIG_KEY = "geminiAiPosterConfig";
 
 export const GEMINI_IMAGE_MODELS = [
   {
-    id: "gemini-3.8-flash",
-    label: "Gemini 3.8 Flash (Анхдагч — Зураг илгээх ⭐)",
+    id: "gemini-3.1-flash-image-preview",
+    label: "Gemini 3.1 Flash Image (Эх зургийг хадгалж гарчиг солих ⭐)",
   },
   {
-    id: "gemini-3.1-flash-image",
-    label: "Gemini 3.1 Flash Image (Зураг засах модель)",
-  },
-  {
-    id: "gemini-3-pro-image",
-    label: "Gemini 3 Pro Image (Өндөр нарийвчлал & Дизайн)",
+    id: "gemini-3-pro-image-preview",
+    label: "Gemini 3 Pro Image (Өндөр нарийвчлал & Дизайн 🎨)",
   },
   {
     id: "gemini-2.5-flash-image",
@@ -28,19 +27,53 @@ export const GEMINI_IMAGE_MODELS = [
 ];
 
 const MODEL_FALLBACK_ALIASES = {
-  "gemini-3.8-flash": ["gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image"],
-  "gemini-3.1-flash-image": ["gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview"],
-  "gemini-3-pro-image": ["gemini-3-pro-image-preview", "gemini-3.1-flash-image"],
-  "gemini-2.5-flash-image": ["gemini-2.5-flash-image-preview", "gemini-3.1-flash-image"],
+  "gemini-3.8-flash": [
+    "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image-preview",
+    "gemini-2.5-flash-image",
+  ],
+  "gemini-2.0-flash-exp-image-generation": [
+    "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image-preview",
+    "gemini-2.5-flash-image",
+  ],
+  "gemini-3.1-flash-image": [
+    "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image-preview",
+    "gemini-2.5-flash-image",
+  ],
+  "gemini-3.1-flash-image-preview": [
+    "gemini-3-pro-image-preview",
+    "gemini-2.5-flash-image",
+  ],
+  "gemini-3-pro-image": [
+    "gemini-3-pro-image-preview",
+    "gemini-3.1-flash-image-preview",
+  ],
+  "gemini-3-pro-image-preview": [
+    "gemini-3.1-flash-image-preview",
+    "gemini-2.5-flash-image",
+  ],
+  "gemini-2.5-flash-image": [
+    "gemini-2.5-flash-image-preview",
+    "gemini-3.1-flash-image-preview",
+  ],
 };
 
 export const DEFAULT_POSTER_PROMPT =
-  "Please change the title to Mongolian ({title}) and keep all text style, typography, font design, colors, gradients, glow, shadows, layout, background, and characters identical to the original vertical movie poster. Only localize the title text into clean, properly spelled Mongolian Cyrillic without altering any faces, artwork, or composition.";
+  "Please change ONLY the movie title text on this exact vertical poster to Mongolian Cyrillic ({title}). Strictly preserve the exact same image, characters, faces, clothing, pose, background, lighting, colors, composition, and original typography/font style, metallic/glow effects, and title placement. Do NOT generate a different character or scene, and do NOT alter any artwork outside the title text.";
 
 export function getAiPosterConfig() {
   const saved = storage.get(AI_POSTER_CONFIG_KEY) || {};
+  const rawModel = saved.imageModel || "gemini-3.1-flash-image-preview";
+  const normalizedModel =
+    rawModel === "gemini-2.0-flash-exp-image-generation" ||
+    rawModel === "gemini-3.8-flash" ||
+    rawModel === "gemini-3.1-flash-image"
+      ? "gemini-3.1-flash-image-preview"
+      : rawModel;
   return {
-    imageModel: saved.imageModel || "gemini-3.8-flash",
+    imageModel: normalizedModel,
     promptTemplate: (saved.promptTemplate || DEFAULT_POSTER_PROMPT).trim(),
     translateTitleIfEmpty: saved.translateTitleIfEmpty !== false,
     autoSave: saved.autoSave !== false,
@@ -84,34 +117,15 @@ function blobToBase64(blob) {
   });
 }
 
-/**
- * Resolve a TMDB path, relative /posters/ path, data URL, or external URL into { mimeType, data }.
- */
-export async function fetchPosterAsInlineData(posterPath, signal) {
-  const resolved = imgUrl(posterPath, "w780");
-  if (!resolved) {
-    throw new Error("Постер зураг олдсонгүй.");
-  }
-
-  if (resolved.startsWith("data:")) {
-    const idx = resolved.indexOf(",");
-    const header = resolved.slice(0, idx);
-    const mimeMatch = header.match(/data:([^;]+);base64/i);
-    if (idx === -1 || !mimeMatch) {
-      throw new Error("Data URL зургийн формат буруу байна.");
-    }
-    return {
-      mimeType: mimeMatch[1] || "image/webp",
-      data: resolved.slice(idx + 1),
-    };
-  }
-
-  // Try local server image proxy first for external HTTP(S) URLs to avoid browser CORS errors
+async function fetchSingleUrlAsInlineData(resolved, signal) {
   if (/^https?:\/\//i.test(resolved)) {
     try {
+      const headers = await getSupabaseAuthHeaders({
+        "Content-Type": "application/json",
+      });
       const proxyRes = await fetch("/api/ai/fetch-image", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ url: resolved }),
         signal,
       });
@@ -129,7 +143,6 @@ export async function fetchPosterAsInlineData(posterPath, signal) {
     }
   }
 
-  // Fallback to direct fetch (works for /posters/..., Electron, or CORS-enabled hosts)
   const res = await fetch(resolved, { signal });
   if (!res.ok) {
     throw new Error(`Постер зураг татахад алдаа гарлаа (HTTP ${res.status})`);
@@ -139,12 +152,53 @@ export async function fetchPosterAsInlineData(posterPath, signal) {
 }
 
 /**
- * Compress an AI-generated image data URL for fast catalog rendering & Supabase storage.
+ * Resolve a TMDB path, relative /posters/ path, data URL, or external URL into high-res { mimeType, data }.
+ */
+export async function fetchPosterAsInlineData(posterPath, signal) {
+  if (!posterPath) {
+    throw new Error("Постер зураг олдсонгүй.");
+  }
+
+  const rawStr = String(posterPath).trim();
+  if (rawStr.startsWith("data:")) {
+    const idx = rawStr.indexOf(",");
+    const header = rawStr.slice(0, idx);
+    const mimeMatch = header.match(/data:([^;]+);base64/i);
+    if (idx === -1 || !mimeMatch) {
+      throw new Error("Data URL зургийн формат буруу байна.");
+    }
+    return {
+      mimeType: mimeMatch[1] || "image/webp",
+      data: rawStr.slice(idx + 1),
+    };
+  }
+
+  // Prefer high-resolution "original" TMDB poster first, fallback to "w780"
+  const origUrl = imgUrl(posterPath, "original");
+  const w780Url = imgUrl(posterPath, "w780");
+  if (!origUrl && !w780Url) {
+    throw new Error("Постер зураг олдсонгүй.");
+  }
+
+  try {
+    return await fetchSingleUrlAsInlineData(origUrl || w780Url, signal);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (w780Url && w780Url !== origUrl) {
+      return fetchSingleUrlAsInlineData(w780Url, signal);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Compress an AI-generated image data URL at high resolution (1080px, 0.95 quality)
+ * so the poster remains sharp and crisp on both cards and detail pages.
  */
 export async function compressPosterDataUrl(
   dataUrl,
-  maxWidth = 540,
-  quality = 0.86,
+  maxWidth = 1080,
+  quality = 0.95,
 ) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -157,6 +211,8 @@ export async function compressPosterDataUrl(
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, w, h);
 
       let out = canvas.toDataURL("image/webp", quality);
@@ -170,50 +226,77 @@ export async function compressPosterDataUrl(
 }
 
 /**
- * Quickly translate a movie/series title to Mongolian Cyrillic so the image model spells it accurately.
+ * Translate a movie/series title to accurate Mongolian Cyrillic using known titles,
+ * cached metadata, or Gemini with full overview context.
  */
 export async function translateTitleToMongolian({
   title,
+  overview = "",
+  tmdbId = null,
   mediaType = "movie",
   apiKey = "",
   signal,
 }) {
+  const known = resolveKnownMongolianTitle(title, tmdbId);
+  if (known) return known;
+
+  if (tmdbId) {
+    const cached = getCachedMediaMetadata(mediaType, tmdbId);
+    if (
+      cached?.title &&
+      /[А-Яа-яӨөҮүЁё]/.test(cached.title) &&
+      !(Number(tmdbId) === 135157 && cached.title === "Сүнсний хувирал")
+    ) {
+      return cached.title.trim();
+    }
+  }
+
   const cleanTitle = (title || "").trim();
   if (!cleanTitle) return "";
-  if (/[А-Яа-яӨөҮүЁё]/.test(cleanTitle)) return cleanTitle;
+  if (/[А-Яа-яӨөҮүЁё]/.test(cleanTitle)) {
+    if (Number(tmdbId) === 135157 && cleanTitle === "Сүнсний хувирал") {
+      return "Сүнсний алхими";
+    }
+    return cleanTitle;
+  }
 
   const cfg = getGeminiSubtitleConfig();
   const finalKey = (apiKey || cfg.apiKey || "").trim();
-  const textModel = cfg.model || "gemini-3.8-flash";
 
   try {
+    const contextLine = overview
+      ? `\nPlot summary for context: ${overview}`
+      : "";
     const res = await callGeminiGenerateContent({
-      model: textModel,
+      model: cfg.model || "gemini-3.8-flash",
       apiKey: finalKey,
       signal,
+      skipCooldownWait: true,
       body: {
         contents: [
           {
             role: "user",
             parts: [
               {
-                text: `Translate this ${mediaType === "tv" ? "TV series" : "movie"} title into natural, concise Mongolian Cyrillic suitable for a movie poster title. Return ONLY the Mongolian title string with no quotes or explanation.\nTitle: ${cleanTitle}`,
+                text: `Translate this ${mediaType === "tv" ? "TV series" : "movie"} title into its official or most natural, accurate Mongolian Cyrillic title suitable for a movie poster (for example: "Alchemy of Souls" -> "Сүнсний алхими", "The Remarried Empress" -> "Дахин гэрлэсэн хатан хаан", "Squid Game" -> "Кальмарын тоглоом", "Queen of Tears" -> "Нулимсны хатан хаан"). Return ONLY the Mongolian Cyrillic title string with no quotes or explanation.\nTitle: ${cleanTitle}${contextLine}`,
               },
             ],
           },
         ],
         generationConfig: {
-          temperature: 0.2,
+          temperature: 0.15,
         },
       },
     });
-    if (!res.ok) return "";
-    const json = await res.json();
-    const out = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    return out.replace(/^["'«»„“]+|["'«»„“]+$/g, "").trim();
-  } catch {
-    return "";
-  }
+    if (res.ok) {
+      const json = await res.json();
+      const out = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const cleaned = out.replace(/^["'«»„“]+|["'«»„“]+$/g, "").trim();
+      if (cleaned) return cleaned;
+    }
+  } catch {}
+
+  return "";
 }
 
 export function buildPosterEditPrompt(promptTemplate, targetTitle) {
@@ -230,7 +313,7 @@ export function buildPosterEditPrompt(promptTemplate, targetTitle) {
   }
 
   if (cleanTarget) {
-    return `${base}\nTarget Mongolian Cyrillic movie title: "${cleanTarget}". Keep all original text styling, fonts, colors, effects, and artwork intact.`;
+    return `${base}\nTarget Mongolian Cyrillic movie title: "${cleanTarget}". Keep the exact same poster artwork, characters, faces, lighting, and original typography style.`;
   }
   return base;
 }
@@ -257,67 +340,18 @@ function extractImagePartFromResponse(data) {
   return { mimeType: null, data: null, textNote };
 }
 
-async function analyzePosterWithGemini38({
-  inlineImage,
-  originalTitle = "",
-  mongolianTitle = "",
-  mediaType = "movie",
-  apiKey = "",
-  signal,
-}) {
-  try {
-    const res = await callGeminiGenerateContent({
-      model: "gemini-3.8-flash",
-      apiKey,
-      signal,
-      body: {
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                inlineData: {
-                  mimeType: inlineImage.mimeType,
-                  data: inlineImage.data,
-                },
-              },
-              {
-                text: `Inspect this ${mediaType === "tv" ? "TV series" : "movie"} poster carefully.
-Known title: "${originalTitle}".
-${mongolianTitle ? `Desired Mongolian Cyrillic title: "${mongolianTitle}".` : "Provide the best natural Mongolian Cyrillic title for this poster."}
-Return ONLY JSON: {"mongolianTitle":"...","styleDescription":"brief exact description of the title font style, color, texture, glow/shadow, and position on the poster"}`,
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
-        },
-      },
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    const parsed = JSON.parse(raw);
-    return {
-      mongolianTitle: (parsed?.mongolianTitle || "").trim(),
-      styleDescription: (parsed?.styleDescription || "").trim(),
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Send a vertical movie poster to Gemini (default: gemini-3.8-flash) with the localization prompt
- * and return a compressed WebP/JPEG data URL ready to replace poster_path.
+ * Send the exact vertical movie poster to Gemini Image Editing (gemini-3.1-flash-image-preview / gemini-3-pro-image-preview)
+ * and return a high-resolution WebP/JPEG data URL with only the title localized into Mongolian.
  */
 export async function localizePosterWithGemini({
   posterPath,
   originalTitle = "",
   mongolianTitle = "",
+  overview = "",
   mediaType = "movie",
+  tmdbId = null,
+  tmdbApiKey = "",
   promptOverride = "",
   imageModel = "",
   apiKey = "",
@@ -335,40 +369,96 @@ export async function localizePosterWithGemini({
     );
   }
 
-  if (!posterPath) {
+  let effectivePosterPath = posterPath;
+  let effectiveOriginalTitle = originalTitle;
+  let effectiveOverview = overview;
+
+  // If posterPath is already an edited data URL (or Supabase storage URL) and we have tmdbId + tmdbApiKey,
+  // recover the authentic original main poster_path from TMDB `/${mt}/${tmdbId}` so we always edit the real original poster!
+  if (
+    tmdbId &&
+    tmdbApiKey &&
+    (!effectivePosterPath ||
+      String(effectivePosterPath).startsWith("data:") ||
+      String(effectivePosterPath).includes("supabase.co"))
+  ) {
+    try {
+      const mt = mediaType === "tv" ? "tv" : "movie";
+      const details = await tmdbFetch(`/${mt}/${tmdbId}`, tmdbApiKey);
+      if (details?.poster_path) {
+        effectivePosterPath = details.poster_path;
+      }
+      if (!effectiveOriginalTitle) {
+        effectiveOriginalTitle =
+          details?.title || details?.name || effectiveOriginalTitle;
+      }
+      if (!effectiveOverview && details?.overview) {
+        effectiveOverview = details.overview;
+      }
+    } catch {}
+  }
+
+  if (!effectivePosterPath) {
     throw new Error("Босоо постер зураг олдсонгүй.");
   }
 
-  // 1. Resolve Mongolian title (either provided or auto-translated via Gemini 3.8)
+  // 1. Resolve accurate Mongolian title
   let resolvedTitle = (mongolianTitle || "").trim();
-  if (!resolvedTitle && translateTitleIfEmpty && originalTitle) {
+  if (Number(tmdbId) === 135157 && resolvedTitle === "Сүнсний хувирал") {
+    resolvedTitle = "Сүнсний алхими";
+  }
+  const knownTitle = resolveKnownMongolianTitle(
+    effectiveOriginalTitle || resolvedTitle,
+    tmdbId,
+  );
+  if (!resolvedTitle && knownTitle) {
+    resolvedTitle = knownTitle;
+  }
+  if (!resolvedTitle && translateTitleIfEmpty && effectiveOriginalTitle) {
     resolvedTitle = await translateTitleToMongolian({
-      title: originalTitle,
+      title: effectiveOriginalTitle,
+      overview: effectiveOverview,
+      tmdbId,
       mediaType,
       apiKey: finalKey,
       signal,
     });
   }
 
-  // 2. Fetch vertical poster image as base64 inlineData
-  const inlineImage = await fetchPosterAsInlineData(posterPath, signal);
+  // 2. Fetch high-resolution original vertical poster image as base64 inlineData
+  const inlineImage = await fetchPosterAsInlineData(
+    effectivePosterPath,
+    signal,
+  );
 
   // 3. Build prompt
-  let activePrompt = buildPosterEditPrompt(
+  const activePrompt = buildPosterEditPrompt(
     promptOverride || posterCfg.promptTemplate,
     resolvedTitle,
   );
 
-  // 4. Send to Gemini 3.8 first (or selected model), with automatic style-preserving image-model fallback
-  // if a text-only model rejects image output modality.
-  const primaryModel = imageModel || posterCfg.imageModel || "gemini-3.8-flash";
-  const modelQueue = [
-    primaryModel,
-    ...(MODEL_FALLBACK_ALIASES[primaryModel] || []),
-  ];
+  // 4. Build deduplicated image model queue starting directly with real image editing models
+  const requestedModel =
+    imageModel || posterCfg.imageModel || "gemini-3.1-flash-image-preview";
+  const rawQueue =
+    requestedModel === "gemini-3.8-flash" ||
+    requestedModel === "gemini-2.0-flash-exp-image-generation" ||
+    requestedModel === "gemini-3.1-flash-image"
+      ? [
+          "gemini-3.1-flash-image-preview",
+          "gemini-3-pro-image-preview",
+          "gemini-2.5-flash-image",
+        ]
+      : [
+          requestedModel,
+          ...(MODEL_FALLBACK_ALIASES[requestedModel] || [
+            "gemini-3.1-flash-image-preview",
+            "gemini-3-pro-image-preview",
+          ]),
+        ];
+  const modelQueue = [...new Set(rawQueue)];
 
   let lastError = null;
-  let analyzedWith38 = false;
 
   for (const candidateModel of modelQueue) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -404,6 +494,7 @@ export async function localizePosterWithGemini({
       model: candidateModel,
       apiKey: finalKey,
       signal,
+      skipCooldownWait: true,
       body: buildBody(true),
     });
 
@@ -415,46 +506,16 @@ export async function localizePosterWithGemini({
           model: candidateModel,
           apiKey: finalKey,
           signal,
+          skipCooldownWait: true,
           body: buildBody(false),
         });
       }
     }
 
-    // If gemini-3.8-flash rejects IMAGE responseModality (400), use it to analyze poster style
-    // and forward the exact style-preserving prompt to the next image-output model in the queue.
-    if (res.status === 400 && !candidateModel.includes("image")) {
+    if (res.status === 404 || res.status === 400) {
       const errJson = await res.json().catch(() => ({}));
       lastError = new Error(
-        errJson?.error?.message || `Модель зураг буцаах горим дэмжихгүй: ${candidateModel}`,
-      );
-      if (!analyzedWith38) {
-        analyzedWith38 = true;
-        const analysis = await analyzePosterWithGemini38({
-          inlineImage,
-          originalTitle,
-          mongolianTitle: resolvedTitle,
-          mediaType,
-          apiKey: finalKey,
-          signal,
-        });
-        if (analysis?.mongolianTitle && !resolvedTitle) {
-          resolvedTitle = analysis.mongolianTitle;
-          activePrompt = buildPosterEditPrompt(
-            promptOverride || posterCfg.promptTemplate,
-            resolvedTitle,
-          );
-        }
-        if (analysis?.styleDescription) {
-          activePrompt = `${activePrompt}\nPreserve exact title styling: ${analysis.styleDescription}`;
-        }
-      }
-      continue;
-    }
-
-    if (res.status === 404) {
-      const errJson = await res.json().catch(() => ({}));
-      lastError = new Error(
-        errJson?.error?.message || `Модель олдсонгүй: ${candidateModel}`,
+        errJson?.error?.message || `Модель ажилласангүй: ${candidateModel}`,
       );
       continue;
     }
@@ -463,59 +524,35 @@ export async function localizePosterWithGemini({
       const errJson = await res.json().catch(() => ({}));
       if (res.status === 402) {
         throw new Error(
-          "Google AI Studio дээрх Gemini кредит дууссан байна (402). https://ai.studio/projects хаягаар орж үлдэгдлээ цэнэглэнэ үү.",
+          "Google AI Studio дээрх Gemini кредит дууссан байна (402). Өөр API түлхүүр оруулна уу.",
         );
       }
-      throw new Error(
+      lastError = new Error(
         errJson?.error?.message || `Gemini Image API алдаа (${res.status})`,
       );
+      continue;
     }
 
     const data = await res.json();
     const extracted = extractImagePartFromResponse(data);
     if (!extracted.data) {
-      // If a non-image model (like gemini-3.8-flash) returned text instead of an image,
-      // analyze with Gemini 3.8 and continue to the image-output fallback model.
-      if (!candidateModel.includes("image") && modelQueue.length > 1) {
-        lastError = new Error(
-          extracted.textNote || `${candidateModel} зураг буцаасангүй.`,
-        );
-        if (!analyzedWith38) {
-          analyzedWith38 = true;
-          const analysis = await analyzePosterWithGemini38({
-            inlineImage,
-            originalTitle,
-            mongolianTitle: resolvedTitle,
-            mediaType,
-            apiKey: finalKey,
-            signal,
-          });
-          if (analysis?.mongolianTitle && !resolvedTitle) {
-            resolvedTitle = analysis.mongolianTitle;
-            activePrompt = buildPosterEditPrompt(
-              promptOverride || posterCfg.promptTemplate,
-              resolvedTitle,
-            );
-          }
-          if (analysis?.styleDescription) {
-            activePrompt = `${activePrompt}\nPreserve exact title styling: ${analysis.styleDescription}`;
-          }
-        }
-        continue;
-      }
-
       const blockReason = data?.promptFeedback?.blockReason;
-      throw new Error(
+      lastError = new Error(
         extracted.textNote
           ? `AI зураг буцаасангүй: ${extracted.textNote}`
           : blockReason
             ? `AI аюулгүй байдлын шүүлтээр хаагдлаа (${blockReason})`
             : "AI шинэчилсэн зураг буцаасангүй. Дахин оролдоно уу.",
       );
+      continue;
     }
 
     const rawDataUrl = `data:${extracted.mimeType};base64,${extracted.data}`;
-    const compressedDataUrl = await compressPosterDataUrl(rawDataUrl, 540, 0.86);
+    const compressedDataUrl = await compressPosterDataUrl(
+      rawDataUrl,
+      1080,
+      0.95,
+    );
 
     return {
       dataUrl: compressedDataUrl,

@@ -121,35 +121,49 @@ function isQpayDataPaid(
   data: Record<string, unknown>,
   expectedAmount: number,
 ) {
-  if (!data) return { isPaid: false, qpayPaymentId: null };
+  if (!data) return { isPaid: false, qpayPaymentId: null, paidAmount: 0 };
+  const required = Math.max(0, Number(expectedAmount) || 0);
   const rows = Array.isArray(data.rows) ? data.rows : [];
-  const paidRow = rows.find((r: Record<string, unknown>) => {
+  let paidRow: Record<string, unknown> | undefined;
+  let rowsPaidSum = 0;
+
+  for (const r of rows as Record<string, unknown>[]) {
     const s = String(
       r?.payment_status || r?.status || r?.payment_state || "",
     ).toUpperCase();
-    return s === "PAID" || s === "SUCCESS" || s === "COMPLETED";
-  }) as Record<string, unknown> | undefined;
-
-  if (paidRow) {
-    return {
-      isPaid: true,
-      qpayPaymentId: paidRow?.payment_id ? String(paidRow.payment_id) : null,
-    };
+    if (s === "PAID" || s === "SUCCESS" || s === "COMPLETED") {
+      if (!paidRow) paidRow = r;
+      const rowAmt = Number(r?.payment_amount ?? r?.amount ?? 0);
+      if (Number.isFinite(rowAmt) && rowAmt > 0) rowsPaidSum += rowAmt;
+    }
   }
+
+  const topPaidAmount = Number(data.paid_amount ?? data.amount ?? 0) || 0;
+  const effectivePaidAmount = Math.max(topPaidAmount, rowsPaidSum);
 
   const topStatus = String(
     data.payment_status || data.status || data.payment_state || "",
   ).toUpperCase();
-  if (["PAID", "SUCCESS", "COMPLETED"].includes(topStatus)) {
-    return { isPaid: true, qpayPaymentId: null };
-  }
 
-  const paidAmount = Number(data.paid_amount || 0);
-  if (Number(data.count || 0) > 0 && paidAmount >= expectedAmount) {
-    return { isPaid: true, qpayPaymentId: null };
-  }
+  const hasPaidSignal =
+    Boolean(paidRow) ||
+    ["PAID", "SUCCESS", "COMPLETED"].includes(topStatus) ||
+    Number(data.count || 0) > 0;
 
-  return { isPaid: false, qpayPaymentId: null };
+  const amountSatisfied =
+    required === 0 ||
+    effectivePaidAmount >= required ||
+    (Boolean(paidRow) &&
+      paidRow.payment_amount == null &&
+      paidRow.amount == null &&
+      data.paid_amount == null &&
+      data.amount == null);
+
+  return {
+    isPaid: Boolean(hasPaidSignal && amountSatisfied),
+    qpayPaymentId: paidRow?.payment_id ? String(paidRow.payment_id) : null,
+    paidAmount: effectivePaidAmount,
+  };
 }
 
 async function checkQpayInvoiceStatus(
@@ -210,8 +224,45 @@ async function fulfillKatdramaPayment(
     plan_id: string;
     amount: number;
     status: string;
+    promo_code?: string | null;
   },
+  qpayPaymentId: string | null = null,
 ) {
+  const plan = await resolvePlan(adminDb, String(payment.plan_id || ""));
+  let durationDays = plan ? getDurationDays(plan) : 30;
+  const planTitle = plan?.title || `${durationDays} хоног VIP`;
+
+  if (payment.promo_code) {
+    const { data: promoRow } = await adminDb
+      .from("streambert_promo_codes")
+      .select("bonus_days")
+      .eq("code", payment.promo_code)
+      .maybeSingle();
+    if (promoRow?.bonus_days) {
+      durationDays += Number(promoRow.bonus_days) || 0;
+    }
+  }
+
+  // Prefer atomic PostgreSQL transaction RPC when deployed
+  try {
+    const { data: rpcData, error: rpcErr } = await adminDb.rpc(
+      "fulfill_vip_payment",
+      {
+        p_payment_id: payment.id,
+        p_qpay_payment_id: qpayPaymentId,
+        p_duration_days: durationDays,
+        p_plan_title: planTitle,
+      },
+    );
+    if (!rpcErr && rpcData) {
+      return rpcData as {
+        granted: boolean;
+        newExpiration?: string | null;
+        planTitle?: string;
+      };
+    }
+  } catch {}
+
   const { data: claimed, error: claimErr } = await adminDb
     .from("payments")
     .update({
@@ -232,10 +283,6 @@ async function fulfillKatdramaPayment(
     return { granted: false, newExpiration: prof?.vip_expiration || null };
   }
 
-  const plan = await resolvePlan(adminDb, String(payment.plan_id || ""));
-  const durationDays = plan ? getDurationDays(plan) : 30;
-  const planTitle = plan?.title || `${durationDays} хоног VIP`;
-
   const { data: profile } = await adminDb
     .from("streambert_profiles")
     .select("id, is_vip, vip_expiration")
@@ -254,7 +301,7 @@ async function fulfillKatdramaPayment(
     baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
   ).toISOString();
 
-  await adminDb
+  const { error: profErr } = await adminDb
     .from("streambert_profiles")
     .update({
       is_vip: true,
@@ -263,6 +310,15 @@ async function fulfillKatdramaPayment(
     })
     .eq("id", payment.user_id);
 
+  if (profErr) {
+    // Roll back payment claim so user isn't marked completed without VIP
+    await adminDb
+      .from("payments")
+      .update({ status: "pending", updated_at: new Date().toISOString() })
+      .eq("id", payment.id);
+    throw new Error(`VIP эрх идэвхжүүлэхэд алдаа гарлаа: ${profErr.message}`);
+  }
+
   await adminDb.from("streambert_vip_grants").insert({
     user_id: payment.user_id,
     granted_by: payment.user_id,
@@ -270,6 +326,20 @@ async function fulfillKatdramaPayment(
     price: Number(payment.amount) || 0,
     duration_days: durationDays,
   });
+
+  if (payment.promo_code) {
+    const { data: promo } = await adminDb
+      .from("streambert_promo_codes")
+      .select("used_count")
+      .eq("code", payment.promo_code)
+      .maybeSingle();
+    if (promo) {
+      await adminDb
+        .from("streambert_promo_codes")
+        .update({ used_count: Number(promo.used_count || 0) + 1 })
+        .eq("code", payment.promo_code);
+    }
+  }
 
   return { granted: true, newExpiration: newExp, planTitle };
 }
@@ -314,7 +384,7 @@ Deno.serve(async (req: Request) => {
           Number(payment.amount),
         );
         if (status.isPaid) {
-          await fulfillKatdramaPayment(adminDb, payment);
+          await fulfillKatdramaPayment(adminDb, payment, status.qpayPaymentId);
         }
       }
     } catch (err) {
@@ -394,7 +464,34 @@ Deno.serve(async (req: Request) => {
       .toString(36)
       .slice(2, 8)
       .toUpperCase()}`;
-    const amount = Number(plan.price);
+    let amount = Number(plan.price);
+    let appliedPromoCode: string | null = null;
+    const rawPromo = String(body.promoCode || "").trim().toUpperCase();
+
+    if (rawPromo) {
+      const { data: promo } = await adminDb
+        .from("streambert_promo_codes")
+        .select("*")
+        .eq("code", rawPromo)
+        .eq("is_active", true)
+        .maybeSingle();
+      if (!promo) {
+        return jsonResponse({ ok: false, error: "Промо код буруу эсвэл идэвхгүй байна." }, 400);
+      }
+      if (promo.expires_at && new Date(promo.expires_at).getTime() <= Date.now()) {
+        return jsonResponse({ ok: false, error: "Промо кодын хугацаа дууссан байна." }, 400);
+      }
+      if (promo.max_uses != null && Number(promo.used_count || 0) >= Number(promo.max_uses)) {
+        return jsonResponse({ ok: false, error: "Промо кодын ашиглах лимит дууссан байна." }, 400);
+      }
+      const pct = Math.min(95, Math.max(0, Number(promo.discount_percent) || 0));
+      const fixedOff = Math.max(0, Math.round(Number(promo.discount_amount) || 0));
+      const discounted =
+        pct > 0 ? Math.round((amount * (100 - pct)) / 100) : amount - fixedOff;
+      amount = Math.max(100, discounted);
+      appliedPromoCode = rawPromo;
+    }
+
     const callbackUrl = `${supabaseUrl}/functions/v1/qpay?action=callback&invoice_no=${encodeURIComponent(
       senderInvoiceNo,
     )}`;
@@ -411,7 +508,7 @@ Deno.serve(async (req: Request) => {
           invoice_code: qpayCfg.invoiceCode,
           sender_invoice_no: senderInvoiceNo,
           invoice_receiver_code: "terminal",
-          invoice_description: `KATDRAMA ${plan.title} (${profile?.unique_id || user.email || user.id})`,
+          invoice_description: `MYKINO ${plan.title} (${profile?.unique_id || user.email || user.id})`,
           amount,
           callback_url: callbackUrl,
         }),
@@ -437,6 +534,7 @@ Deno.serve(async (req: Request) => {
           user_id: user.id,
           plan_id: String(plan.id),
           amount,
+          promo_code: appliedPromoCode,
           qpay_invoice_id: String(qpayData.invoice_id),
           status: "pending",
           transaction_id: senderInvoiceNo,
@@ -536,7 +634,11 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const result = await fulfillKatdramaPayment(adminDb, payment);
+      const result = await fulfillKatdramaPayment(
+        adminDb,
+        payment,
+        status.qpayPaymentId,
+      );
       return jsonResponse({
         ok: true,
         paid: true,

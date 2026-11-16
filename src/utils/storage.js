@@ -104,6 +104,8 @@ export const STORAGE_KEYS = {
   DISCORD_RPC_SHOW_BUTTON: "discordRpcShowButton",
   // Controller / gamepad navigation
   GAMEPAD_ENABLED: "gamepadEnabled",
+  // Dismissed state for the web-browser AdBlock extension recommendation banner
+  ADBLOCK_HINT_DISMISSED: "adblockHintDismissed",
 };
 
 export const DEFAULT_TMDB_API_KEY =

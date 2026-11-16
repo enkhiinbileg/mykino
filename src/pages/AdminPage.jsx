@@ -1,11 +1,6 @@
-import { useState, useEffect, useRef } from "react";
-import { tmdbFetch, imgUrl } from "../utils/api";
-import { StarIcon, PlayIcon } from "../components/Icons";
+import { useState, useEffect } from "react";
 import {
-  ADMIN_CATEGORIES,
   getAdminCatalog,
-  addOrUpdateAdminItem,
-  removeAdminItem,
   syncAdminCatalogFromSupabase,
   pushLocalCatalogToSupabase,
 } from "../utils/adminCatalog";
@@ -19,14 +14,15 @@ import {
   isSupabaseReady,
   testSupabaseConnection,
 } from "../utils/supabase";
-import { AdminSrtUploadButton } from "../components/MongolSubtitleOverlay";
-import AiSubtitleBatchPanel from "../components/AiSubtitleBatchPanel";
-import AdminImageEditor from "../components/AdminImageEditor";
+import GeminiKeyManagerPanel from "../components/GeminiKeyManagerPanel";
+import AdminOpsTab from "../components/AdminOpsTab";
+import AdminAddTab from "../components/AdminAddTab";
+import AdminCatalogTab from "../components/AdminCatalogTab";
+import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import {
-  translateMediaMetadataWithGemini,
-  getAiSubtitleJobState,
+  getGeminiKeyPoolStatus,
+  subscribeGeminiKeyPool,
 } from "../utils/aiSubtitleTranslator";
-import { localizePosterWithGemini } from "../utils/aiPosterLocalizer";
 import {
   useAuth,
   fetchPricingPlans,
@@ -91,24 +87,28 @@ function getUserVipStatus(u) {
 
 export default function AdminPage({ apiKey, onSelect }) {
   const { user, isAdmin, refreshProfile } = useAuth();
+  const [activeAdminTab, setActiveAdminTab] = useState("add"); // "add" | "catalog" | "users" | "system"
   const [catalog, setCatalog] = useState(() => getAdminCatalog());
-  const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
-  const [searchResults, setSearchResults] = useState([]);
-  const [filterCat, setFilterCat] = useState("all");
   const [editingItem, setEditingItem] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
 
   // Supabase states
-  const [sbOpen, setSbOpen] = useState(false);
   const [sbUrl, setSbUrl] = useState(() => getSupabaseConfig().url);
   const [sbKey, setSbKey] = useState(() => getSupabaseConfig().anonKey);
   const [sbStatus, setSbStatus] = useState(null);
   const [sbSyncing, setSbSyncing] = useState(false);
 
+  // Global Gemini Key Pool states
+  const [geminiKeyPool, setGeminiKeyPool] = useState(() =>
+    getGeminiKeyPoolStatus(),
+  );
+
+  useEffect(() => {
+    return subscribeGeminiKeyPool(setGeminiKeyPool);
+  }, []);
+
   // VIP & User management states
-  const [vipPanelOpen, setVipPanelOpen] = useState(true);
-  const [vipSubTab, setVipSubTab] = useState("users"); // "users" | "history" | "bank"
+  const [vipSubTab, setVipSubTab] = useState("users"); // "users" | "history" | "bank" | "ops"
   const [userQuery, setUserQuery] = useState("");
   const [userFilter, setUserFilter] = useState("all"); // "all" | "vip" | "expiring" | "expired" | "admin"
   const [userSortBy, setUserSortBy] = useState("created_at"); // "created_at" | "last_seen" | "vip_expiration"
@@ -141,69 +141,6 @@ export default function AdminPage({ apiKey, onSelect }) {
   const [bankConfig, setBankConfig] = useState(() => getVipBankConfig());
   const [qpayStatus, setQpayStatus] = useState({ checked: false, configured: false });
 
-  // Form states for the modal
-  const [selectedCategories, setSelectedCategories] = useState(["featured"]);
-  const [isHero, setIsHero] = useState(false);
-  const [customTitle, setCustomTitle] = useState("");
-  const [customOverview, setCustomOverview] = useState("");
-  const [customVideoUrl, setCustomVideoUrl] = useState("");
-  const [customPosterPath, setCustomPosterPath] = useState("");
-  const [customBackdropPath, setCustomBackdropPath] = useState("");
-  const [translatingMeta, setTranslatingMeta] = useState(false);
-  const [aiPosterBusyKey, setAiPosterBusyKey] = useState(null);
-  const [batchPosterRunning, setBatchPosterRunning] = useState(false);
-  const [batchPosterSkipDone, setBatchPosterSkipDone] = useState(true);
-  const [batchPosterProgress, setBatchPosterProgress] = useState(null);
-  const batchPosterAbortRef = useRef(null);
-  const [subSeason, setSubSeason] = useState(1);
-  const [subEp, setSubEp] = useState(1);
-  const [siteTab, setSiteTab] = useState("kdrama");
-  const [siteItems, setSiteItems] = useState([]);
-  const [loadingSiteItems, setLoadingSiteItems] = useState(false);
-
-  // Load the movies/dramas currently shown on the site so Admin can upload .SRT files to any of them
-  useEffect(() => {
-    if (!apiKey) return;
-    let cancelled = false;
-    setLoadingSiteItems(true);
-
-    const endpoints = {
-      kdrama: {
-        url: "/discover/tv?with_origin_country=KR&sort_by=popularity.desc&page=1",
-        type: "tv",
-      },
-      movies: { url: "/trending/movie/week?page=1", type: "movie" },
-      series: { url: "/trending/tv/week?page=1", type: "tv" },
-      cdrama: {
-        url: "/discover/tv?with_origin_country=CN&sort_by=popularity.desc&page=1",
-        type: "tv",
-      },
-      jdrama: {
-        url: "/discover/tv?with_origin_country=JP&sort_by=popularity.desc&page=1",
-        type: "tv",
-      },
-    };
-
-    const cfg = endpoints[siteTab] || endpoints.kdrama;
-    tmdbFetch(cfg.url, apiKey)
-      .then((data) => {
-        if (cancelled) return;
-        setSiteItems(
-          (data.results || []).map((i) => ({ ...i, media_type: cfg.type })),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setSiteItems([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSiteItems(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [apiKey, siteTab]);
-
   useEffect(() => {
     const sync = () => setCatalog(getAdminCatalog());
     window.addEventListener("streambert:admin-catalog-changed", sync);
@@ -212,6 +149,7 @@ export default function AdminPage({ apiKey, onSelect }) {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin) return;
     if (isSupabaseReady()) {
       testSupabaseConnection().then(setSbStatus);
     } else {
@@ -227,7 +165,7 @@ export default function AdminPage({ apiKey, onSelect }) {
     checkQpayStatus().then((st) => {
       setQpayStatus({ checked: true, configured: Boolean(st?.configured) });
     });
-  }, []);
+  }, [isAdmin]);
 
   const refreshVipStatsAndHistory = async () => {
     const [stats, history] = await Promise.all([
@@ -239,12 +177,12 @@ export default function AdminPage({ apiKey, onSelect }) {
   };
 
   useEffect(() => {
-    if (!vipPanelOpen) return;
+    if (!isAdmin || activeAdminTab !== "users") return;
     refreshVipStatsAndHistory();
-  }, [vipPanelOpen]);
+  }, [isAdmin, activeAdminTab]);
 
   useEffect(() => {
-    if (!vipPanelOpen) return;
+    if (!isAdmin || activeAdminTab !== "users") return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       setLoadingUsers(true);
@@ -262,7 +200,7 @@ export default function AdminPage({ apiKey, onSelect }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [vipPanelOpen, userQuery, userSortBy, userLimit]);
+  }, [isAdmin, activeAdminTab, userQuery, userSortBy, userLimit]);
 
   const handleRefreshUsersList = async () => {
     setLoadingUsers(true);
@@ -455,7 +393,6 @@ export default function AdminPage({ apiKey, onSelect }) {
         const updatedStatus = await testSupabaseConnection();
         setSbStatus(updatedStatus);
         showToast("✓ Supabase өгөгдлийн сан амжилттай холбогдож синк хийгдлээ!");
-        setSbOpen(false);
       } else {
         showToast(`⚠️ Supabase алдаа: ${res.error}`);
       }
@@ -466,7 +403,7 @@ export default function AdminPage({ apiKey, onSelect }) {
 
   const handleManualSync = async () => {
     if (!isSupabaseReady()) {
-      setSbOpen(true);
+      setActiveAdminTab("system");
       return;
     }
     setSbSyncing(true);
@@ -488,343 +425,6 @@ export default function AdminPage({ apiKey, onSelect }) {
       setSbSyncing(false);
     }
   };
-
-  // Live TMDB search
-  useEffect(() => {
-    const q = query.trim();
-    if (!q || !apiKey) {
-      setSearchResults([]);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const data = await tmdbFetch(
-          `/search/multi?query=${encodeURIComponent(q)}&page=1`,
-          apiKey,
-        );
-        const valid = (data.results || []).filter(
-          (r) => r.media_type === "movie" || r.media_type === "tv",
-        );
-        setSearchResults(valid);
-      } catch {
-        setSearchResults([]);
-      } finally {
-        setSearching(false);
-      }
-    }, 320);
-
-    return () => clearTimeout(timer);
-  }, [query, apiKey]);
-
-  const openAddOrEditModal = (item) => {
-    const mt = item.media_type || (item.first_air_date ? "tv" : "movie");
-    const existing = catalog.find(
-      (c) => c.media_type === mt && Number(c.id) === Number(item.id),
-    );
-
-    if (existing) {
-      setSelectedCategories(
-        existing.categories?.length ? existing.categories : ["featured"],
-      );
-      setIsHero(!!existing.isHero);
-      setCustomTitle(existing.customTitle || "");
-      setCustomOverview(existing.customOverview || "");
-      setCustomVideoUrl(existing.customVideoUrl || "");
-      setCustomPosterPath(existing.poster_path || "");
-      setCustomBackdropPath(existing.backdrop_path || "");
-      setEditingItem(existing);
-    } else {
-      // Auto-guess default categories based on origin country & media_type
-      const defaults = ["featured"];
-      const countries = item.origin_country || [];
-      if (countries.includes("KR")) defaults.push("kdrama");
-      else if (countries.includes("CN")) defaults.push("cdrama");
-      else if (countries.includes("JP")) defaults.push("jdrama");
-      else if (mt === "movie") defaults.push("movies");
-      else defaults.push("series");
-
-      setSelectedCategories(defaults);
-      setIsHero(false);
-      setCustomTitle("");
-      setCustomOverview("");
-      setCustomVideoUrl("");
-      setCustomPosterPath(item.poster_path || "");
-      setCustomBackdropPath(item.backdrop_path || "");
-      setEditingItem({
-        ...item,
-        media_type: mt,
-        originalPosterPath: item.poster_path || null,
-        originalBackdropPath: item.backdrop_path || null,
-      });
-    }
-  };
-
-  const toggleCategory = (catId) => {
-    setSelectedCategories((prev) => {
-      if (prev.includes(catId)) {
-        const next = prev.filter((c) => c !== catId);
-        return next.length > 0 ? next : ["featured"];
-      }
-      return [...prev, catId];
-    });
-  };
-
-  const handleSaveItem = () => {
-    if (!editingItem) return;
-    const updated = addOrUpdateAdminItem(editingItem, {
-      categories: selectedCategories,
-      isHero,
-      customTitle,
-      customOverview,
-      customVideoUrl,
-      posterPath: customPosterPath,
-      backdropPath: customBackdropPath,
-    });
-    setCatalog(updated);
-    setEditingItem(null);
-    showToast("✓ Кино амжилттай хадгалагдлаа!");
-  };
-
-  const applyTranslatedMetadata = ({ title, overview }, { autoSave = false } = {}) => {
-    const nextTitle = (title || "").trim();
-    const nextOverview = (overview || "").trim();
-    if (nextTitle) setCustomTitle(nextTitle);
-    if (nextOverview) setCustomOverview(nextOverview);
-
-    if (editingItem) {
-      const mt =
-        editingItem.media_type || (editingItem.first_air_date ? "tv" : "movie");
-      const existsInCatalog = catalog.some(
-        (c) => c.media_type === mt && Number(c.id) === Number(editingItem.id),
-      );
-      if (existsInCatalog || autoSave) {
-        const updated = addOrUpdateAdminItem(editingItem, {
-          categories: selectedCategories,
-          isHero,
-          customTitle: nextTitle || customTitle,
-          customOverview: nextOverview || customOverview,
-          customVideoUrl,
-          posterPath: customPosterPath,
-          backdropPath: customBackdropPath,
-        });
-        setCatalog(updated);
-      }
-    }
-  };
-
-  const handleAiTranslateMeta = async () => {
-    if (!editingItem || translatingMeta) return;
-    setTranslatingMeta(true);
-    try {
-      const res = await translateMediaMetadataWithGemini({
-        tmdbId: editingItem.id,
-        mediaType: editingItem.media_type === "tv" ? "tv" : "movie",
-        title:
-          editingItem.originalTitle ||
-          editingItem.title ||
-          editingItem.name ||
-          "",
-        overview: editingItem.overview || "",
-        tmdbApiKey: apiKey,
-      });
-      applyTranslatedMetadata(res);
-      showToast("✨ Киноны нэр болон тайлбарыг AI-аар Монгол болголоо!");
-    } catch (err) {
-      showToast(`⚠️ ${err.message || "Орчуулахад алдаа гарлаа"}`);
-    } finally {
-      setTranslatingMeta(false);
-    }
-  };
-
-  const applyGeneratedPoster = (result) => {
-    if (!editingItem || !result?.dataUrl) return;
-    const nextPoster = result.dataUrl;
-    const nextTitle = (customTitle || result.resolvedTitle || "").trim();
-    setCustomPosterPath(nextPoster);
-    if (!customTitle && result.resolvedTitle) {
-      setCustomTitle(result.resolvedTitle);
-    }
-    const updated = addOrUpdateAdminItem(editingItem, {
-      categories: selectedCategories,
-      isHero,
-      customTitle: nextTitle,
-      customOverview,
-      customVideoUrl,
-      posterPath: nextPoster,
-      backdropPath: customBackdropPath,
-    });
-    setCatalog(updated);
-    showToast("✨ Босоо постер AI-аар Монгол болж автоматаар солигдлоо!");
-  };
-
-  const guessItemCategories = (item, mt) => {
-    if (Array.isArray(item.categories) && item.categories.length > 0) {
-      return item.categories;
-    }
-    const defaults = ["featured"];
-    const countries = item.origin_country || [];
-    if (countries.includes("KR")) defaults.push("kdrama");
-    else if (countries.includes("CN")) defaults.push("cdrama");
-    else if (countries.includes("JP")) defaults.push("jdrama");
-    else if (mt === "movie") defaults.push("movies");
-    else defaults.push("series");
-    return defaults;
-  };
-
-  const handleQuickAiPoster = async (item) => {
-    const mt = item.media_type === "tv" ? "tv" : "movie";
-    const itemKey = `${mt}_${item.id}`;
-    if (aiPosterBusyKey || batchPosterRunning) return;
-
-    const existing = catalog.find(
-      (c) => c.media_type === mt && Number(c.id) === Number(item.id),
-    );
-    const sourcePoster =
-      existing?.originalPosterPath ||
-      item.originalPosterPath ||
-      existing?.poster_path ||
-      item.poster_path;
-
-    if (!sourcePoster) {
-      showToast("⚠️ Энэ кинонд босоо постер зураг алга байна.");
-      return;
-    }
-
-    setAiPosterBusyKey(itemKey);
-    try {
-      const result = await localizePosterWithGemini({
-        posterPath: sourcePoster,
-        originalTitle:
-          existing?.originalTitle || item.originalTitle || item.title || item.name || "",
-        mongolianTitle: existing?.customTitle || "",
-        mediaType: mt,
-      });
-
-      const baseItem = existing || { ...item, media_type: mt };
-      const updated = addOrUpdateAdminItem(baseItem, {
-        categories: guessItemCategories(baseItem, mt),
-        isHero: !!baseItem.isHero,
-        customTitle: baseItem.customTitle || result.resolvedTitle || "",
-        customOverview: baseItem.customOverview || "",
-        customVideoUrl: baseItem.customVideoUrl || "",
-        posterPath: result.dataUrl,
-        backdropPath: baseItem.backdrop_path || item.backdrop_path || null,
-      });
-      setCatalog(updated);
-      showToast(
-        `✨ «${result.resolvedTitle || baseItem.title || baseItem.name}» постер автоматаар солигдлоо!`,
-      );
-    } catch (err) {
-      showToast(`⚠️ ${err.message || "AI постер солиход алдаа гарлаа"}`);
-    } finally {
-      setAiPosterBusyKey(null);
-    }
-  };
-
-  const handleBatchAiPosters = async () => {
-    if (batchPosterRunning) {
-      batchPosterAbortRef.current?.abort();
-      setBatchPosterRunning(false);
-      return;
-    }
-
-    const targets = filteredCatalog.filter((item) => {
-      const hasPoster = !!(item.originalPosterPath || item.poster_path);
-      if (!hasPoster) return false;
-      if (batchPosterSkipDone && item.poster_path?.startsWith("data:")) {
-        return false;
-      }
-      return true;
-    });
-
-    if (targets.length === 0) {
-      showToast("Шинэчлэх шаардлагатай постер олдсонгүй.");
-      return;
-    }
-
-    const controller = new AbortController();
-    batchPosterAbortRef.current = controller;
-    setBatchPosterRunning(true);
-    let done = 0;
-    let failed = 0;
-
-    for (let i = 0; i < targets.length; i++) {
-      if (controller.signal.aborted) break;
-      const item = targets[i];
-      const mt = item.media_type === "tv" ? "tv" : "movie";
-      const label = item.title || item.name || `#${item.id}`;
-
-      setBatchPosterProgress({
-        current: i + 1,
-        total: targets.length,
-        label,
-        done,
-        failed,
-      });
-
-      try {
-        const sourcePoster = item.originalPosterPath || item.poster_path;
-        const result = await localizePosterWithGemini({
-          posterPath: sourcePoster,
-          originalTitle: item.originalTitle || item.title || item.name || "",
-          mongolianTitle: item.customTitle || "",
-          mediaType: mt,
-          signal: controller.signal,
-        });
-
-        const updated = addOrUpdateAdminItem(item, {
-          categories: guessItemCategories(item, mt),
-          isHero: !!item.isHero,
-          customTitle: item.customTitle || result.resolvedTitle || "",
-          customOverview: item.customOverview || "",
-          customVideoUrl: item.customVideoUrl || "",
-          posterPath: result.dataUrl,
-          backdropPath: item.backdrop_path || null,
-        });
-        setCatalog(updated);
-        done++;
-      } catch (err) {
-        if (err?.name === "AbortError") break;
-        failed++;
-      }
-    }
-
-    setBatchPosterRunning(false);
-    batchPosterAbortRef.current = null;
-    setBatchPosterProgress(null);
-    showToast(
-      `✨ Постер AI шинэчлэлт дууслаа: ${done} амжилттай${failed > 0 ? `, ${failed} амжилтгүй` : ""}.`,
-    );
-  };
-
-  const handleDelete = (item) => {
-    const updated = removeAdminItem(item.media_type, item.id);
-    setCatalog(updated);
-    showToast("Хадгалсан жагсаалтаас хасагдлаа");
-  };
-
-  const handleSetHeroQuick = (item) => {
-    const updated = addOrUpdateAdminItem(item, {
-      categories: item.categories || ["featured"],
-      isHero: !item.isHero,
-      customTitle: item.customTitle || "",
-      customOverview: item.customOverview || "",
-      customVideoUrl: item.customVideoUrl || "",
-    });
-    setCatalog(updated);
-    showToast(
-      !item.isHero
-        ? "🔥 Нүүр хуудасны том баннер дээр тавигдлаа!"
-        : "Баннераас буулгалаа",
-    );
-  };
-
-  const filteredCatalog =
-    filterCat === "all"
-      ? catalog
-      : catalog.filter((item) => (item.categories || []).includes(filterCat));
 
   if (!isAdmin) {
     return (
@@ -850,7 +450,7 @@ export default function AdminPage({ apiKey, onSelect }) {
   }
 
   return (
-    <div className="fade-in" style={{ padding: "36px 40px 80px" }}>
+    <div className="fade-in admin-page-wrap">
       {toastMsg && <div className="toast">{toastMsg}</div>}
 
       {/* Header */}
@@ -861,28 +461,18 @@ export default function AdminPage({ apiKey, onSelect }) {
           justifyContent: "space-between",
           flexWrap: "wrap",
           gap: 16,
-          marginBottom: 28,
+          marginBottom: 18,
         }}
       >
         <div>
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: 38,
-              letterSpacing: 1,
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-            }}
-          >
+          <div className="admin-page-title">
             <span>👑</span> АДМИН САМБАР
           </div>
-          <div style={{ color: "var(--text2)", fontSize: 14, marginTop: 4 }}>
-            TMDB сангаас дурын кино, драма, анимэ хайж сонгоод одоо байгаа
-            жагсаалт дээрээ нэмэх, засах болон баннер дээр онцлох
+          <div style={{ color: "var(--text2)", fontSize: 13.5, marginTop: 4 }}>
+            TMDB-ээс шууд нэмэх, бөөнөөр нь удирдах, AI хадмал/постер бэлдэх болон VIP удирдлага
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
             className="btn btn-secondary"
@@ -891,173 +481,213 @@ export default function AdminPage({ apiKey, onSelect }) {
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 8,
+              gap: 7,
               borderColor: sbStatus?.ok
                 ? "rgba(62, 207, 142, 0.45)"
                 : "var(--border)",
               color: sbStatus?.ok ? "#3ecf8e" : "var(--text2)",
-              padding: "9px 14px",
+              padding: "8px 13px",
               fontSize: 12.5,
             }}
             title="Одоо байгаа кино болон .SRT хадмалуудыг Supabase-тэй синк хийх"
           >
             <span>⚡</span>
             {sbSyncing
-              ? "Supabase синк хийж байна…"
+              ? "Синк хийж байна…"
               : sbStatus?.ok
-                ? `Supabase Холбогдсон (Кино: ${sbStatus.catalogCount ?? catalog.length}, Хадмал: ${sbStatus.subCount ?? 0})`
-                : "Supabase Холбох / Синк"}
+                ? `Supabase ✓ (Кино: ${sbStatus.catalogCount ?? catalog.length}, Хадмал: ${sbStatus.subCount ?? 0})`
+                : "Supabase Синк"}
           </button>
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => setVipPanelOpen((v) => !v)}
+            onClick={() => setActiveAdminTab("system")}
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 7,
-              borderColor: vipPanelOpen
-                ? "var(--gold)"
-                : "rgba(245, 197, 24, 0.45)",
-              background: vipPanelOpen
-                ? "rgba(245, 197, 24, 0.16)"
-                : "var(--surface2)",
-              color: "var(--gold)",
-              padding: "9px 14px",
+              gap: 6,
+              borderColor: "rgba(99, 202, 183, 0.45)",
+              color: "#63cab7",
+              padding: "8px 13px",
               fontSize: 12.5,
               fontWeight: 700,
             }}
           >
-            <span>👑</span> Хэрэглэгч & VIP Удирдах
+            <span>🔑</span>
+            {geminiKeyPool.total > 0
+              ? `Gemini (${geminiKeyPool.readyCount}/${geminiKeyPool.total})`
+              : "Gemini Түлхүүр"}
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setSbOpen((v) => !v)}
-            style={{ padding: "9px 12px", fontSize: 12.5 }}
-            title="Supabase тохиргоо"
-          >
-            ⚙️ DB Тохиргоо
-          </button>
-          <div
-            style={{
-              background: "var(--surface2)",
-              border: "1px solid var(--border)",
-              borderRadius: 10,
-              padding: "10px 18px",
-              fontSize: 13,
-              color: "var(--text2)",
-            }}
-          >
-            Нийт нэмсэн кино:{" "}
-            <strong style={{ color: "var(--red)", fontSize: 16 }}>
-              {catalog.length}
-            </strong>
-          </div>
         </div>
       </div>
 
-      {sbOpen && (
-        <div
-          style={{
-            background: "var(--surface)",
-            border: "1px solid rgba(62, 207, 142, 0.35)",
-            borderRadius: 14,
-            padding: "20px 24px",
-            marginBottom: 28,
-          }}
-        >
-          <div
-            style={{
-              fontWeight: 700,
-              fontSize: 15,
-              color: "#3ecf8e",
-              marginBottom: 8,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>⚡ Supabase Өгөгдлийн Сангийн Тохиргоо</span>
-            {sbStatus && (
-              <span
-                style={{
-                  fontSize: 12,
-                  color: sbStatus.ok ? "#3ecf8e" : "#ff6b6b",
-                }}
-              >
-                {sbStatus.ok
-                  ? `✓ Холболт хэвийн (Каталог: ${sbStatus.catalogCount}, Хадмал: ${sbStatus.subCount})`
-                  : `Төлөв: ${sbStatus.error}`}
-              </span>
-            )}
-          </div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr auto",
-              gap: 12,
-              alignItems: "end",
-            }}
-          >
-            <div>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: 12,
-                  color: "var(--text3)",
-                  marginBottom: 6,
-                }}
-              >
-                Supabase Project URL
-              </label>
-              <input
-                className="search-input"
-                style={{ width: "100%", padding: "10px 14px", fontSize: 13 }}
-                placeholder="https://xxxx.supabase.co"
-                value={sbUrl}
-                onChange={(e) => setSbUrl(e.target.value)}
-              />
-            </div>
-            <div>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: 12,
-                  color: "var(--text3)",
-                  marginBottom: 6,
-                }}
-              >
-                Supabase Anon / Publishable Key
-              </label>
-              <input
-                className="search-input"
-                style={{ width: "100%", padding: "10px 14px", fontSize: 13 }}
-                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
-                value={sbKey}
-                onChange={(e) => setSbKey(e.target.value)}
-              />
-            </div>
+      {/* Top-Level Admin Navigation Tabs */}
+      <div
+        style={{
+          display: "flex",
+          gap: 8,
+          flexWrap: "wrap",
+          marginBottom: 22,
+          paddingBottom: 14,
+          borderBottom: "1px solid var(--border)",
+        }}
+      >
+        {[
+          { id: "add", label: "➕ Кино нэмэх" },
+          { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
+          { id: "users", label: "👑 Хэрэглэгч & VIP" },
+          { id: "system", label: "⚙️ AI & Систем" },
+        ].map((tab) => {
+          const active = activeAdminTab === tab.id;
+          return (
             <button
+              key={tab.id}
               type="button"
-              className="btn btn-primary"
-              onClick={handleSaveSupabaseConfig}
-              disabled={sbSyncing}
+              onClick={() => setActiveAdminTab(tab.id)}
               style={{
-                background: "#3ecf8e",
-                color: "#0b1310",
+                padding: "9px 16px",
+                borderRadius: 10,
+                fontSize: 13.5,
                 fontWeight: 700,
-                padding: "10px 18px",
+                cursor: "pointer",
+                border: active
+                  ? "1px solid var(--red)"
+                  : "1px solid var(--border)",
+                background: active
+                  ? "rgba(229, 9, 20, 0.18)"
+                  : "var(--surface)",
+                color: active ? "#fff" : "var(--text2)",
+                transition: "all 0.15s",
               }}
             >
-              {sbSyncing ? "Шалгаж байна…" : "Хадгалах & Синк"}
+              {tab.label}
             </button>
+          );
+        })}
+      </div>
+
+      {/* ── TAB 1: ADD MOVIES / DRAMAS ── */}
+      {activeAdminTab === "add" && (
+        <AdminAddTab
+          apiKey={apiKey}
+          catalog={catalog}
+          onOpenModal={setEditingItem}
+          onToast={showToast}
+        />
+      )}
+
+      {/* ── TAB 2: CATALOG MANAGEMENT ── */}
+      {activeAdminTab === "catalog" && (
+        <AdminCatalogTab
+          apiKey={apiKey}
+          catalog={catalog}
+          onSelect={onSelect}
+          onOpenModal={setEditingItem}
+          onToast={showToast}
+          onGoToAddTab={() => setActiveAdminTab("add")}
+        />
+      )}
+
+      {/* ── TAB 4: AI & SYSTEM CONFIG ── */}
+      {activeAdminTab === "system" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+          <GeminiKeyManagerPanel onShowToast={showToast} />
+
+          <div
+            style={{
+              background: "var(--surface)",
+              border: "1px solid rgba(62, 207, 142, 0.35)",
+              borderRadius: 14,
+              padding: "20px 24px",
+            }}
+          >
+            <div
+              style={{
+                fontWeight: 700,
+                fontSize: 15,
+                color: "#3ecf8e",
+                marginBottom: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
+              <span>⚡ Supabase Өгөгдлийн Сангийн Тохиргоо</span>
+              {sbStatus && (
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: sbStatus.ok ? "#3ecf8e" : "#ff6b6b",
+                  }}
+                >
+                  {sbStatus.ok
+                    ? `✓ Холболт хэвийн (Каталог: ${sbStatus.catalogCount}, Хадмал: ${sbStatus.subCount})`
+                    : `Төлөв: ${sbStatus.error}`}
+                </span>
+              )}
+            </div>
+            <div className="admin-grid-3">
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "var(--text3)",
+                    marginBottom: 6,
+                  }}
+                >
+                  Supabase Project URL
+                </label>
+                <input
+                  className="search-input"
+                  style={{ width: "100%", padding: "10px 14px", fontSize: 13 }}
+                  placeholder="https://xxxx.supabase.co"
+                  value={sbUrl}
+                  onChange={(e) => setSbUrl(e.target.value)}
+                />
+              </div>
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "var(--text3)",
+                    marginBottom: 6,
+                  }}
+                >
+                  Supabase Anon / Publishable Key
+                </label>
+                <input
+                  className="search-input"
+                  style={{ width: "100%", padding: "10px 14px", fontSize: 13 }}
+                  placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                  value={sbKey}
+                  onChange={(e) => setSbKey(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleSaveSupabaseConfig}
+                disabled={sbSyncing}
+                style={{
+                  background: "#3ecf8e",
+                  color: "#0b1310",
+                  fontWeight: 700,
+                  padding: "10px 18px",
+                }}
+              >
+                {sbSyncing ? "Шалгаж байна…" : "Хадгалах & Синк"}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* ── VIP & User Management Panel ── */}
-      {vipPanelOpen && (
+      {/* ── TAB 3: VIP & User Management Panel ── */}
+      {activeAdminTab === "users" && (
         <div
           style={{
             background: "var(--surface)",
@@ -1106,6 +736,7 @@ export default function AdminPage({ apiKey, onSelect }) {
                   label: `📜 Эрх олгосон түүх (${grantHistory.length})`,
                 },
                 { id: "bank", label: "🏦 Данс & Төлбөрийн тохиргоо" },
+                { id: "ops", label: "🎟 Промо, Мэдэгдэл & Орлого" },
               ].map((tab) => {
                 const active = vipSubTab === tab.id;
                 return (
@@ -2494,14 +2125,7 @@ export default function AdminPage({ apiKey, onSelect }) {
                 </div>
               </div>
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr auto",
-                  gap: 12,
-                  alignItems: "end",
-                }}
-              >
+              <div className="admin-grid-2">
                 <div>
                   <label
                     style={{
@@ -2614,1220 +2238,19 @@ export default function AdminPage({ apiKey, onSelect }) {
               </div>
             </div>
           )}
+
+          {vipSubTab === "ops" && <AdminOpsTab onToast={showToast} />}
         </div>
       )}
 
-      {/* ── STEP 1: Search TMDB to Add Movies/Dramas ── */}
-      <div
-        style={{
-          background: "var(--surface)",
-          border: "1px solid var(--border)",
-          borderRadius: 14,
-          padding: "24px 28px",
-          marginBottom: 36,
-        }}
-      >
-        <div
-          style={{
-            fontSize: 17,
-            fontWeight: 700,
-            marginBottom: 14,
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <span style={{ color: "var(--red)" }}>1.</span> TMDB сангаас кино /
-          драма хайж нэмэх
-        </div>
-
-        <div style={{ position: "relative", marginBottom: 18 }}>
-          <input
-            className="apikey-input"
-            style={{
-              width: "100%",
-              marginBottom: 0,
-              padding: "13px 18px",
-              fontSize: 15,
-              borderRadius: 10,
-            }}
-            placeholder="Кино, Солонгос драма, Хятад драма, Анимэ нэр бичиж хайна уу (жишээ нь: Squid Game, Queen of Tears, Avatar)..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button
-              onClick={() => setQuery("")}
-              style={{
-                position: "absolute",
-                right: 14,
-                top: "50%",
-                transform: "translateY(-50%)",
-                background: "none",
-                border: "none",
-                color: "var(--text3)",
-                cursor: "pointer",
-                fontSize: 18,
-              }}
-              title="Арилгах"
-            >
-              ×
-            </button>
-          )}
-        </div>
-
-        {searching && (
-          <div style={{ color: "var(--text3)", fontSize: 14, padding: "12px 0" }}>
-            TMDB сангаас хайж байна…
-          </div>
-        )}
-
-        {!searching && query.trim() && searchResults.length === 0 && (
-          <div style={{ color: "var(--text3)", fontSize: 14, padding: "12px 0" }}>
-            «{query}» хайлтаар илэрц олдсонгүй.
-          </div>
-        )}
-
-        {searchResults.length > 0 && (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))",
-              gap: 14,
-              maxHeight: 480,
-              overflowY: "auto",
-              paddingRight: 4,
-            }}
-          >
-            {searchResults.map((item) => {
-              const mt = item.media_type === "tv" ? "tv" : "movie";
-              const isAdded = catalog.some(
-                (c) => c.media_type === mt && Number(c.id) === Number(item.id),
-              );
-              const poster = imgUrl(item.poster_path, "w185");
-              const title = item.title || item.name;
-              const year = (
-                item.release_date ||
-                item.first_air_date ||
-                ""
-              ).slice(0, 4);
-
-              return (
-                <div
-                  key={`${mt}_${item.id}`}
-                  style={{
-                    display: "flex",
-                    gap: 12,
-                    background: "var(--surface2)",
-                    border: isAdded
-                      ? "1px solid rgba(72, 199, 116, 0.5)"
-                      : "1px solid var(--border)",
-                    borderRadius: 10,
-                    padding: 10,
-                    alignItems: "center",
-                  }}
-                >
-                  {poster ? (
-                    <img
-                      src={poster}
-                      alt={title}
-                      style={{
-                        width: 54,
-                        height: 80,
-                        objectFit: "cover",
-                        borderRadius: 6,
-                        flexShrink: 0,
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: 54,
-                        height: 80,
-                        background: "var(--surface3)",
-                        borderRadius: 6,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 20,
-                        flexShrink: 0,
-                      }}
-                    >
-                      🎬
-                    </div>
-                  )}
-
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 600,
-                        color: "var(--text)",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                      title={title}
-                    >
-                      {title}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text3)",
-                        marginTop: 3,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                      }}
-                    >
-                      <span>{year || "—"}</span>
-                      <span style={{ color: "var(--red)", fontWeight: 600 }}>
-                        {mt === "tv" ? "Цуврал" : "Кино"}
-                      </span>
-                      {item.vote_average > 0 && (
-                        <span style={{ color: "#f5c518" }}>
-                          ★ {item.vote_average.toFixed(1)}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      className={isAdded ? "btn btn-secondary" : "btn btn-primary"}
-                      onClick={() => openAddOrEditModal(item)}
-                      style={{
-                        marginTop: 8,
-                        padding: "5px 12px",
-                        fontSize: 12,
-                        width: "100%",
-                        justifyContent: "center",
-                      }}
-                    >
-                      {isAdded ? "✓ Нэмсэн (Засах)" : "+ Сонгож нэмэх"}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ── STEP 2: Manage Added Movies List ── */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 12,
-            marginBottom: 18,
-          }}
-        >
-          <div
-            style={{
-              fontSize: 18,
-              fontWeight: 700,
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <span style={{ color: "var(--red)" }}>2.</span> Таны нэмсэн кино &
-            драманууд ({filteredCatalog.length})
-          </div>
-
-          {/* Category filter pills */}
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleBatchAiPosters}
-              disabled={filteredCatalog.length === 0 || !!aiPosterBusyKey}
-              style={{
-                padding: "6px 13px",
-                borderRadius: 20,
-                fontSize: 12,
-                fontWeight: 700,
-                border: "none",
-                background: batchPosterRunning
-                  ? "#d97706"
-                  : "linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)",
-                color: "#fff",
-              }}
-              title="Жагсаалт дахь кинонуудын босоо постерийг AI-аар Монгол гарчигтай болгож автоматаар солих"
-            >
-              {batchPosterRunning
-                ? `⏹ Зогсоох (${batchPosterProgress?.current || 0}/${batchPosterProgress?.total || 0})`
-                : "✨ Бүх постер AI-аар Монгол болгох"}
-            </button>
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                fontSize: 11.5,
-                color: "var(--text2)",
-                cursor: "pointer",
-                marginRight: 4,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={batchPosterSkipDone}
-                onChange={(e) => setBatchPosterSkipDone(e.target.checked)}
-                disabled={batchPosterRunning}
-              />
-              Сольсныг алгасах
-            </label>
-            <button
-              onClick={() => setFilterCat("all")}
-              style={{
-                padding: "6px 13px",
-                borderRadius: 20,
-                fontSize: 12.5,
-                fontWeight: 600,
-                border: "1px solid var(--border)",
-                cursor: "pointer",
-                background:
-                  filterCat === "all" ? "var(--red)" : "var(--surface2)",
-                color: filterCat === "all" ? "#fff" : "var(--text2)",
-              }}
-            >
-              Бүгд ({catalog.length})
-            </button>
-            {ADMIN_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => setFilterCat(cat.id)}
-                style={{
-                  padding: "6px 13px",
-                  borderRadius: 20,
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  border: "1px solid var(--border)",
-                  cursor: "pointer",
-                  background:
-                    filterCat === cat.id ? "var(--red)" : "var(--surface2)",
-                  color: filterCat === cat.id ? "#fff" : "var(--text2)",
-                }}
-              >
-                {cat.label.split(" (")[0]}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {batchPosterRunning && batchPosterProgress && (
-          <div
-            style={{
-              marginBottom: 16,
-              padding: "10px 14px",
-              borderRadius: 10,
-              background: "rgba(99, 102, 241, 0.12)",
-              border: "1px solid rgba(139, 92, 246, 0.35)",
-              fontSize: 12.5,
-              color: "#ddd6fe",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              flexWrap: "wrap",
-            }}
-          >
-            <span>
-              🤖 AI постер зурж байна ({batchPosterProgress.current}/
-              {batchPosterProgress.total}): <b>{batchPosterProgress.label}</b>
-            </span>
-            <span style={{ fontSize: 11.5, color: "#a7f3d0" }}>
-              Амжилттай: {batchPosterProgress.done}
-              {batchPosterProgress.failed > 0
-                ? ` • Алдаа: ${batchPosterProgress.failed}`
-                : ""}
-            </span>
-          </div>
-        )}
-
-        {filteredCatalog.length === 0 ? (
-          <div
-            style={{
-              background: "var(--surface)",
-              border: "1px dashed var(--border)",
-              borderRadius: 12,
-              padding: "48px 24px",
-              textAlign: "center",
-              color: "var(--text3)",
-            }}
-          >
-            <div style={{ fontSize: 36, marginBottom: 10 }}>🎬</div>
-            <div style={{ fontSize: 15, color: "var(--text2)", fontWeight: 600 }}>
-              Одоогоор админаас нэмсэн кино алга байна
-            </div>
-            <div style={{ fontSize: 13, marginTop: 6 }}>
-              Дээрх хайлтын хэсэгт дурын кино эсвэл драманы нэрийг бичиж TMDB-ээс
-              сонгоод «+ Сонгож нэмэх» товчийг дарна уу.
-            </div>
-          </div>
-        ) : (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
-              gap: 16,
-            }}
-          >
-            {filteredCatalog.map((item) => {
-              const poster = imgUrl(item.poster_path, "w342");
-              const title = item.title || item.name;
-              const year = (
-                item.release_date ||
-                item.first_air_date ||
-                ""
-              ).slice(0, 4);
-
-              return (
-                <div
-                  key={`${item.media_type}_${item.id}`}
-                  style={{
-                    display: "flex",
-                    gap: 14,
-                    background: "var(--surface)",
-                    border: item.isHero
-                      ? "1px solid var(--red)"
-                      : "1px solid var(--border)",
-                    borderRadius: 12,
-                    padding: 14,
-                    position: "relative",
-                  }}
-                >
-                  {poster ? (
-                    <img
-                      src={poster}
-                      alt={title}
-                      onClick={() => onSelect?.(item)}
-                      style={{
-                        width: 78,
-                        height: 116,
-                        objectFit: "cover",
-                        borderRadius: 8,
-                        cursor: "pointer",
-                        flexShrink: 0,
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: 78,
-                        height: 116,
-                        background: "var(--surface2)",
-                        borderRadius: 8,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 24,
-                        flexShrink: 0,
-                      }}
-                    >
-                      🎬
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <div>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          flexWrap: "wrap",
-                          marginBottom: 4,
-                        }}
-                      >
-                        {item.isHero && (
-                          <span
-                            style={{
-                              background: "var(--red)",
-                              color: "#fff",
-                              fontSize: 10,
-                              fontWeight: 700,
-                              padding: "2px 7px",
-                              borderRadius: 4,
-                            }}
-                          >
-                            🔥 БАННЕР
-                          </span>
-                        )}
-                        {item.customVideoUrl && (
-                          <span
-                            style={{
-                              background: "rgba(72,199,116,0.18)",
-                              color: "#48c774",
-                              fontSize: 10,
-                              fontWeight: 700,
-                              padding: "2px 7px",
-                              borderRadius: 4,
-                            }}
-                          >
-                            🔗 Тусгай линк
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        onClick={() => onSelect?.(item)}
-                        style={{
-                          fontSize: 15,
-                          fontWeight: 700,
-                          color: "var(--text)",
-                          cursor: "pointer",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                        title={title}
-                      >
-                        {title}
-                      </div>
-
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--text3)",
-                          marginTop: 2,
-                          display: "flex",
-                          gap: 8,
-                          alignItems: "center",
-                        }}
-                      >
-                        <span>{year}</span>
-                        <span style={{ color: "var(--red)", fontWeight: 600 }}>
-                          {item.media_type === "tv" ? "Цуврал" : "Кино"}
-                        </span>
-                        {item.vote_average > 0 && (
-                          <span
-                            style={{
-                              color: "#f5c518",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 3,
-                            }}
-                          >
-                            <StarIcon /> {item.vote_average.toFixed(1)}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Assigned Category Pills */}
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: 4,
-                          flexWrap: "wrap",
-                          marginTop: 6,
-                        }}
-                      >
-                        {(item.categories || []).map((cid) => {
-                          const found = ADMIN_CATEGORIES.find(
-                            (c) => c.id === cid,
-                          );
-                          return (
-                            <span
-                              key={cid}
-                              style={{
-                                fontSize: 10.5,
-                                background: "var(--surface2)",
-                                border: "1px solid var(--border)",
-                                color: "var(--text2)",
-                                padding: "1px 6px",
-                                borderRadius: 4,
-                              }}
-                            >
-                              {found ? found.label.split(" (")[0] : cid}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Action buttons */}
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: 6,
-                        marginTop: 10,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => onSelect?.(item)}
-                        style={{ padding: "5px 10px", fontSize: 11.5 }}
-                      >
-                        <PlayIcon /> Үзэх
-                      </button>
-                      <button
-                        className="btn btn-secondary"
-                        onClick={() => openAddOrEditModal(item)}
-                        style={{ padding: "5px 10px", fontSize: 11.5 }}
-                      >
-                        Засах / 🇲🇳 Хадмал
-                      </button>
-                      <button
-                        className="btn btn-secondary"
-                        disabled={!!aiPosterBusyKey || batchPosterRunning}
-                        onClick={() => handleQuickAiPoster(item)}
-                        style={{
-                          padding: "5px 10px",
-                          fontSize: 11.5,
-                          borderColor: "rgba(139, 92, 246, 0.5)",
-                          color: "#c4b5fd",
-                        }}
-                        title="Босоо постерийг AI-аар Монгол гарчигтай болгож автоматаар солих"
-                      >
-                        {aiPosterBusyKey === `${item.media_type}_${item.id}`
-                          ? "⏳ AI…"
-                          : "✨ AI Постер"}
-                      </button>
-                      <button
-                        className="btn btn-ghost"
-                        onClick={() => handleSetHeroQuick(item)}
-                        style={{ padding: "5px 10px", fontSize: 11.5 }}
-                        title="Нүүр хуудасны том баннер дээр тавих"
-                      >
-                        {item.isHero ? "Баннераас буулгах" : "🔥 Баннер"}
-                      </button>
-                      <button
-                        className="btn btn-ghost"
-                        onClick={() => handleDelete(item)}
-                        style={{
-                          padding: "5px 10px",
-                          fontSize: 11.5,
-                          color: "#ff4d4f",
-                        }}
-                      >
-                        Устгах
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ── STEP 3: Upload .SRT Subtitles for Movies/Dramas Currently Visible on Site ── */}
-      <div style={{ marginTop: 42 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 12,
-            marginBottom: 18,
-          }}
-        >
-          <div>
-            <div
-              style={{
-                fontSize: 18,
-                fontWeight: 700,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
-            >
-              <span style={{ color: "var(--red)" }}>3.</span> Одоо сайт дээр
-              харагдаж буй кинонууд дээр Монгол .SRT хадмал оруулах
-            </div>
-            <div style={{ fontSize: 13, color: "var(--text3)", marginTop: 3 }}>
-              Эндээс оруулсан .SRT хадмал нь хэрэглэгчид киног тоглуулахад ямар ч
-              товч дарахгүйгээр автоматаар шууд гарна.
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {[
-              { id: "kdrama", label: "К-Драма" },
-              { id: "movies", label: "Эрэлттэй Кино" },
-              { id: "series", label: "Эрэлттэй Цуврал" },
-              { id: "cdrama", label: "Хятад драма" },
-              { id: "jdrama", label: "Япон драма" },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setSiteTab(tab.id)}
-                style={{
-                  padding: "6px 13px",
-                  borderRadius: 20,
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  border: "1px solid var(--border)",
-                  cursor: "pointer",
-                  background:
-                    siteTab === tab.id ? "var(--red)" : "var(--surface2)",
-                  color: siteTab === tab.id ? "#fff" : "var(--text2)",
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {loadingSiteItems ? (
-          <div style={{ color: "var(--text3)", fontSize: 14, padding: 20 }}>
-            Жагсаалт ачааллаж байна…
-          </div>
-        ) : (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-              gap: 14,
-            }}
-          >
-            {siteItems.map((item) => {
-              const mt = item.media_type === "tv" ? "tv" : "movie";
-              const catalogOverride = catalog.find(
-                (c) => c.media_type === mt && Number(c.id) === Number(item.id),
-              );
-              const poster = imgUrl(
-                catalogOverride?.poster_path || item.poster_path,
-                "w185",
-              );
-              const title = catalogOverride?.customTitle || item.title || item.name;
-              const year = (
-                item.release_date ||
-                item.first_air_date ||
-                ""
-              ).slice(0, 4);
-
-              return (
-                <div
-                  key={`site_${mt}_${item.id}`}
-                  style={{
-                    display: "flex",
-                    gap: 12,
-                    background: "var(--surface)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 10,
-                    padding: 12,
-                    alignItems: "center",
-                  }}
-                >
-                  {poster ? (
-                    <img
-                      src={poster}
-                      alt={title}
-                      onClick={() => onSelect?.(item)}
-                      style={{
-                        width: 58,
-                        height: 86,
-                        objectFit: "cover",
-                        borderRadius: 6,
-                        cursor: "pointer",
-                        flexShrink: 0,
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: 58,
-                        height: 86,
-                        background: "var(--surface2)",
-                        borderRadius: 6,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 20,
-                        flexShrink: 0,
-                      }}
-                    >
-                      🎬
-                    </div>
-                  )}
-
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      onClick={() => onSelect?.(item)}
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 700,
-                        color: "var(--text)",
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                      title={title}
-                    >
-                      {title}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text3)",
-                        marginTop: 2,
-                        marginBottom: 8,
-                        display: "flex",
-                        gap: 8,
-                      }}
-                    >
-                      <span>{year}</span>
-                      <span style={{ color: "var(--red)", fontWeight: 600 }}>
-                        {mt === "tv" ? "Цуврал" : "Кино"}
-                      </span>
-                    </div>
-
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <div style={{ flex: 1, minWidth: 110 }}>
-                        {mt === "movie" ? (
-                          <AdminSrtUploadButton
-                            subKey={`movie_${item.id}`}
-                            title={title}
-                            compact
-                          />
-                        ) : (
-                          <button
-                            className="btn btn-secondary"
-                            onClick={() => openAddOrEditModal(item)}
-                            style={{
-                              padding: "5px 10px",
-                              fontSize: 11.5,
-                              width: "100%",
-                              justifyContent: "center",
-                            }}
-                          >
-                            🇲🇳 Анги сонгож .SRT оруулах
-                          </button>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={!!aiPosterBusyKey || batchPosterRunning}
-                        onClick={() => handleQuickAiPoster(item)}
-                        style={{
-                          padding: "5px 9px",
-                          fontSize: 11.5,
-                          borderColor: "rgba(139, 92, 246, 0.5)",
-                          color: "#c4b5fd",
-                        }}
-                        title="Босоо постерийг AI-аар Монгол болгож автоматаар солих"
-                      >
-                        {aiPosterBusyKey === `${mt}_${item.id}`
-                          ? "⏳ AI…"
-                          : "✨ AI Постер"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ── Modal to Configure & Save Selected TMDB Item ── */}
       {editingItem && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !getAiSubtitleJobState().running) {
-              setEditingItem(null);
-            }
-          }}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1200,
-            background: "rgba(0,0,0,0.78)",
-            backdropFilter: "blur(6px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: "var(--surface)",
-              border: "1px solid var(--border)",
-              borderRadius: 14,
-              padding: "28px 32px",
-              maxWidth: 560,
-              width: "100%",
-              maxHeight: "90vh",
-              overflowY: "auto",
-              boxShadow: "0 24px 64px rgba(0,0,0,0.65)",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                gap: 16,
-                marginBottom: 20,
-                alignItems: "center",
-              }}
-            >
-              {(customPosterPath || editingItem.poster_path) && (
-                <img
-                  src={imgUrl(customPosterPath || editingItem.poster_path, "w185")}
-                  alt=""
-                  style={{
-                    width: 68,
-                    height: 100,
-                    objectFit: "cover",
-                    borderRadius: 8,
-                    flexShrink: 0,
-                  }}
-                />
-              )}
-              <div>
-                <div
-                  style={{
-                    fontFamily: "var(--font-display)",
-                    fontSize: 22,
-                    letterSpacing: 0.6,
-                  }}
-                >
-                  {editingItem.originalTitle ||
-                    editingItem.title ||
-                    editingItem.name}
-                </div>
-                <div
-                  style={{
-                    fontSize: 13,
-                    color: "var(--text3)",
-                    marginTop: 4,
-                  }}
-                >
-                  TMDB ID: {editingItem.id} •{" "}
-                  {editingItem.media_type === "tv" ? "Цуврал" : "Кино"} •{" "}
-                  {(
-                    editingItem.release_date ||
-                    editingItem.first_air_date ||
-                    ""
-                  ).slice(0, 4)}
-                </div>
-              </div>
-            </div>
-
-            {/* Categories selection */}
-            <div style={{ marginBottom: 18 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 700,
-                  color: "var(--text2)",
-                  marginBottom: 8,
-                }}
-              >
-                Аль ангилалд нэмэх вэ? (Олныг сонгож болно)
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {ADMIN_CATEGORIES.map((cat) => {
-                  const active = selectedCategories.includes(cat.id);
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => toggleCategory(cat.id)}
-                      style={{
-                        padding: "7px 13px",
-                        borderRadius: 8,
-                        fontSize: 12.5,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        border: active
-                          ? "1px solid var(--red)"
-                          : "1px solid var(--border)",
-                        background: active
-                          ? "rgba(229, 9, 20, 0.18)"
-                          : "var(--surface2)",
-                        color: active ? "#fff" : "var(--text2)",
-                      }}
-                    >
-                      {active ? "✓ " : ""}
-                      {cat.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Pin to Hero Banner */}
-            <div style={{ marginBottom: 18 }}>
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  cursor: "pointer",
-                  fontSize: 13.5,
-                  fontWeight: 600,
-                  color: "var(--text)",
-                  background: "var(--surface2)",
-                  padding: "10px 14px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={isHero}
-                  onChange={(e) => setIsHero(e.target.checked)}
-                  style={{ width: 16, height: 16, accentColor: "var(--red)" }}
-                />
-                🔥 Нүүр хуудасны том Баннер (Hero Banner) дээр онцлох
-              </label>
-            </div>
-
-            {/* Mongolian .SRT Subtitle Upload Section */}
-            <div
-              style={{
-                marginBottom: 18,
-                background: "rgba(72, 199, 116, 0.08)",
-                border: "1px solid rgba(72, 199, 116, 0.3)",
-                borderRadius: 10,
-                padding: "14px 16px",
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 700,
-                  color: "#48c774",
-                  marginBottom: 8,
-                }}
-              >
-                🇲🇳 Монгол Хадмал (.SRT файл) оруулах — Автоматаар шууд тоглогдоно
-              </div>
-
-              {editingItem.media_type === "tv" ? (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ fontSize: 12, color: "var(--text2)" }}>
-                      Бүлэг:
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      className="apikey-input"
-                      style={{ width: 64, marginBottom: 0, padding: "6px 8px" }}
-                      value={subSeason}
-                      onChange={(e) =>
-                        setSubSeason(Math.max(1, Number(e.target.value) || 1))
-                      }
-                    />
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ fontSize: 12, color: "var(--text2)" }}>
-                      Анги:
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={500}
-                      className="apikey-input"
-                      style={{ width: 64, marginBottom: 0, padding: "6px 8px" }}
-                      value={subEp}
-                      onChange={(e) =>
-                        setSubEp(Math.max(1, Number(e.target.value) || 1))
-                      }
-                    />
-                  </div>
-                  <AdminSrtUploadButton
-                    subKey={`tv_${editingItem.id}_s${subSeason}e${subEp}`}
-                    title={`${editingItem.title || editingItem.name} S${subSeason}E${subEp}`}
-                    compact
-                  />
-                </div>
-              ) : (
-                <AdminSrtUploadButton
-                  subKey={`movie_${editingItem.id}`}
-                  title={editingItem.title || editingItem.name}
-                  compact
-                />
-              )}
-
-              <AiSubtitleBatchPanel
-                item={editingItem}
-                tmdbApiKey={apiKey}
-                selectedSeason={subSeason}
-                selectedEpisode={subEp}
-                onShowToast={showToast}
-                onMetadataTranslated={applyTranslatedMetadata}
-              />
-            </div>
-
-            {/* Poster & Backdrop Image Editor */}
-            <AdminImageEditor
-              tmdbId={editingItem.id}
-              mediaType={editingItem.media_type}
-              tmdbApiKey={apiKey}
-              originalTitle={
-                editingItem.originalTitle ||
-                editingItem.title ||
-                editingItem.name ||
-                ""
-              }
-              mongolianTitle={customTitle}
-              posterPath={customPosterPath}
-              backdropPath={customBackdropPath}
-              originalPosterPath={
-                editingItem.originalPosterPath ?? editingItem.poster_path
-              }
-              originalBackdropPath={
-                editingItem.originalBackdropPath ?? editingItem.backdrop_path
-              }
-              onChangePoster={setCustomPosterPath}
-              onChangeBackdrop={setCustomBackdropPath}
-              onTranslatedTitle={(title) => {
-                if (!customTitle && title) setCustomTitle(title);
-              }}
-              onAiPosterApplied={applyGeneratedPoster}
-            />
-
-            {/* Optional Mongolian Title */}
-            <div style={{ marginBottom: 14 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                  marginBottom: 6,
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "var(--text2)",
-                  }}
-                >
-                  Монгол нэр / Гарчиг (Заавал биш — хоосон орхивол TMDB нэрээр
-                  орно)
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={translatingMeta}
-                  onClick={handleAiTranslateMeta}
-                  style={{
-                    padding: "4px 10px",
-                    fontSize: 11.5,
-                    borderColor: "rgba(99, 202, 183, 0.5)",
-                    color: "#63cab7",
-                    fontWeight: 600,
-                  }}
-                >
-                  {translatingMeta
-                    ? "🤖 Орчуулж байна…"
-                    : "✨ AI-аар Нэр & Тайлбар орчуулах"}
-                </button>
-              </div>
-              <input
-                className="apikey-input"
-                style={{ width: "100%", marginBottom: 0 }}
-                placeholder={
-                  editingItem.originalTitle ||
-                  editingItem.title ||
-                  editingItem.name
-                }
-                value={customTitle}
-                onChange={(e) => setCustomTitle(e.target.value)}
-              />
-            </div>
-
-            {/* Optional Mongolian Overview */}
-            <div style={{ marginBottom: 14 }}>
-              <div
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: "var(--text2)",
-                  marginBottom: 6,
-                }}
-              >
-                Монгол тайлбар (Заавал биш — хоосон орхивол TMDB тайлбараар
-                орно)
-              </div>
-              <textarea
-                className="apikey-input"
-                style={{
-                  width: "100%",
-                  marginBottom: 0,
-                  minHeight: 74,
-                  resize: "vertical",
-                  fontFamily: "var(--font-body)",
-                }}
-                placeholder={editingItem.overview || "Киноны товч агуулга..."}
-                value={customOverview}
-                onChange={(e) => setCustomOverview(e.target.value)}
-              />
-            </div>
-
-            {/* Optional Custom Video Embed / Stream URL */}
-            <div style={{ marginBottom: 22 }}>
-              <div
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: "var(--text2)",
-                  marginBottom: 6,
-                }}
-              >
-                Тусгай Видео Embed / MP4 Линк (Заавал биш — хоосон орхивол
-                автомат стриминг серверээр тоглоно)
-              </div>
-              <input
-                className="apikey-input"
-                style={{ width: "100%", marginBottom: 0 }}
-                placeholder="https://... (Хоосон орхивол VidSrc/Vidfast автоматаар тоглуулна)"
-                value={customVideoUrl}
-                onChange={(e) => setCustomVideoUrl(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: "flex", gap: 10 }}>
-              <button
-                className="btn btn-ghost"
-                style={{ flex: 1, justifyContent: "center" }}
-                onClick={() => setEditingItem(null)}
-              >
-                Болих
-              </button>
-              <button
-                className="btn btn-primary"
-                style={{ flex: 2, justifyContent: "center" }}
-                onClick={handleSaveItem}
-              >
-                ✓ Вэбсайтад нэмэх / Хадгалах
-              </button>
-            </div>
-          </div>
-        </div>
+        <AdminQuickManageModal
+          item={editingItem}
+          apiKey={apiKey}
+          onClose={() => setEditingItem(null)}
+          onSaved={() => setCatalog(getAdminCatalog())}
+          onShowToast={showToast}
+        />
       )}
     </div>
   );

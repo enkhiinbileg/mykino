@@ -1,10 +1,167 @@
 import { storage } from "./storage";
 import { getSupabase } from "./supabase";
+import {
+  idbGet,
+  idbSet,
+  idbDelete,
+  MEDIA_STORES,
+  uploadSubtitleToSupabaseStorage,
+} from "./mediaStorage";
 
 const MANIFEST_STORAGE_KEY = "mongolSubsManifest";
+const SUB_IDB_TIMESTAMPS_KEY = "mongolSubsIdbTimestamps";
 const INLINE_SRT_PREFIX = "mongolSrt_";
 
 let memoryManifest = storage.get(MANIFEST_STORAGE_KEY) || {};
+
+const CYRILLIC_RE = /[\u0400-\u04FF]/;
+const TWO_LATIN_WORDS_RE =
+  /(?:[a-zA-Z]{1,}\s+[a-zA-Z]{2,}|[a-zA-Z]{2,}\s+[a-zA-Z]{1,})/;
+const FOUR_LATIN_RE = /[a-zA-Z]{4,}/;
+const CJK_HANGUL_RE = /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]{2,}/;
+
+export function isUntranslatedCueText(text, origText = "", sourceLang = "en") {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+
+  const hasCyrillic = CYRILLIC_RE.test(clean);
+  if (hasCyrillic) {
+    // Only flag Cyrillic text as untranslated if source is Cyrillic (e.g. Russian) and echoed verbatim
+    const origClean = String(origText || "").trim();
+    if (
+      String(sourceLang || "").toLowerCase().startsWith("ru") &&
+      origClean &&
+      clean.toLowerCase() === origClean.toLowerCase() &&
+      /[\u0400-\u04FF]{4,}/.test(clean)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (CJK_HANGUL_RE.test(clean)) return true;
+  if (TWO_LATIN_WORDS_RE.test(clean) || FOUR_LATIN_RE.test(clean)) return true;
+
+  const origClean = String(origText || "").trim();
+  if (
+    origClean &&
+    clean.toLowerCase() === origClean.toLowerCase() &&
+    /[a-zA-Z]{3,}/.test(clean)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function analyzeSrtMongolianCoverage(srtOrBlocks) {
+  let blocks = [];
+  if (Array.isArray(srtOrBlocks)) {
+    blocks = srtOrBlocks;
+  } else if (typeof srtOrBlocks === "string" && srtOrBlocks.trim()) {
+    blocks = parseSrtToCues(srtOrBlocks);
+  }
+  const totalCues = blocks.length;
+  if (totalCues === 0) {
+    return {
+      totalCues: 0,
+      cyrillicCues: 0,
+      untranslatedCues: 0,
+      untranslatedCueIds: [],
+      firstUntranslatedCue: null,
+      isIncomplete: false,
+    };
+  }
+
+  let cyrillicCues = 0;
+  const untranslatedCueIds = [];
+  for (let idx = 0; idx < totalCues; idx++) {
+    const b = blocks[idx];
+    const txt = String(b?.text || "").trim();
+    const cueNum = b?.id != null ? Number(b.id) : idx + 1;
+    if (CYRILLIC_RE.test(txt)) {
+      cyrillicCues++;
+    } else if (isUntranslatedCueText(txt)) {
+      untranslatedCueIds.push(cueNum);
+    }
+  }
+
+  const untranslatedCues = untranslatedCueIds.length;
+  const isIncomplete =
+    untranslatedCues >= 5 ||
+    (untranslatedCues >= 2 && untranslatedCues / totalCues >= 0.1);
+
+  return {
+    totalCues,
+    cyrillicCues,
+    untranslatedCues,
+    untranslatedCueIds,
+    firstUntranslatedCue: untranslatedCueIds[0] ?? null,
+    isIncomplete,
+  };
+}
+
+function getIdbSubtitleTimestamps() {
+  const map = storage.get(SUB_IDB_TIMESTAMPS_KEY);
+  return map && typeof map === "object" ? map : {};
+}
+
+function setIdbSubtitleTimestamp(key, updatedAt) {
+  if (!key) return;
+  const next = { ...getIdbSubtitleTimestamps() };
+  if (updatedAt == null) {
+    delete next[key];
+  } else {
+    next[key] = Number(updatedAt) || Date.now();
+  }
+  storage.set(SUB_IDB_TIMESTAMPS_KEY, next);
+}
+
+function mergeManifestByUpdatedAt(baseManifest = {}, incomingManifest = {}) {
+  const merged = { ...(baseManifest || {}) };
+  for (const [k, inc] of Object.entries(incomingManifest || {})) {
+    if (!inc || typeof inc !== "object") continue;
+    const prev = merged[k];
+    const prevTs = Number(prev?.updatedAt) || 0;
+    const incTs = Number(inc?.updatedAt) || 0;
+    if (!prev || incTs >= prevTs) {
+      merged[k] = inc;
+    }
+  }
+  return merged;
+}
+
+async function readLocalSubtitleText(key) {
+  const fromIdb = await idbGet(MEDIA_STORES.SUBTITLES, key);
+  if (fromIdb && String(fromIdb).includes("-->")) return String(fromIdb);
+  try {
+    const legacy = localStorage.getItem(INLINE_SRT_PREFIX + key);
+    if (legacy && legacy.includes("-->")) {
+      await idbSet(MEDIA_STORES.SUBTITLES, key, legacy);
+      localStorage.removeItem(INLINE_SRT_PREFIX + key);
+      return legacy;
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchStaticSrtText(key, entry) {
+  const url = entry?.srtUrl || `/subtitles/${key}.srt`;
+  try {
+    const res = await fetch(`${url}?t=${entry?.updatedAt || Date.now()}`);
+    if (res.ok) {
+      const txt = await res.text();
+      if (
+        txt &&
+        txt.includes("-->") &&
+        !/^\s*<!doctype/i.test(txt) &&
+        !/^\s*<html/i.test(txt)
+      ) {
+        return txt;
+      }
+    }
+  } catch {}
+  return null;
+}
 
 export async function pushLocalSubtitlesToSupabase() {
   const sb = getSupabase();
@@ -17,26 +174,29 @@ export async function pushLocalSubtitlesToSupabase() {
   for (const key of keys) {
     const meta = memoryManifest[key];
     if (!meta) continue;
-    let srtContent = null;
-    try {
-      srtContent = localStorage.getItem(INLINE_SRT_PREFIX + key);
-    } catch {}
-    if (!srtContent || !srtContent.includes("-->")) {
-      const url = meta.srtUrl || `/subtitles/${key}.srt`;
-      try {
-        const res = await fetch(`${url}?t=${meta.updatedAt || Date.now()}`);
-        if (res.ok) {
-          const txt = await res.text();
-          if (
-            txt &&
-            txt.includes("-->") &&
-            !/^\s*<!doctype/i.test(txt) &&
-            !/^\s*<html/i.test(txt)
-          ) {
-            srtContent = txt;
-          }
-        }
-      } catch {}
+    const idbTs = Number(getIdbSubtitleTimestamps()[key]) || 0;
+    const manifestTs = Number(meta.updatedAt) || 0;
+    let srtContent = await readLocalSubtitleText(key);
+    const idbIncomplete = srtContent
+      ? analyzeSrtMongolianCoverage(srtContent).isIncomplete
+      : false;
+    if (
+      !srtContent ||
+      !srtContent.includes("-->") ||
+      idbIncomplete ||
+      (manifestTs > 0 && idbTs < manifestTs)
+    ) {
+      const staticTxt = await fetchStaticSrtText(key, meta);
+      if (
+        staticTxt &&
+        (!srtContent ||
+          !analyzeSrtMongolianCoverage(staticTxt).isIncomplete ||
+          manifestTs > idbTs)
+      ) {
+        srtContent = staticTxt;
+        await idbSet(MEDIA_STORES.SUBTITLES, key, staticTxt);
+        setIdbSubtitleTimestamp(key, manifestTs || Date.now());
+      }
     }
     if (srtContent && srtContent.includes("-->")) {
       const { error } = await sb.from("streambert_subtitles").upsert(
@@ -58,12 +218,14 @@ export async function pushLocalSubtitlesToSupabase() {
 
 export async function syncMongolSubsManifest() {
   // 1. Sync from local Vite server if available
+  let serverManifest = {};
   try {
     const r = await fetch("/api/subtitles/manifest");
     if (r.ok) {
-      const serverManifest = await r.json();
-      if (serverManifest && typeof serverManifest === "object") {
-        memoryManifest = { ...memoryManifest, ...serverManifest };
+      const parsed = await r.json();
+      if (parsed && typeof parsed === "object") {
+        serverManifest = parsed;
+        memoryManifest = mergeManifestByUpdatedAt(memoryManifest, serverManifest);
       }
     }
   } catch {}
@@ -93,7 +255,15 @@ export async function syncMongolSubsManifest() {
               srtUrl: row.srt_url || `/subtitles/${row.sub_key}.srt`,
             };
           }
-          memoryManifest = { ...memoryManifest, ...remoteManifest };
+          memoryManifest = mergeManifestByUpdatedAt(
+            memoryManifest,
+            remoteManifest,
+          );
+          // Re-apply serverManifest entries that are strictly newer than remoteManifest
+          memoryManifest = mergeManifestByUpdatedAt(
+            memoryManifest,
+            serverManifest,
+          );
         }
       }
     } catch {}
@@ -121,16 +291,125 @@ export function getSubKey(mediaType, id, season = null, episode = null) {
   return `movie_${id}`;
 }
 
+export function resolveSubKeyArg(keyOrTarget) {
+  if (typeof keyOrTarget === "string") return keyOrTarget;
+  if (keyOrTarget && typeof keyOrTarget === "object") {
+    const mediaType =
+      keyOrTarget.mediaType || (keyOrTarget.season != null ? "tv" : "movie");
+    const id = keyOrTarget.tmdbId ?? keyOrTarget.id;
+    if (id == null) return "";
+    return getSubKey(mediaType, id, keyOrTarget.season, keyOrTarget.episode);
+  }
+  return "";
+}
+
 export function getMongolSubsManifest() {
   return memoryManifest;
 }
 
 export function getMongolSubtitleEntry(key) {
-  return memoryManifest[key] || null;
+  const resolved = resolveSubKeyArg(key);
+  return resolved ? memoryManifest[resolved] || null : null;
 }
 
 export function hasMongolSubtitle(key) {
-  return !!memoryManifest[key];
+  const resolved = resolveSubKeyArg(key);
+  return resolved ? !!memoryManifest[resolved] : false;
+}
+
+export function hasEpisodeSubtitleInManifest(
+  manifest,
+  tmdbId,
+  seasonNumber,
+  episodeNumber,
+) {
+  if (
+    !manifest ||
+    tmdbId == null ||
+    seasonNumber == null ||
+    episodeNumber == null
+  ) {
+    return false;
+  }
+  const key = getSubKey("tv", tmdbId, seasonNumber, episodeNumber);
+  return Boolean(manifest[key]);
+}
+
+export function countSeasonSubtitles(
+  manifest,
+  tmdbId,
+  seasonNumber,
+  episodes = null,
+) {
+  if (!manifest || tmdbId == null || seasonNumber == null) return 0;
+  if (Array.isArray(episodes)) {
+    let count = 0;
+    for (const ep of episodes) {
+      if (
+        ep?.episode_number != null &&
+        hasEpisodeSubtitleInManifest(
+          manifest,
+          tmdbId,
+          seasonNumber,
+          ep.episode_number,
+        )
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+  const prefix = `tv_${tmdbId}_s${Number(seasonNumber)}e`;
+  let count = 0;
+  for (const key of Object.keys(manifest)) {
+    if (key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length))) {
+      count++;
+    }
+  }
+  return count;
+}
+
+export function getEpisodeSubtitleStats(
+  episodes,
+  { tmdbId, seasonNumber, manifest } = {},
+) {
+  const list = Array.isArray(episodes) ? episodes : [];
+  const withSub = countSeasonSubtitles(manifest, tmdbId, seasonNumber, list);
+  return {
+    total: list.length,
+    withSub,
+    noSub: Math.max(0, list.length - withSub),
+  };
+}
+
+export function filterEpisodesBySubtitleStatus(
+  episodes,
+  { tmdbId, seasonNumber, manifest, filter = "all", isAdmin = true } = {},
+) {
+  const list = Array.isArray(episodes) ? episodes : [];
+  if (!isAdmin || filter === "all") return list;
+  if (filter === "with_sub") {
+    return list.filter((ep) =>
+      hasEpisodeSubtitleInManifest(
+        manifest,
+        tmdbId,
+        seasonNumber,
+        ep?.episode_number,
+      ),
+    );
+  }
+  if (filter === "no_sub") {
+    return list.filter(
+      (ep) =>
+        !hasEpisodeSubtitleInManifest(
+          manifest,
+          tmdbId,
+          seasonNumber,
+          ep?.episode_number,
+        ),
+    );
+  }
+  return list;
 }
 
 // Read file with UTF-8 first; if replacement characters appear, fallback to windows-1251 (common for Mongolian Cyrillic SRTs)
@@ -149,70 +428,151 @@ export async function readSrtFileText(file) {
   return utf8Text;
 }
 
+async function _racePromiseTimeout(promise, ms = 10_000, fallback = null) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function uploadMongolSrtText({
   key,
   srtContent,
   fileName = "",
   title = "",
+  onStatus,
 }) {
   const finalFileName = fileName || `${key}.mn.srt`;
   const updatedAt = Date.now();
+  const sizeBytes = new TextEncoder().encode(srtContent || "").length;
 
-  // Save in localStorage as immediate fallback
+  onStatus?.({
+    step: "idb",
+    message: "Локал санах ой (IndexedDB)-д хадгалж байна…",
+    sizeBytes,
+  });
+
+  // Persist SRT payload in IndexedDB (avoids exhausting 5MB localStorage quota)
+  await _racePromiseTimeout(
+    idbSet(MEDIA_STORES.SUBTITLES, key, srtContent),
+    5_000,
+    false,
+  );
+  setIdbSubtitleTimestamp(key, updatedAt);
   try {
-    localStorage.setItem(INLINE_SRT_PREFIX + key, srtContent);
-  } catch {
-    // ignore quota errors
-  }
+    localStorage.removeItem(INLINE_SRT_PREFIX + key);
+  } catch {}
+
+  onStatus?.({
+    step: "server",
+    message: "Вэб сервер (/api/subtitles/upload) руу илгээж байна…",
+    sizeBytes,
+  });
 
   let serverEntry = null;
   try {
-    const res = await fetch("/api/subtitles/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        key,
-        fileName: finalFileName,
-        title,
-        srtContent,
-      }),
-    });
-    const data = await res.json();
-    if (data?.ok && data.entry) {
-      serverEntry = data.entry;
+    const upController = new AbortController();
+    const upTimer = setTimeout(() => upController.abort(), 12_000);
+    try {
+      const res = await fetch("/api/subtitles/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: upController.signal,
+        body: JSON.stringify({
+          key,
+          fileName: finalFileName,
+          title,
+          srtContent,
+        }),
+      });
+      const data = await res.json();
+      if (data?.ok && data.entry) {
+        serverEntry = data.entry;
+      }
+    } finally {
+      clearTimeout(upTimer);
     }
   } catch {
     // fallback to local/Supabase entry
   }
 
+  const serverOk = Boolean(serverEntry);
+  onStatus?.({
+    step: "supabase_storage",
+    message: "Supabase Storage руу .SRT файл байршуулж байна…",
+    sizeBytes,
+    serverOk,
+  });
+
+  // Try uploading to Supabase Storage bucket first; fallback URL if bucket unavailable
+  const storageUrl = await _racePromiseTimeout(
+    uploadSubtitleToSupabaseStorage(key, srtContent),
+    10_000,
+    null,
+  );
+  const storageOk = Boolean(storageUrl);
+  const resolvedSrtUrl =
+    storageUrl || serverEntry?.srtUrl || `/subtitles/${key}.srt`;
+
   // Upsert into Supabase streambert_subtitles table
   const sb = getSupabase();
+  let dbOk = false;
   if (sb) {
+    onStatus?.({
+      step: "supabase_db",
+      message: "Өгөгдлийн сан (streambert_subtitles)-д бүртгэж байна…",
+      sizeBytes,
+      serverOk,
+      storageOk,
+    });
     try {
-      await sb.from("streambert_subtitles").upsert(
-        {
-          sub_key: key,
-          file_name: finalFileName,
-          title: title || "",
-          srt_content: srtContent,
-          srt_url: serverEntry?.srtUrl || `/subtitles/${key}.srt`,
-          updated_at: updatedAt,
-        },
-        { onConflict: "sub_key" },
+      const dbRes = await _racePromiseTimeout(
+        sb.from("streambert_subtitles").upsert(
+          {
+            sub_key: key,
+            file_name: finalFileName,
+            title: title || "",
+            srt_content: srtContent,
+            srt_url: resolvedSrtUrl,
+            updated_at: updatedAt,
+          },
+          { onConflict: "sub_key" },
+        ),
+        10_000,
+        { error: new Error("Supabase DB timeout") },
       );
+      dbOk = !dbRes?.error;
     } catch {}
   }
+
+  onStatus?.({
+    step: "done",
+    message: "Монгол хадмал амжилттай хадгалагдлаа",
+    sizeBytes,
+    serverOk,
+    storageOk,
+    dbOk,
+  });
 
   const entry = serverEntry || {
     key,
     fileName: finalFileName,
     title,
     updatedAt,
-    srtUrl: `/subtitles/${key}.srt`,
+    srtUrl: resolvedSrtUrl,
     vttUrl: `/subtitles/${key}.vtt`,
   };
+  if (storageUrl) entry.srtUrl = storageUrl;
 
   memoryManifest = { ...memoryManifest, [key]: entry };
+  setIdbSubtitleTimestamp(key, entry.updatedAt || updatedAt);
   storage.set(MANIFEST_STORAGE_KEY, memoryManifest);
   window.dispatchEvent(new CustomEvent("streambert:mongol-subs-changed"));
   return entry;
@@ -225,6 +585,8 @@ export async function uploadMongolSrtFile({ key, file, title = "" }) {
 }
 
 export async function deleteMongolSubtitle(key) {
+  await idbDelete(MEDIA_STORES.SUBTITLES, key);
+  setIdbSubtitleTimestamp(key, null);
   try {
     localStorage.removeItem(INLINE_SRT_PREFIX + key);
   } catch {}
@@ -252,10 +614,21 @@ export async function deleteMongolSubtitle(key) {
 }
 
 export async function loadMongolSubtitleText(key) {
-  try {
-    const inline = localStorage.getItem(INLINE_SRT_PREFIX + key);
-    if (inline && inline.includes("-->")) return inline;
-  } catch {}
+  const cachedLocal = await readLocalSubtitleText(key);
+  const manifestEntry = memoryManifest[key];
+  const manifestUpdatedAt = Number(manifestEntry?.updatedAt) || 0;
+  const idbUpdatedAt = Number(getIdbSubtitleTimestamps()[key]) || 0;
+  const cachedIncomplete = cachedLocal
+    ? analyzeSrtMongolianCoverage(cachedLocal).isIncomplete
+    : false;
+
+  if (
+    cachedLocal &&
+    !cachedIncomplete &&
+    (manifestUpdatedAt === 0 || idbUpdatedAt >= manifestUpdatedAt)
+  ) {
+    return cachedLocal;
+  }
 
   // Fetch directly from Supabase if configured
   const sb = getSupabase();
@@ -263,23 +636,43 @@ export async function loadMongolSubtitleText(key) {
     try {
       const { data, error } = await sb
         .from("streambert_subtitles")
-        .select("srt_content, file_name, title, updated_at")
+        .select("srt_content, file_name, title, srt_url, updated_at")
         .eq("sub_key", key)
         .maybeSingle();
 
       if (!error && data?.srt_content && data.srt_content.includes("-->")) {
-        try {
-          localStorage.setItem(INLINE_SRT_PREFIX + key, data.srt_content);
-        } catch {}
-        if (!memoryManifest[key]) {
+        const remoteUpdatedAt = Number(data.updated_at) || 0;
+        const remoteIncomplete = analyzeSrtMongolianCoverage(
+          data.srt_content,
+        ).isIncomplete;
+
+        if (manifestUpdatedAt > remoteUpdatedAt + 1000 || remoteIncomplete) {
+          const staticTxt = await fetchStaticSrtText(key, manifestEntry);
+          if (
+            staticTxt &&
+            (!analyzeSrtMongolianCoverage(staticTxt).isIncomplete ||
+              manifestUpdatedAt > remoteUpdatedAt + 1000)
+          ) {
+            await idbSet(MEDIA_STORES.SUBTITLES, key, staticTxt);
+            setIdbSubtitleTimestamp(key, manifestUpdatedAt || Date.now());
+            return staticTxt;
+          }
+        }
+
+        await idbSet(MEDIA_STORES.SUBTITLES, key, data.srt_content);
+        setIdbSubtitleTimestamp(key, remoteUpdatedAt || Date.now());
+        if (
+          !memoryManifest[key] ||
+          remoteUpdatedAt >= Number(memoryManifest[key]?.updatedAt || 0)
+        ) {
           memoryManifest = {
             ...memoryManifest,
             [key]: {
               key,
               fileName: data.file_name || `${key}.srt`,
               title: data.title || "",
-              updatedAt: Number(data.updated_at) || Date.now(),
-              srtUrl: `/subtitles/${key}.srt`,
+              updatedAt: remoteUpdatedAt || Date.now(),
+              srtUrl: data.srt_url || `/subtitles/${key}.srt`,
             },
           };
           storage.set(MANIFEST_STORAGE_KEY, memoryManifest);
@@ -294,40 +687,188 @@ export async function loadMongolSubtitleText(key) {
   }
 
   const entry = memoryManifest[key];
-  const url = entry?.srtUrl || `/subtitles/${key}.srt`;
+  const staticTxt = await fetchStaticSrtText(key, entry);
+  if (staticTxt) {
+    await idbSet(MEDIA_STORES.SUBTITLES, key, staticTxt);
+    setIdbSubtitleTimestamp(key, Number(entry?.updatedAt) || Date.now());
+    return staticTxt;
+  }
+
+  return cachedLocal || null;
+}
+
+export async function loadSourceSubtitleText(key) {
+  if (!key) return null;
   try {
-    const res = await fetch(`${url}?t=${entry?.updatedAt || Date.now()}`);
-    if (res.ok) {
-      const txt = await res.text();
-      if (
-        txt &&
-        txt.includes("-->") &&
-        !/^\s*<!doctype/i.test(txt) &&
-        !/^\s*<html/i.test(txt)
-      ) {
-        return txt;
-      }
-    }
+    const raw = await idbGet(MEDIA_STORES.SUBTITLES, `${key}_src`);
+    if (raw && String(raw).includes("-->")) return String(raw);
   } catch {}
   return null;
 }
 
-function parseTimestamp(ts) {
+export function parseSrtTimestamp(ts) {
+  if (typeof ts === "number") return Number.isFinite(ts) ? Math.max(0, ts) : 0;
   // Matches 00:01:23,456 or 00:01:23.456 or 01:23.456
-  const clean = ts.trim().replace(",", ".");
+  const clean = String(ts || "").trim().replace(",", ".");
   const parts = clean.split(":");
   if (parts.length === 3) {
     const h = parseFloat(parts[0]) || 0;
     const m = parseFloat(parts[1]) || 0;
     const s = parseFloat(parts[2]) || 0;
-    return h * 3600 + m * 60 + s;
+    return Math.max(0, h * 3600 + m * 60 + s);
   }
   if (parts.length === 2) {
     const m = parseFloat(parts[0]) || 0;
     const s = parseFloat(parts[1]) || 0;
-    return m * 60 + s;
+    return Math.max(0, m * 60 + s);
   }
   return 0;
+}
+
+export function formatSrtTimestamp(totalSeconds) {
+  const totalMs = Math.max(0, Math.round((Number(totalSeconds) || 0) * 1000));
+  const ms = totalMs % 1000;
+  const secAll = Math.floor(totalMs / 1000);
+  const s = secAll % 60;
+  const minAll = Math.floor(secAll / 60);
+  const m = minAll % 60;
+  const h = Math.floor(minAll / 60);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const pad3 = (n) => String(n).padStart(3, "0");
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)},${pad3(ms)}`;
+}
+
+export function parseSrtBlocksDetailed(srtText) {
+  if (!srtText) return [];
+  const normalized = String(srtText)
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/^WEBVTT[^\n]*\n+/i, "");
+
+  const rawBlocks = normalized.split(/\n\s*\n/);
+  const blocks = [];
+
+  for (const raw of rawBlocks) {
+    const lines = raw
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim().length > 0);
+    if (lines.length === 0) continue;
+
+    const timeIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeIdx === -1) continue;
+
+    const [startRaw, endRaw] = lines[timeIdx].split("-->");
+    if (!startRaw || !endRaw) continue;
+
+    const startSec = parseSrtTimestamp(startRaw.trim());
+    const endSec = Math.max(
+      startSec,
+      parseSrtTimestamp(endRaw.trim().split(/\s+/)[0]),
+    );
+    const startStr = formatSrtTimestamp(startSec);
+    const endStr = formatSrtTimestamp(endSec);
+    const text = lines
+      .slice(timeIdx + 1)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join("\n");
+
+    if (text) {
+      blocks.push({
+        id: blocks.length + 1,
+        startSec,
+        endSec,
+        startStr,
+        endStr,
+        timeLine: `${startStr} --> ${endStr}`,
+        text,
+      });
+    }
+  }
+
+  return blocks;
+}
+
+export function buildSrtFromEditableBlocks(blocks = []) {
+  const valid = (Array.isArray(blocks) ? blocks : []).filter(
+    (b) => b && String(b.text || "").trim().length > 0,
+  );
+  if (valid.length === 0) return "";
+  return (
+    valid
+      .map((b, idx) => {
+        const startStr = b.startStr
+          ? formatSrtTimestamp(parseSrtTimestamp(b.startStr))
+          : formatSrtTimestamp(b.startSec ?? 0);
+        const rawEnd = b.endStr
+          ? parseSrtTimestamp(b.endStr)
+          : Number(b.endSec ?? 0);
+        const startSec = parseSrtTimestamp(startStr);
+        const endStr = formatSrtTimestamp(Math.max(startSec, rawEnd));
+        return `${idx + 1}\n${startStr} --> ${endStr}\n${String(b.text).trim()}`;
+      })
+      .join("\n\n") + "\n"
+  );
+}
+
+export function shiftSrtBlocksTimestamps(blocks = [], offsetSeconds = 0) {
+  const delta = Number(offsetSeconds) || 0;
+  if (!Array.isArray(blocks)) return [];
+  return blocks.map((b) => {
+    const origStart =
+      b.startStr !== undefined ? parseSrtTimestamp(b.startStr) : Number(b.startSec || 0);
+    const origEnd =
+      b.endStr !== undefined ? parseSrtTimestamp(b.endStr) : Number(b.endSec || 0);
+    const duration = Math.max(0.05, origEnd - origStart);
+    const nextStart = Math.max(0, origStart + delta);
+    const nextEnd = Math.max(nextStart + duration, origEnd + delta);
+    const startStr = formatSrtTimestamp(nextStart);
+    const endStr = formatSrtTimestamp(nextEnd);
+    return {
+      ...b,
+      startSec: nextStart,
+      endSec: nextEnd,
+      startStr,
+      endStr,
+      timeLine: `${startStr} --> ${endStr}`,
+    };
+  });
+}
+
+export function replaceTextInSrtBlocks(
+  blocks = [],
+  search = "",
+  replacement = "",
+  { caseSensitive = false } = {},
+) {
+  const needle = String(search || "");
+  if (!needle || !Array.isArray(blocks)) {
+    return { blocks: Array.isArray(blocks) ? blocks : [], replacedCount: 0, affectedCues: 0 };
+  }
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(escaped, caseSensitive ? "g" : "gi");
+  let replacedCount = 0;
+  let affectedCues = 0;
+
+  const nextBlocks = blocks.map((b) => {
+    const origText = String(b?.text || "");
+    const matches = origText.match(regex);
+    if (!matches || matches.length === 0) return b;
+    replacedCount += matches.length;
+    affectedCues += 1;
+    return {
+      ...b,
+      text: origText.replace(regex, replacement),
+    };
+  });
+
+  return { blocks: nextBlocks, replacedCount, affectedCues };
+}
+
+function parseTimestamp(ts) {
+  return parseSrtTimestamp(ts);
 }
 
 export function parseSrtToCues(srtText) {
@@ -399,4 +940,143 @@ export async function downloadMongolSrt(key, fallbackName = null) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Parse a user-entered playback timestamp like "09:53", "1:02:15", or "593"
+ * into non-negative seconds, or return null if invalid.
+ */
+export function parseClockInput(rawInput) {
+  const trimmed = String(rawInput ?? "").trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+  }
+  const parts = trimmed.split(":");
+  if (parts.length < 2 || parts.length > 3) return null;
+  if (parts.some((p) => !/^\d+(?:\.\d+)?$/.test(p.trim()))) return null;
+  const nums = parts.map((p) => Number(p.trim()));
+  if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (nums.length === 2) {
+    const [m, s] = nums;
+    if (s >= 60) return null;
+    return m * 60 + s;
+  }
+  const [h, m, s] = nums;
+  if (m >= 60 || s >= 60) return null;
+  return h * 3600 + m * 60 + s;
+}
+
+function pickFinitePlayerNumber(candidates, { min = 0 } = {}) {
+  for (const val of candidates) {
+    let num = null;
+    if (typeof val === "number") {
+      num = val;
+    } else if (typeof val === "string" && /^\d+(?:\.\d+)?$/.test(val.trim())) {
+      num = Number(val.trim());
+    }
+    if (num !== null && Number.isFinite(num) && num >= min) {
+      return num;
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalize postMessage payloads from embedded iframe video players
+ * (VidRift, Vidnest/Vidfast PLAYER_EVENT, JWPlayer, Plyr, etc.).
+ */
+export function parseIframePlayerMessage(rawData) {
+  let data = rawData;
+  if (!data) return null;
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+
+  const rawType = String(data.type || "").toLowerCase();
+  const rawEvent = String(data?.data?.event || data.event || "").toLowerCase();
+  const evtName =
+    rawType === "player_event" || rawType === "media_event" || !rawType
+      ? rawEvent || rawType
+      : rawType;
+
+  const duration = pickFinitePlayerNumber(
+    [
+      data.duration,
+      data?.data?.duration,
+      data?.detail?.duration,
+      data?.info?.duration,
+      data?.data?.progress?.duration,
+    ],
+    { min: Number.MIN_VALUE },
+  );
+
+  const currentTime = pickFinitePlayerNumber(
+    [
+      data.currentTime,
+      data.time,
+      data.position,
+      data.elapsed,
+      data?.data?.currentTime,
+      data?.data?.time,
+      data?.data?.position,
+      data?.detail?.currentTime,
+      data?.detail?.time,
+      data?.info?.currentTime,
+      evtName === "time" || evtName === "ontime" ? data.value : undefined,
+    ],
+    { min: 0 },
+  );
+
+  const rawState = String(
+    data.state || data?.data?.state || "",
+  ).toLowerCase();
+
+  let paused = null;
+  if (typeof data.paused === "boolean") {
+    paused = data.paused;
+  } else if (typeof data?.data?.paused === "boolean") {
+    paused = data.data.paused;
+  } else if (
+    evtName === "vidrift:unpaused" ||
+    evtName === "vidrift:progress" ||
+    evtName.includes("unpause") ||
+    evtName.includes("playing") ||
+    evtName === "play" ||
+    rawState === "playing"
+  ) {
+    paused = false;
+  } else if (
+    evtName.includes("timeupdate") ||
+    evtName === "time" ||
+    evtName === "ontime"
+  ) {
+    if (currentTime !== null && currentTime > 0) {
+      paused = false;
+    }
+  } else if (
+    evtName === "vidrift:paused" ||
+    evtName === "pause" ||
+    evtName === "paused" ||
+    evtName === "ended" ||
+    evtName === "complete" ||
+    rawState === "paused"
+  ) {
+    paused = true;
+  }
+
+  return {
+    evtName,
+    rawType,
+    rawData: data,
+    duration,
+    currentTime,
+    paused,
+  };
 }

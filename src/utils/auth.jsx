@@ -6,7 +6,8 @@ import {
   useCallback,
   useMemo,
 } from "react";
-import { getSupabase } from "./supabase";
+import { getSupabase, getSupabaseAuthHeaders } from "./supabase";
+import { applyPromoToPlan } from "./qpayHelpers";
 
 const AuthContext = createContext(null);
 
@@ -92,10 +93,32 @@ function translateAuthError(msg = "") {
   return msg || "Алдаа гарлаа. Дахин оролдоно уу.";
 }
 
+const PROFILE_CACHE_KEY = "streambert_cached_profile";
+
+function readCachedProfile() {
+  try {
+    const raw = localStorage.getItem(PROFILE_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(prof) {
+  try {
+    if (prof && prof.id) {
+      localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(prof));
+    } else {
+      localStorage.removeItem(PROFILE_CACHE_KEY);
+    }
+  } catch {}
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
+  const [profile, setProfile] = useState(() => readCachedProfile());
   const [authLoading, setAuthLoading] = useState(true);
+  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
   const [configTick, setConfigTick] = useState(0);
 
   useEffect(() => {
@@ -108,6 +131,7 @@ export function AuthProvider({ children }) {
   const fetchProfile = useCallback(async (authUser) => {
     if (!authUser?.id) {
       setProfile(null);
+      writeCachedProfile(null);
       return null;
     }
     const sb = getSupabase();
@@ -121,8 +145,13 @@ export function AuthProvider({ children }) {
         .eq("id", authUser.id)
         .maybeSingle();
 
-      if (!error && data) {
+      if (error) {
+        return null;
+      }
+
+      if (data) {
         setProfile(data);
+        writeCachedProfile(data);
         sb.from("streambert_profiles")
           .update({ last_seen: new Date().toISOString() })
           .eq("id", authUser.id)
@@ -147,9 +176,6 @@ export function AuthProvider({ children }) {
       const randomUniqueId = String(
         Math.floor(10000000 + Math.random() * 90000000),
       );
-      const isOwner = OWNER_EMAILS.has(
-        (authUser.email || "").trim().toLowerCase(),
-      );
 
       const newRow = {
         id: authUser.id,
@@ -160,18 +186,19 @@ export function AuthProvider({ children }) {
         unique_id: randomUniqueId,
         is_vip: false,
         vip_expiration: null,
-        is_admin: isOwner,
+        is_admin: false,
         last_seen: new Date().toISOString(),
       };
 
       const { data: inserted } = await sb
         .from("streambert_profiles")
-        .upsert(newRow, { onConflict: "id" })
+        .upsert(newRow, { onConflict: "id", ignoreDuplicates: true })
         .select("*")
         .maybeSingle();
 
       const resolved = inserted || newRow;
       setProfile(resolved);
+      writeCachedProfile(resolved);
       return resolved;
     } catch {
       return null;
@@ -197,6 +224,7 @@ export function AuthProvider({ children }) {
           await fetchProfile(currentUser);
         } else {
           setProfile(null);
+          writeCachedProfile(null);
         }
         if (mounted) setAuthLoading(false);
       })
@@ -204,16 +232,20 @@ export function AuthProvider({ children }) {
         if (mounted) setAuthLoading(false);
       });
 
-    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = sb.auth.onAuthStateChange(async (_event, session) => {
       if (!mounted) return;
+      if (_event === "PASSWORD_RECOVERY") {
+        setPasswordRecoveryPending(true);
+      }
       const nextUser = session?.user ?? null;
       setUser(nextUser);
       if (nextUser) {
-        fetchProfile(nextUser);
+        await fetchProfile(nextUser);
       } else {
         setProfile(null);
+        writeCachedProfile(null);
       }
-      setAuthLoading(false);
+      if (mounted) setAuthLoading(false);
     });
 
     return () => {
@@ -438,6 +470,28 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const clearPasswordRecovery = useCallback(() => {
+    setPasswordRecoveryPending(false);
+  }, []);
+
+  const updatePassword = useCallback(async (newPassword) => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
+    if (!newPassword || String(newPassword).length < 6) {
+      return { ok: false, error: "Нууц үг хамгийн багадаа 6 тэмдэгт байх ёстой." };
+    }
+    try {
+      const { error } = await sb.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { ok: false, error: translateAuthError(error.message) };
+      }
+      setPasswordRecoveryPending(false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: translateAuthError(err?.message) };
+    }
+  }, []);
+
   // ── Sign Out ───────────────────────────────────────────────────────────────
   const signOut = useCallback(async () => {
     const sb = getSupabase();
@@ -448,6 +502,7 @@ export function AuthProvider({ children }) {
     }
     setUser(null);
     setProfile(null);
+    writeCachedProfile(null);
   }, []);
 
   // ── Update Profile ─────────────────────────────────────────────────────────
@@ -472,7 +527,10 @@ export function AuthProvider({ children }) {
         if (error) {
           return { ok: false, error: translateAuthError(error.message) };
         }
-        if (data) setProfile(data);
+        if (data) {
+          setProfile(data);
+          writeCachedProfile(data);
+        }
         return { ok: true, profile: data };
       } catch (err) {
         return { ok: false, error: translateAuthError(err?.message) };
@@ -514,6 +572,9 @@ export function AuthProvider({ children }) {
       vipDaysLeft,
       isAdmin,
       isOwner,
+      passwordRecoveryPending,
+      clearPasswordRecovery,
+      updatePassword,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -531,6 +592,9 @@ export function AuthProvider({ children }) {
       vipDaysLeft,
       isAdmin,
       isOwner,
+      passwordRecoveryPending,
+      clearPasswordRecovery,
+      updatePassword,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -623,12 +687,9 @@ export async function fetchUserPayments(userId) {
 
 async function callLocalQpayApi(endpoint, payload, sb) {
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (sb) {
-      const { data: sessionData } = await sb.auth.getSession();
-      const token = sessionData?.session?.access_token;
-      if (token) headers.Authorization = `Bearer ${token}`;
-    }
+    const headers = sb
+      ? await getSupabaseAuthHeaders({ "Content-Type": "application/json" })
+      : { "Content-Type": "application/json" };
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -639,6 +700,47 @@ async function callLocalQpayApi(endpoint, payload, sb) {
     return await res.json();
   } catch {
     return null;
+  }
+}
+
+export async function validatePromoCode(code, planPrice) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  if (!cleanCode) return { ok: false, error: "Промо код оруулна уу." };
+  const sb = getSupabase();
+  if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
+  try {
+    const { data, error } = await sb
+      .from("streambert_promo_codes")
+      .select("*")
+      .eq("code", cleanCode)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (error || !data) {
+      return { ok: false, error: "Промо код олдсонгүй эсвэл хүчингүй байна." };
+    }
+    if (data.expires_at && new Date(data.expires_at).getTime() <= Date.now()) {
+      return { ok: false, error: "Энэ промо кодын хугацаа дууссан байна." };
+    }
+    if (data.max_uses != null && (data.used_count || 0) >= data.max_uses) {
+      return { ok: false, error: "Промо кодын ашиглах хязгаар дууссан байна." };
+    }
+    const calc = applyPromoToPlan({
+      basePrice: planPrice,
+      baseDays: 30,
+      promo: data,
+    });
+    if (!calc.appliedPromo || calc.discountAmount <= 0 && (calc.bonusDays || 0) <= 0) {
+      return { ok: false, error: "Хөнгөлөлт тооцох боломжгүй код байна." };
+    }
+    return {
+      ok: true,
+      promo: data,
+      ...calc,
+      finalAmount: calc.finalPrice,
+      applied: true,
+    };
+  } catch {
+    return { ok: false, error: "Промо код шалгахад алдаа гарлаа." };
   }
 }
 
@@ -662,16 +764,20 @@ export async function checkQpayStatus() {
   return { ok: true, configured: false };
 }
 
-export async function createQpayInvoice(planId) {
+export async function createQpayInvoice(planId, promoCode = "") {
   const sb = getSupabase();
   if (!sb) {
     return { ok: false, error: "Supabase холболт тохируулаагүй байна." };
   }
+  const cleanPromo = String(promoCode || "").trim().toUpperCase();
+  const reqBody = cleanPromo
+    ? { action: "create_invoice", planId, promoCode: cleanPromo }
+    : { action: "create_invoice", planId };
 
   let edgeErrBody = null;
   try {
     const { data, error } = await sb.functions.invoke("qpay", {
-      body: { action: "create_invoice", planId },
+      body: reqBody,
     });
     if (!error && data?.ok) {
       return data;
@@ -688,7 +794,7 @@ export async function createQpayInvoice(planId) {
   if (!edgeErrBody || edgeErrBody.notConfigured) {
     const localData = await callLocalQpayApi(
       "/api/qpay/create",
-      { planId },
+      cleanPromo ? { planId, promoCode: cleanPromo } : { planId },
       sb,
     );
     if (localData) return localData;

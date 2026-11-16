@@ -30,12 +30,18 @@ import {
   buildAnilistSeasons,
   cleanAnilistDescription,
   isAnimeContent,
-  ANIME_DEFAULT_SOURCE,
+  getDefaultAnimeSource,
+  getAvailablePlayerSources,
+  resolveInitialBrowserPlayerSource,
+  pickAutoPlayerSource,
   NON_ANIME_DEFAULT_SOURCE,
-  NEEDS_INTERCEPT,
   CLEAN_USER_AGENT,
   sourceUsesCleanUa,
   getNextNonAsyncSource,
+  sourceIsForeignDub,
+  sourceSupportsPostMessageSync,
+  getPlayerSourceLabel,
+  saveManualPlayerSource,
 } from "../utils/api";
 import {
   BookmarkIcon,
@@ -57,6 +63,7 @@ import {
 import DownloadModal from "../components/DownloadModal";
 import TrailerModal from "../components/TrailerModal";
 import BlockedStatsModal from "../components/BlockedStatsModal";
+import WebAdBlockBanner from "../components/WebAdBlockBanner";
 import { useBlockedStats } from "../utils/useBlockedStats";
 import {
   storage,
@@ -68,6 +75,11 @@ import {
 } from "../utils/storage";
 import { useAutoplay } from "../utils/useAutoplay";
 import { fetchAniSkipTimings } from "../utils/aniSkip";
+import { computeFixedDropdownPos } from "../utils/playerFullscreen";
+import {
+  PlayerFullscreenCornerControls,
+  PlayerFullscreenDock,
+} from "../components/PlayerFullscreenBar";
 import {
   fetchTVRating,
   isRestricted,
@@ -86,13 +98,53 @@ import { useSourceId } from "../utils/useSourceId";
 import { setPlayerGamepadActive } from "../utils/gamepadPlayerState";
 import HiAnimeLoader from "../components/HiAnimeLoader";
 import MongolSubtitleOverlay from "../components/MongolSubtitleOverlay";
+import NativeHlsPlayer, {
+  isDirectVideoUrl,
+  SlowServerHint,
+} from "../components/NativeHlsPlayer";
+import TitleCommunitySection from "../components/TitleCommunitySection";
 import { useAuth } from "../utils/auth";
-import { getAdminItem } from "../utils/adminCatalog";
+import { getCurrentRouteFromLocation } from "../utils/router";
+import { getAdminItem, addOrUpdateAdminItem } from "../utils/adminCatalog";
 import {
   getCachedEpisodeTranslations,
   fetchEpisodeTranslations,
+  getCachedRichMediaMeta,
   translateSeasonEpisodesWithGemini,
+  getCachedMediaMetadata,
+  ensureMediaMetadataTranslated,
+  enqueueMediaAutoTranslateJob,
+  startAiSubtitleJob,
+  getAiSubtitleJobState,
+  subscribeAiSubtitleJob,
+  hasAnyGeminiKey,
+  hasCyrillicText,
+  isTranslatedCyrillicValue,
+  pickPreferredMongolianText,
+  translateGenreToMongolian,
+  translateTvStatusToMongolian,
+  formatElapsedDuration,
 } from "../utils/aiSubtitleTranslator";
+import {
+  getSubKey,
+  getMongolSubsManifest,
+  hasEpisodeSubtitleInManifest,
+  countSeasonSubtitles,
+  getEpisodeSubtitleStats,
+  filterEpisodesBySubtitleStatus,
+  loadMongolSubtitleText,
+  analyzeSrtMongolianCoverage,
+} from "../utils/mongolSubtitles";
+import { useElapsedMs } from "../utils/useElapsedMs";
+import GeminiKeyManagerPanel from "../components/GeminiKeyManagerPanel";
+import AdminQuickManageModal, {
+  guessDefaultAdminCategories,
+} from "../components/AdminQuickManageModal";
+import AdminQuickStrip from "../components/AdminQuickStrip";
+import {
+  AiInlineJobStatusCard,
+  getAiJobPercent,
+} from "../components/AiJobProgressDetails";
 
 // ── Partial-circle progress icon (cached per pct tier) ───────────────────────
 // Uses a single SVG arc. Three instances (25/50/75)
@@ -205,7 +257,7 @@ function ContextMenu({
             onCloseRef.current();
           }}
         >
-          ⊘ Mark as Not Started
+          ⊘ Эхлүүлээгүй болгох
         </button>
       )}
     </div>
@@ -412,9 +464,9 @@ function getDaysUntilRelease(airDate) {
   const target = parseAirDate(airDate);
   if (!target) return "";
   const days = Math.round((target - startOfToday()) / 86400000);
-  if (days <= 0) return "Releasing today";
-  if (days === 1) return "1 day left";
-  return `${days} days left`;
+  if (days <= 0) return "Өнөөдөр гарна";
+  if (days === 1) return "Маргааш гарна";
+  return `${days} хоног үлдлээ`;
 }
 
 export default function TVPage({
@@ -438,12 +490,20 @@ export default function TVPage({
   onOpenVip,
   onOpenAuth,
 }) {
-  const { user, isVip } = useAuth();
+  const { user, isVip, isAdmin, authLoading } = useAuth();
+  const initialUrlRoute = useMemo(() => {
+    const r = getCurrentRouteFromLocation();
+    return r.page === "tv" && Number(r.id) === Number(item.id) ? r : null;
+  }, [item.id]);
+  const initialRequestedSeason =
+    item.season ?? item._initialSeason ?? initialUrlRoute?.season ?? null;
+  const initialRequestedEpisode =
+    item.episode ?? item._initialEpisode ?? initialUrlRoute?.episode ?? null;
   const [details, setDetails] = useState(null);
   const [seasonData, setSeasonData] = useState(null);
   const [failedSeasons, setFailedSeasons] = useState(() => new Set()); // season numbers which give 404 on TMDB
   const [selectedSeason, setSelectedSeason] = useState(() =>
-    item.season != null ? Number(item.season) : 1,
+    initialRequestedSeason != null ? Number(initialRequestedSeason) : 1,
   );
   const [selectedEp, setSelectedEp] = useState(null);
   const [playing, setPlaying] = useState(false);
@@ -456,8 +516,8 @@ export default function TVPage({
   const credits = useCredits("tv", item.id, apiKey);
   const [m3u8Url, setM3u8Url] = useState(null);
   const [interceptedSubs, setInterceptedSubs] = useState([]);
-  const [playerSource, setPlayerSource] = useState(
-    () => storage.get("playerSource") || NON_ANIME_DEFAULT_SOURCE,
+  const [playerSource, setPlayerSource] = useState(() =>
+    resolveInitialBrowserPlayerSource(storage, isElectron),
   );
   // Accent colour + subtitle lang come from App-level state (via props),
   // so they are always fresh after Settings save without any extra storage reads.
@@ -549,10 +609,19 @@ export default function TVPage({
   const restricted = isRestricted(rating.minAge, ageLimitSetting);
   const [seasonMenu, setSeasonMenu] = useState(null); // { x, y, seasonNum }
 
+  const autoSelectKeyRef = useRef(null);
+
   // Report the currently selected episode up to App.jsx for Discord RPC
   useEffect(() => {
     if (!onEpisodeChange) return;
     if (!selectedEp) {
+      if (
+        initialRequestedEpisode != null &&
+        autoSelectKeyRef.current !== `${item.id}_e${initialRequestedEpisode}` &&
+        (loading || loadingSeason || anilistLoading)
+      ) {
+        return;
+      }
       onEpisodeChange(null);
       return;
     }
@@ -561,7 +630,16 @@ export default function TVPage({
       episode: selectedEp.episode_number,
       episodeName: selectedEp.name || null,
     });
-  }, [onEpisodeChange, selectedSeason, selectedEp?.episode_number]);
+  }, [
+    onEpisodeChange,
+    selectedSeason,
+    selectedEp?.episode_number,
+    initialRequestedEpisode,
+    item.id,
+    loading,
+    loadingSeason,
+    anilistLoading,
+  ]);
 
   const resetAutoplayRef = useRef(() => {});
   const triggerAutoplayRef = useRef(() => {});
@@ -585,7 +663,7 @@ export default function TVPage({
         if (!mounted) return;
         setDetails(d);
         // Only fall back when no specific season was requested
-        if (item.season == null) {
+        if (initialRequestedSeason == null) {
           const validSeasons = (d.seasons || []).filter(
             (s) => s.season_number > 0,
           );
@@ -614,7 +692,7 @@ export default function TVPage({
     return () => {
       mounted = false;
     };
-  }, [item.id, apiKey]);
+  }, [item.id, apiKey, initialRequestedSeason]);
 
   // ── Fetch episode group mapping if this show has one ─────────────────────
   useEffect(() => {
@@ -669,25 +747,35 @@ export default function TVPage({
     };
   }, [item.id, apiKey, ratingCountry]);
 
+  const prevShowSeasonRef = useRef(`${item.id}_${selectedSeason}`);
+  useEffect(() => {
+    const currentShowSeasonKey = `${item.id}_${selectedSeason}`;
+    if (prevShowSeasonRef.current !== currentShowSeasonKey) {
+      prevShowSeasonRef.current = currentShowSeasonKey;
+      setSelectedEp(null);
+      setPlaying(false);
+    }
+  }, [item.id, selectedSeason]);
+
+  // AniList virtual seasons on a single-season show: always fetch TMDB S1.
+  const tmdbSeasonToFetch =
+    isAnime &&
+    anilistSeasons?.length > 0 &&
+    (details?.seasons || []).filter((s) => s.season_number > 0).length <= 1
+      ? 1
+      : selectedSeason;
+
   useEffect(() => {
     if (!apiKey || !item.id) return;
     // Episode group data already contains all episodes -> no TMDB season fetch
     if (episodeGroupData) {
-      setSelectedEp(null);
-      setPlaying(false);
       setSeasonData(null);
       setLoadingSeason(false);
       return;
     }
+
     setLoadingSeason(true);
-    setSelectedEp(null);
-    setPlaying(false);
     setSeasonData(null); // clear stale episodes immediately
-    // AniList virtual seasons on a single-season show: always fetch TMDB S1.
-    const tmdbSeasonToFetch =
-      isAnime && anilistSeasons?.length > 0 && tmdbSeasons.length <= 1
-        ? 1
-        : selectedSeason;
     let mounted = true;
     tmdbFetch(`/tv/${item.id}/season/${tmdbSeasonToFetch}`, apiKey)
       .then((d) => {
@@ -697,8 +785,8 @@ export default function TVPage({
         if (mounted) {
           setSeasonData(null);
           // Record this season as unavailable (e.g. TMDB has no episode data for it)
-          if (selectedSeason === 0) {
-            setFailedSeasons((prev) => new Set([...prev, selectedSeason]));
+          if (tmdbSeasonToFetch === 0) {
+            setFailedSeasons((prev) => new Set([...prev, tmdbSeasonToFetch]));
           }
         }
       })
@@ -708,7 +796,7 @@ export default function TVPage({
     return () => {
       mounted = false;
     };
-  }, [item.id, selectedSeason, apiKey, anilistSeasons]);
+  }, [item.id, tmdbSeasonToFetch, apiKey, episodeGroupData]);
 
   // Reset m3u8 URL, subtitle URL and source menu whenever the series, episode, or source changes
   useEffect(() => {
@@ -730,47 +818,66 @@ export default function TVPage({
   ]);
 
   // Fetch AniList metadata + auto-set anime source
+  const fetchedAnilistIdRef = useRef(null);
   useEffect(() => {
     let mounted = true;
-    setAnilistData(null);
-    setAnilistSeasons(null);
+    if (fetchedAnilistIdRef.current !== item.id) {
+      setAnilistData(null);
+      setAnilistSeasons(null);
+    }
     if (isAnime) {
-      setAnilistLoading(true);
-      fetchAnilistData(item.name || item.title, "ANIME", item.id)
-        .then((data) => {
-          if (!mounted) return;
-          if (data) {
-            setAnilistData(data);
-            const seasons = buildAnilistSeasons(data);
-            if (seasons?.length) setAnilistSeasons(seasons);
-          }
-          if (mounted) setAnilistLoading(false);
-        })
-        .catch(() => {
-          if (mounted) setAnilistLoading(false);
-        });
-      // Switch to anime source if current source is not an anime source
-      // (anime-only tagged sources and anime-capable ones like Vidnest are fine)
-      if (!sourceIsAnimeCapable(playerSource)) {
-        const saved = storage.get("playerSource");
-        setPlayerSource(
-          sourceIsAnimeCapable(saved) ? saved : ANIME_DEFAULT_SOURCE,
-        );
+      const anilistTitle =
+        details?.original_name ||
+        details?.original_title ||
+        item.original_name ||
+        item.original_title ||
+        item.originalTitle ||
+        details?.name ||
+        item.name ||
+        item.title;
+      if (fetchedAnilistIdRef.current !== item.id && anilistTitle) {
+        setAnilistLoading(true);
+        fetchAnilistData(anilistTitle, "ANIME", item.id)
+          .then((data) => {
+            if (!mounted) return;
+            if (data) {
+              fetchedAnilistIdRef.current = item.id;
+              setAnilistData(data);
+              const seasons = buildAnilistSeasons(data);
+              if (seasons?.length) setAnilistSeasons(seasons);
+            }
+            setAnilistLoading(false);
+          })
+          .catch(() => {
+            if (mounted) setAnilistLoading(false);
+          });
+      } else {
+        setAnilistLoading(false);
       }
+      // Switch to anime source if current source is not an anime source
+      // (anime-only tagged sources and anime-capable ones like Vidrift/Vidnest are fine)
+      const next = pickAutoPlayerSource({
+        isAnime: true,
+        currentSource: playerSource,
+        savedSource: storage.get("playerSource"),
+        isElectronEnv: isElectron,
+      });
+      if (next) setPlayerSource(next);
     } else {
       setAnilistLoading(false);
       // Switch back to non-anime source if current source is anime-only
-      const currentSrc = PLAYER_SOURCES.find((s) => s.id === playerSource);
-      if (currentSrc?.tag) {
-        const saved = storage.get("playerSource");
-        const savedSrc = PLAYER_SOURCES.find((s) => s.id === saved);
-        setPlayerSource(!savedSrc?.tag ? saved : NON_ANIME_DEFAULT_SOURCE);
-      }
+      const next = pickAutoPlayerSource({
+        isAnime: false,
+        currentSource: playerSource,
+        savedSource: storage.get("playerSource"),
+        isElectronEnv: isElectron,
+      });
+      if (next) setPlayerSource(next);
     }
     return () => {
       mounted = false;
     };
-  }, [item.id, isAnime]);
+  }, [item.id, isAnime, details?.original_name]);
 
   // Movie-only sources (e.g. KinoHub) can't play series -> fall back to the
   // default source for this page (the saved choice is kept for the movie page)
@@ -804,6 +911,13 @@ export default function TVPage({
     }
 
     if (!isAsync) return;
+    if (!isElectron || !window.electron?.resolveHiAnime) {
+      const next = getNextNonAsyncSource(playerSource) || getDefaultAnimeSource(false);
+      if (next && next !== playerSource) {
+        setPlayerSource(next);
+      }
+      return;
+    }
     // Use refs as guards
     if (resolvedPlayerUrlRef.current || resolvingUrlRef.current) return;
     resolvingUrlRef.current = true;
@@ -919,20 +1033,99 @@ export default function TVPage({
   const [adminOverride, setAdminOverride] = useState(() =>
     getAdminItem("tv", item.id),
   );
+  const [cachedMeta, setCachedMeta] = useState(() =>
+    getCachedMediaMetadata("tv", item.id),
+  );
+  const [translatingMeta, setTranslatingMeta] = useState(false);
+  const [showAiKeyPanel, setShowAiKeyPanel] = useState(false);
+  const [showAdminEditModal, setShowAdminEditModal] = useState(false);
+  const [adminModalTab, setAdminModalTab] = useState("general");
+  const [adminSubTarget, setAdminSubTarget] = useState({
+    season: null,
+    episode: null,
+  });
+  const [adminFocusEp, setAdminFocusEp] = useState(null);
+  const [translatingEpNum, setTranslatingEpNum] = useState(null);
+  const openAdminStudio = useCallback((tab = "general", opts = {}) => {
+    setAdminModalTab(tab || "general");
+    setAdminSubTarget({
+      season: opts.season ?? null,
+      episode: opts.episode ?? null,
+    });
+    setAdminFocusEp(opts.focusEpisode ?? null);
+    setShowAdminEditModal(true);
+  }, []);
+  const [aiStatusMsg, setAiStatusMsg] = useState(null);
+  const [useCustomStream, setUseCustomStream] = useState(true);
+  const [nativePlayback, setNativePlayback] = useState(null);
   useEffect(() => {
-    const refresh = () => setAdminOverride(getAdminItem("tv", item.id));
+    setUseCustomStream(true);
+    setNativePlayback(null);
+    setAiStatusMsg(null);
+    setAdminFocusEp(null);
+    setTranslatingEpNum(null);
+    const refresh = () => {
+      setAdminOverride(getAdminItem("tv", item.id));
+      setCachedMeta(getCachedMediaMetadata("tv", item.id));
+    };
     refresh();
     window.addEventListener("streambert:admin-catalog-changed", refresh);
-    return () =>
+    window.addEventListener("streambert:media-meta-changed", refresh);
+    return () => {
       window.removeEventListener("streambert:admin-catalog-changed", refresh);
+      window.removeEventListener("streambert:media-meta-changed", refresh);
+    };
   }, [item.id]);
 
+  const customVideoUrl = (adminOverride?.customVideoUrl || "").trim();
+  const usingCustomVideo = useCustomStream && Boolean(customVideoUrl);
+  const usingNativeHls = usingCustomVideo && isDirectVideoUrl(customVideoUrl);
+
+  const syncPreferredSource =
+    isElectron && isAnime
+      ? getDefaultAnimeSource(true)
+      : NON_ANIME_DEFAULT_SOURCE;
+
+  const applyPlayerSourceChange = (
+    nextId,
+    { persist = false, clearFailover = false } = {},
+  ) => {
+    if (!nextId) return;
+    setShowSourceMenu(false);
+    setUseCustomStream(false);
+    setNativePlayback(null);
+    if (nextId === playerSource && !usingCustomVideo) return;
+    if (clearFailover && selectedEp) {
+      clearFailoverSource(
+        `tv_${item.id}_s${selectedSeason}_e${selectedEp.episode_number}_${dubMode}`,
+      );
+    }
+    if (persist) {
+      saveManualPlayerSource(storage, nextId);
+    }
+    setPlayerSource(nextId);
+    setM3u8Url(null);
+    setInterceptedSubs([]);
+    resolvedPlayerUrlRef.current = null;
+    setResolvedPlayerUrl(null);
+    resolvingUrlRef.current = false;
+    setResolvingUrl(false);
+    setResolveError(null);
+  };
+
   const d = details || item;
-  const title = adminOverride?.customTitle || d.name || d.title;
+  const title =
+    (adminOverride?.customTitle || "").trim() ||
+    pickPreferredMongolianText(
+      adminOverride?.customTitle,
+      cachedMeta?.title,
+      d.name,
+      d.title,
+    );
   const displayPosterPath = adminOverride?.poster_path || d.poster_path;
   const displayBackdropPath = adminOverride?.backdrop_path || d.backdrop_path;
   const year = (d.first_air_date || "").slice(0, 4);
-  const status = d.status;
+  const status = translateTvStatusToMongolian(d.status);
 
   // ── Season list: prefer episode-group > AniList > TMDB ──────────────────
   // tmdbSeasons excludes specials (season 0) (only for AniList)
@@ -1087,15 +1280,50 @@ export default function TVPage({
   const [epTranslations, setEpTranslations] = useState(() =>
     getCachedEpisodeTranslations(item.id),
   );
+  const richMeta = useMemo(
+    () => getCachedRichMediaMeta("tv", item.id, epTranslations),
+    [item.id, epTranslations],
+  );
+  const displayTitle = useMemo(
+    () =>
+      (adminOverride?.customTitle || "").trim() ||
+      pickPreferredMongolianText(
+        adminOverride?.customTitle,
+        cachedMeta?.title,
+        richMeta?.title,
+        title,
+      ),
+    [adminOverride?.customTitle, cachedMeta?.title, richMeta?.title, title],
+  );
+  const [epTranslationsLoaded, setEpTranslationsLoaded] = useState(false);
+  const [geminiConfigTick, setGeminiConfigTick] = useState(0);
+
+  useEffect(() => {
+    const onGeminiChanged = () => setGeminiConfigTick((n) => n + 1);
+    window.addEventListener("streambert:gemini-config-changed", onGeminiChanged);
+    return () =>
+      window.removeEventListener(
+        "streambert:gemini-config-changed",
+        onGeminiChanged,
+      );
+  }, []);
+
   useEffect(() => {
     let active = true;
+    setEpTranslationsLoaded(false);
     setEpTranslations(getCachedEpisodeTranslations(item.id));
-    fetchEpisodeTranslations(item.id).then((map) => {
-      if (active && map) setEpTranslations(map);
-    });
+    fetchEpisodeTranslations(item.id)
+      .then((map) => {
+        if (active && map) setEpTranslations(map);
+      })
+      .finally(() => {
+        if (active) setEpTranslationsLoaded(true);
+      });
     const onUpdated = (e) => {
       if (!e?.detail?.tmdbId || Number(e.detail.tmdbId) === Number(item.id)) {
-        setEpTranslations(getCachedEpisodeTranslations(item.id));
+        setEpTranslations(
+          e?.detail?.translations || getCachedEpisodeTranslations(item.id),
+        );
       }
     };
     window.addEventListener("streambert:ep-meta-changed", onUpdated);
@@ -1107,12 +1335,12 @@ export default function TVPage({
 
   const rawSeasonEpisodes = useMemo(() => {
     if (episodeGroupPending) return [];
-    if (anilistLoading) return [];
-    return (
+    const available =
       episodeGroupCurrentEpisodes ||
-      getSeasonEpisodes(seasonData?.episodes) ||
-      []
-    );
+      getSeasonEpisodes(seasonData?.episodes);
+    if (available?.length) return available;
+    if (anilistLoading) return [];
+    return [];
   }, [
     episodeGroupPending,
     anilistLoading,
@@ -1124,14 +1352,28 @@ export default function TVPage({
   // Automatically translate episode names & overviews for the viewed season into Mongolian
   const attemptedSeasonTransRef = useRef(new Set());
   useEffect(() => {
-    if (!item.id || rawSeasonEpisodes.length === 0) return;
-    const attemptKey = `${item.id}_s${selectedSeason}`;
+    if (
+      !item.id ||
+      !epTranslationsLoaded ||
+      rawSeasonEpisodes.length === 0 ||
+      !hasAnyGeminiKey()
+    ) {
+      return;
+    }
+    const attemptKey = `${item.id}_s${selectedSeason}_k${geminiConfigTick}`;
     if (attemptedSeasonTransRef.current.has(attemptKey)) return;
 
     const hasMissing = rawSeasonEpisodes.some((ep) => {
       const tr = epTranslations[`s${selectedSeason}e${ep.episode_number}`];
-      const needsName = !tr?.name && ep.name;
-      const needsOverview = !tr?.overview && ep.overview;
+      if (tr?.manual) return false;
+      const rawName = (ep.name || "").trim();
+      const isGeneric = /^episode\s+\d+$/i.test(rawName) || /^\d+-р анги$/i.test(rawName);
+      const validName =
+        isTranslatedCyrillicValue(tr?.name) &&
+        !(rawName && !isGeneric && tr?.name === `${ep.episode_number}-р анги`);
+      const needsName = Boolean(rawName) && !validName;
+      const needsOverview =
+        Boolean((ep.overview || "").trim()) && !hasCyrillicText(tr?.overview);
       return needsName || needsOverview;
     });
     if (!hasMissing) return;
@@ -1153,36 +1395,69 @@ export default function TVPage({
     return () => {
       cancelled = true;
     };
-  }, [item.id, selectedSeason, rawSeasonEpisodes, epTranslations, title]);
+  }, [
+    item.id,
+    selectedSeason,
+    rawSeasonEpisodes,
+    epTranslations,
+    epTranslationsLoaded,
+    geminiConfigTick,
+    title,
+  ]);
 
   const currentSeasonEpisodes = useMemo(
     () =>
       rawSeasonEpisodes.map((ep) => {
         const tr = epTranslations[`s${selectedSeason}e${ep.episode_number}`];
-        if (!tr) return ep;
+        const rawName = (ep.name || "").trim();
+        const fallbackMnName = /^episode\s+\d+$/i.test(rawName)
+          ? `${ep.episode_number}-р анги`
+          : ep.name;
+        if (!tr) {
+          return rawName === fallbackMnName
+            ? ep
+            : { ...ep, name: fallbackMnName };
+        }
         return {
           ...ep,
-          name: tr.name || ep.name,
-          overview: tr.overview || ep.overview,
+          name: tr.manual
+            ? (tr.name || "").trim() || fallbackMnName
+            : isTranslatedCyrillicValue(tr.name)
+              ? tr.name
+              : fallbackMnName,
+          overview: tr.manual
+            ? (tr.overview || "").trim() || ep.overview
+            : hasCyrillicText(tr.overview)
+              ? tr.overview
+              : ep.overview,
         };
       }),
     [rawSeasonEpisodes, epTranslations, selectedSeason],
   );
 
-  // Auto-select specific episode when navigating from "Continue Watching" / history.
-  // Key includes item.id + item.episode so the ref resets whenever the target changes.
-  const autoSelectKeyRef = useRef(null);
+  // Auto-select specific episode when navigating from "Continue Watching" / history / deep link.
+  // Key includes item.id + targetEp so the ref resets whenever the target changes.
   useEffect(() => {
-    if (!item.episode || currentSeasonEpisodes.length === 0) return;
-    const key = `${item.id}_e${item.episode}`;
+    const requestedEp = initialRequestedEpisode;
+    if (!requestedEp || currentSeasonEpisodes.length === 0) return;
+    const key = `${item.id}_e${requestedEp}`;
     if (autoSelectKeyRef.current === key) return; // already handled this target
-    const target = Number(item.episode);
+    const target = Number(requestedEp);
     const ep = currentSeasonEpisodes.find((e) => e.episode_number === target);
     if (ep) {
       autoSelectKeyRef.current = key;
       setSelectedEp(ep);
+      if (isVip && !restricted && !isUnreleased(ep.air_date)) {
+        setPlaying(true);
+      }
     }
-  }, [item.id, item.episode, currentSeasonEpisodes]);
+  }, [
+    item.id,
+    initialRequestedEpisode,
+    currentSeasonEpisodes,
+    isVip,
+    restricted,
+  ]);
 
   // ── Downloads lookup map: O(1) per episode instead of O(n) ───────────────
   const downloadsByEpisodeKey = useMemo(() => {
@@ -1216,9 +1491,452 @@ export default function TVPage({
     [anilistLoading, useAnilistSeasons, anilistSeasons, d.number_of_episodes],
   );
 
+  const targetEpNum =
+    selectedEp?.episode_number || currentSeasonEpisodes?.[0]?.episode_number || 1;
+  const [subManifest, setSubManifest] = useState(() => getMongolSubsManifest());
+  const [epSubFilter, setEpSubFilter] = useState("all");
+  const [epSubCoverageMap, setEpSubCoverageMap] = useState({});
+  const hasMnSub = useMemo(
+    () =>
+      hasEpisodeSubtitleInManifest(
+        subManifest,
+        item.id,
+        selectedSeason,
+        targetEpNum,
+      ),
+    [subManifest, item.id, selectedSeason, targetEpNum],
+  );
+  const targetSubKey = useMemo(
+    () => getSubKey("tv", item.id, selectedSeason, targetEpNum),
+    [item.id, selectedSeason, targetEpNum],
+  );
+  const targetSubCoverage = epSubCoverageMap[targetSubKey] || null;
+  const [aiJobState, setAiJobState] = useState(() =>
+    getAiSubtitleJobState({
+      mediaType: "tv",
+      tmdbId: item.id,
+      season: selectedSeason,
+      episode: targetEpNum,
+    }),
+  );
+  const aiJobElapsedMs = useElapsedMs(
+    Boolean(aiJobState?.running) && Number(aiJobState?.tmdbId) === Number(item.id),
+    aiJobState?.startedAt,
+    aiJobState?.finishedAt,
+  );
+
+  useEffect(() => {
+    setEpSubFilter("all");
+  }, [item.id, selectedSeason, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin || !hasMnSub || !targetSubKey) return;
+    let cancelled = false;
+    loadMongolSubtitleText(targetSubKey)
+      .then((txt) => {
+        if (cancelled || !txt) return;
+        const cov = analyzeSrtMongolianCoverage(txt);
+        setEpSubCoverageMap((prev) => ({
+          ...prev,
+          [targetSubKey]: cov,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, hasMnSub, targetSubKey, subManifest]);
+
+  useEffect(() => {
+    const refreshSub = () => {
+      setSubManifest(getMongolSubsManifest());
+      setAiJobState(
+        getAiSubtitleJobState({
+          mediaType: "tv",
+          tmdbId: item.id,
+          season: selectedSeason,
+          episode: targetEpNum,
+        }),
+      );
+    };
+    const onAiDataUpdated = (e) => {
+      const det = e?.detail;
+      if (!det?.tmdbId || Number(det.tmdbId) === Number(item.id)) {
+        setAdminOverride(getAdminItem("tv", item.id));
+        setCachedMeta(getCachedMediaMetadata("tv", item.id));
+        setEpTranslations(getCachedEpisodeTranslations(item.id));
+        refreshSub();
+      }
+    };
+    refreshSub();
+    const unsub = subscribeAiSubtitleJob(refreshSub);
+    window.addEventListener("streambert:mongol-subs-changed", refreshSub);
+    window.addEventListener("streambert:mongol-subtitles-changed", refreshSub);
+    window.addEventListener("streambert-ai-data-updated", onAiDataUpdated);
+    return () => {
+      unsub();
+      window.removeEventListener("streambert:mongol-subs-changed", refreshSub);
+      window.removeEventListener(
+        "streambert:mongol-subtitles-changed",
+        refreshSub,
+      );
+      window.removeEventListener("streambert-ai-data-updated", onAiDataUpdated);
+    };
+  }, [item.id, selectedSeason, targetEpNum]);
+
+  const epSubtitleStats = useMemo(
+    () =>
+      getEpisodeSubtitleStats(currentSeasonEpisodes, {
+        tmdbId: item.id,
+        seasonNumber: selectedSeason,
+        manifest: subManifest,
+      }),
+    [currentSeasonEpisodes, item.id, selectedSeason, subManifest],
+  );
+
+  const displayedSeasonEpisodes = useMemo(
+    () =>
+      filterEpisodesBySubtitleStatus(currentSeasonEpisodes, {
+        tmdbId: item.id,
+        seasonNumber: selectedSeason,
+        manifest: subManifest,
+        filter: epSubFilter,
+        isAdmin,
+      }),
+    [
+      currentSeasonEpisodes,
+      item.id,
+      selectedSeason,
+      subManifest,
+      epSubFilter,
+      isAdmin,
+    ],
+  );
+
+  // Automatically translate series overview & title into Mongolian when Gemini keys exist
+  useEffect(() => {
+    if (!item.id || anilistLoading) return;
+    const currentMnTitle =
+      (adminOverride?.customTitle || "").trim() ||
+      pickPreferredMongolianText(
+        adminOverride?.customTitle,
+        cachedMeta?.title,
+      );
+    const currentMnOverview =
+      (adminOverride?.customOverview || "").trim() ||
+      pickPreferredMongolianText(
+        adminOverride?.customOverview,
+        cachedMeta?.overview,
+      );
+    const hasCustomTitle = Boolean((adminOverride?.customTitle || "").trim());
+    const hasCustomOverview = Boolean(
+      (adminOverride?.customOverview || "").trim(),
+    );
+    if (
+      (hasCustomTitle || isTranslatedCyrillicValue(currentMnTitle)) &&
+      (hasCustomOverview || hasCyrillicText(currentMnOverview))
+    ) {
+      return;
+    }
+    const rawOverview =
+      (isAnime && anilistData?.description
+        ? cleanAnilistDescription(anilistData.description)
+        : details?.overview || d.overview) || "";
+    const rawTitle =
+      details?.name ||
+      details?.title ||
+      d.originalTitle ||
+      d.name ||
+      d.title ||
+      "";
+    if (!rawOverview && !rawTitle) return;
+
+    let cancelled = false;
+    ensureMediaMetadataTranslated({
+      tmdbId: item.id,
+      mediaType: "tv",
+      title: rawTitle,
+      overview: rawOverview,
+      tmdbApiKey: apiKey,
+    })
+      .then((res) => {
+        if (cancelled || !res) return;
+        setCachedMeta((prev) =>
+          prev?.title === res.title && prev?.overview === res.overview
+            ? prev
+            : res,
+        );
+        setAdminOverride(getAdminItem("tv", item.id));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    item.id,
+    anilistLoading,
+    adminOverride?.customTitle,
+    adminOverride?.customOverview,
+    cachedMeta?.title,
+    cachedMeta?.overview,
+    isAnime,
+    anilistData?.description,
+    details?.overview,
+    details?.name,
+    details?.title,
+    d.overview,
+    d.originalTitle,
+    d.name,
+    d.title,
+    apiKey,
+  ]);
+
+  const handleTranslateTvNow = useCallback(() => {
+    if (!hasAnyGeminiKey()) {
+      setShowAiKeyPanel(true);
+      setAiStatusMsg(
+        "⚠ Эхлээд Gemini API түлхүүрээ оруулаад 'Нэмэх & Хадгалах' дарна уу.",
+      );
+      return;
+    }
+    const rawOverview =
+      (isAnime && anilistData?.description
+        ? cleanAnilistDescription(anilistData.description)
+        : details?.overview || d.overview) || "";
+    const rawTitle =
+      details?.name ||
+      details?.title ||
+      d.originalTitle ||
+      d.name ||
+      d.title ||
+      "";
+
+    setAiStatusMsg("");
+    void startAiSubtitleJob({
+      item: {
+        ...d,
+        id: item.id,
+        media_type: "tv",
+        title: rawTitle,
+        name: rawTitle,
+        overview: rawOverview,
+      },
+      mediaType: "tv",
+      tmdbId: item.id,
+      season: selectedSeason,
+      episode: targetEpNum,
+      title: rawTitle,
+      overview: rawOverview,
+      tmdbApiKey: apiKey,
+      autoTranslateMeta: false,
+      autoTranslateMainMeta: true,
+      autoTranslateEpisodeMeta:
+        Array.isArray(rawSeasonEpisodes) && rawSeasonEpisodes.length > 0
+          ? {
+              seasonNumber: selectedSeason,
+              episodes: rawSeasonEpisodes,
+            }
+          : null,
+      forceMeta: false,
+      force: true,
+      queueIfBusy: true,
+      onMetadataTranslated: (meta) => {
+        if (meta) {
+          setCachedMeta(meta);
+          setAdminOverride(getAdminItem("tv", item.id));
+        }
+      },
+      onEpisodeMetaTranslated: (updatedMap) => {
+        if (updatedMap) setEpTranslations(updatedMap);
+      },
+      onTargetComplete: () => {
+        setSubManifest(getMongolSubsManifest());
+      },
+    })
+      .then((res) => {
+        setSubManifest(getMongolSubsManifest());
+        if (res?.queued) {
+          setAiStatusMsg(
+            `🕒 S${selectedSeason}E${targetEpNum} ангийг дараалалд нэмлээ — одоо явж буй ажил дуусмагц автоматаар эхэлнэ.`,
+          );
+        } else if (res?.failedList?.length > 0 && res.completedCount === 0) {
+          const subErr =
+            res.failedList[0]?.error || "Эх хадмал олдсонгүй эсвэл алдаа гарлаа";
+          setAiStatusMsg(
+            `⚠ S${selectedSeason}E${targetEpNum} ангийн хадмал орсонгүй: ${subErr}`,
+          );
+        } else if (res?.completedCount > 0) {
+          setAiStatusMsg(
+            `✓ S${selectedSeason}E${targetEpNum} ангийн Монгол хадмал (.SRT) болон тайлбар амжилттай орчуулагдлаа!`,
+          );
+        }
+      })
+      .catch((err) => {
+        if (!/зогсоо/i.test(String(err?.message || ""))) {
+          setAiStatusMsg(
+            `❌ Орчуулгын алдаа: ${err?.message || "Орчуулга амжилтгүй"}`,
+          );
+        }
+      });
+  }, [
+    item.id,
+    isAnime,
+    anilistData?.description,
+    details?.overview,
+    details?.name,
+    details?.title,
+    d,
+    apiKey,
+    selectedSeason,
+    targetEpNum,
+    rawSeasonEpisodes,
+  ]);
+
+  const handleTranslateSingleEpisode = useCallback(
+    (ep) => {
+      const epNum = Number(ep?.episode_number);
+      if (!epNum) return;
+      if (!hasAnyGeminiKey()) {
+        openAdminStudio("keys");
+        setAiStatusMsg(
+          "⚠ Эхлээд Gemini API түлхүүрээ оруулаад 'Нэмэх & Хадгалах' дарна уу.",
+        );
+        return;
+      }
+
+      const rawEp =
+        rawSeasonEpisodes.find((e) => Number(e.episode_number) === epNum) || ep;
+      const rawTitle =
+        details?.name ||
+        details?.title ||
+        d.originalTitle ||
+        d.name ||
+        d.title ||
+        "";
+      const rawOverview =
+        (isAnime && anilistData?.description
+          ? cleanAnilistDescription(anilistData.description)
+          : details?.overview || d.overview) || "";
+
+      setAiStatusMsg("");
+      void startAiSubtitleJob({
+        item: {
+          ...d,
+          id: item.id,
+          media_type: "tv",
+          title: rawTitle,
+          name: rawTitle,
+          overview: rawOverview,
+        },
+        mediaType: "tv",
+        tmdbId: item.id,
+        season: selectedSeason,
+        episode: epNum,
+        title: rawTitle,
+        overview: rawOverview,
+        tmdbApiKey: apiKey,
+        autoTranslateMeta: false,
+        autoTranslateEpisodeMeta: {
+          seasonNumber: selectedSeason,
+          episodes: [rawEp],
+        },
+        forceMeta: false,
+        force: true,
+        queueIfBusy: true,
+        onEpisodeMetaTranslated: (updatedMap) => {
+          if (updatedMap) setEpTranslations(updatedMap);
+        },
+        onTargetComplete: () => {
+          setSubManifest(getMongolSubsManifest());
+        },
+      })
+        .then((res) => {
+          setSubManifest(getMongolSubsManifest());
+          if (res?.queued) {
+            setAiStatusMsg(
+              `🕒 S${selectedSeason}E${epNum} ангийг дараалалд нэмлээ — одоо явж буй орчуулга дуусмагц автоматаар эхэлнэ.`,
+            );
+          } else if (res?.failedList?.length > 0 && res.completedCount === 0) {
+            setAiStatusMsg(
+              `⚠ S${selectedSeason}E${epNum} нэр/тайлбар шинэчлэгдлээ, харин хадмал: ${res.failedList[0]?.error || "олдсонгүй"}`,
+            );
+          } else if (res?.completedCount > 0) {
+            setAiStatusMsg(
+              `✓ S${selectedSeason}E${epNum} ангийн нэр, тайлбар болон Монгол хадмал (.SRT) бэлэн боллоо!`,
+            );
+          }
+        })
+        .catch((err) => {
+          if (!/зогсоо/i.test(String(err?.message || ""))) {
+            setAiStatusMsg(
+              `❌ S${selectedSeason}E${epNum} орчуулах үед алдаа: ${err?.message || "Амжилтгүй"}`,
+            );
+          }
+        });
+    },
+    [
+      item.id,
+      selectedSeason,
+      rawSeasonEpisodes,
+      details?.name,
+      details?.title,
+      details?.overview,
+      anilistData?.description,
+      isAnime,
+      d,
+      apiKey,
+      openAdminStudio,
+    ],
+  );
+
+  const handleQuickAddTvToSite = useCallback(() => {
+    const baseItem = {
+      ...d,
+      id: item.id,
+      media_type: "tv",
+      originalPosterPath: d.poster_path || null,
+      originalBackdropPath: d.backdrop_path || null,
+    };
+    addOrUpdateAdminItem(baseItem, {
+      categories:
+        adminOverride?.categories?.length
+          ? adminOverride.categories
+          : guessDefaultAdminCategories(d, "tv"),
+      isHero: Boolean(adminOverride?.isHero),
+      customTitle: adminOverride?.customTitle || cachedMeta?.title || "",
+      customOverview:
+        adminOverride?.customOverview || cachedMeta?.overview || "",
+      customVideoUrl: adminOverride?.customVideoUrl || "",
+      posterPath: adminOverride?.poster_path || d.poster_path || "",
+      backdropPath: adminOverride?.backdrop_path || d.backdrop_path || "",
+    });
+    setAdminOverride(getAdminItem("tv", item.id));
+    enqueueMediaAutoTranslateJob({
+      item: {
+        ...baseItem,
+        title: d.name || d.title || "",
+        originalTitle: d.original_name || d.original_title || "",
+      },
+      tmdbId: item.id,
+      mediaType: "tv",
+      tmdbApiKey: apiKey,
+      translateMetadata: true,
+      translateSubtitles: true,
+      localizePoster: false,
+    });
+    setAiStatusMsg(
+      "✓ Энэ цуврал сайтад нэмэгдлээ — AI бүх нэр, тайлбар, жүжигчид, бүлэг/ангиуд & хадмалыг Монгол болгож байна!",
+    );
+  }, [d, item.id, adminOverride, cachedMeta, apiKey]);
+
   const displayOverview = useMemo(
     () =>
-      adminOverride?.customOverview ||
+      (adminOverride?.customOverview || "").trim() ||
+      pickPreferredMongolianText(
+        adminOverride?.customOverview,
+        cachedMeta?.overview,
+        richMeta?.overview,
+      ) ||
       (anilistLoading
         ? null
         : isAnime && anilistData?.description
@@ -1226,12 +1944,39 @@ export default function TVPage({
           : d.overview),
     [
       adminOverride?.customOverview,
+      cachedMeta?.overview,
+      richMeta?.overview,
       anilistLoading,
       isAnime,
       anilistData?.description,
       d.overview,
     ],
   );
+  const tvAdminQuickStats = useMemo(() => {
+    const epMetaTranslated = rawSeasonEpisodes.filter((ep) => {
+      const tr = epTranslations[`s${selectedSeason}e${ep.episode_number}`];
+      return Boolean(
+        tr?.manual ||
+          isTranslatedCyrillicValue(tr?.name) ||
+          hasCyrillicText(tr?.overview),
+      );
+    }).length;
+    const topCast = (credits?.cast || []).slice(0, 20);
+    const castTranslated = topCast.filter((p) =>
+      Boolean((richMeta?.cast?.[String(p.id)]?.name || "").trim()),
+    ).length;
+    return {
+      epMetaTranslated,
+      castTotal: topCast.length,
+      castTranslated,
+    };
+  }, [
+    rawSeasonEpisodes,
+    epTranslations,
+    selectedSeason,
+    credits?.cast,
+    richMeta?.cast,
+  ]);
   const displayScore = useMemo(
     () =>
       anilistLoading
@@ -1243,15 +1988,17 @@ export default function TVPage({
             : null,
     [anilistLoading, isAnime, anilistData?.averageScore, d.vote_average],
   );
-  const displayGenres = useMemo(
-    () =>
-      anilistLoading
-        ? []
-        : isAnime && anilistData?.genres?.length
-          ? anilistData.genres.map((g, i) => ({ id: i, name: g }))
-          : d.genres || [],
-    [anilistLoading, isAnime, anilistData?.genres, d.genres],
-  );
+  const displayGenres = useMemo(() => {
+    const rawList = anilistLoading
+      ? []
+      : isAnime && anilistData?.genres?.length
+        ? anilistData.genres.map((g, i) => ({ id: i, name: g }))
+        : d.genres || [];
+    return rawList.map((g) => ({
+      ...g,
+      name: translateGenreToMongolian(g.name || g, richMeta?.genres),
+    }));
+  }, [anilistLoading, isAnime, anilistData?.genres, d.genres, richMeta?.genres]);
 
   // ── Season watched helpers ─────────────────────────────────────────────────
   // Memoized map: seasonNum → "all" | "some" | "none"
@@ -1344,6 +2091,30 @@ export default function TVPage({
   useEffect(() => {
     if (playing) setWebviewLoading(true);
   }, [playing]);
+
+  // Safety unhide for browser iframes whose third-party sub-resources delay window.onload
+  useEffect(() => {
+    if (
+      isElectron ||
+      !playing ||
+      !webviewLoading ||
+      isAsync ||
+      (!playerDirectUrl && !usingCustomVideo)
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setWebviewLoading(false);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [
+    isElectron,
+    playing,
+    webviewLoading,
+    isAsync,
+    playerDirectUrl,
+    usingCustomVideo,
+  ]);
 
   // ── Webview memory cleanup ────────────────────────────────────────────────
   // useLayoutEffect fires synchronously BEFORE React mutates the DOM, so the
@@ -1734,10 +2505,10 @@ export default function TVPage({
   }, [playing, gamepadEnabled, playerSource]);
 
   useEffect(() => {
-    if (!isVip && playing) {
+    if (!authLoading && !isVip && playing) {
       setPlaying(false);
     }
-  }, [isVip, playing]);
+  }, [authLoading, isVip, playing]);
 
   const playEpisode = useCallback(
     (ep) => {
@@ -1808,12 +2579,10 @@ export default function TVPage({
     storage.set("downloaderFolder", folder);
   }, []);
 
-  // Intercept fullscreen requests from embedded players (vidsrc / 2embed use
-  // the native Fullscreen API which would otherwise fullscreen the entire app).
-  // Videasy and HiAnime handle fullscreen internally via CSS, skip those.
+  // Intercept fullscreen requests from embedded Electron <webview> players
+  // so .player-wrap--fullscreen keeps Mongolian subtitles above the guest frame.
   useEffect(() => {
     if (!playing) return;
-    if (!NEEDS_INTERCEPT.includes(playerSource)) return;
     const enterH = window.electron?.onWebviewEnterFullscreen?.(() => {
       // requestFullscreen() is rejected when Electron is already in fullscreen -> use css overlay
       setPlayerFullscreen(true);
@@ -1905,8 +2674,22 @@ export default function TVPage({
                 )}
               </div>
               <div className="detail-info">
-                <div className="detail-type">Series</div>
-                <div className="detail-title">{title}</div>
+                <div className="detail-type">
+                  {isAnime ? "Анимэ цуврал" : "Олон ангит цуврал"}
+                </div>
+                <div className="detail-title">{displayTitle}</div>
+                {richMeta?.tagline && (
+                  <div
+                    style={{
+                      fontSize: 13,
+                      color: "var(--text2)",
+                      fontStyle: "italic",
+                      marginBottom: 8,
+                    }}
+                  >
+                    «{richMeta.tagline}»
+                  </div>
+                )}
                 <div className="genres">
                   {displayGenres.map((g) => (
                     <span key={g.id} className="genre-tag">
@@ -1927,7 +2710,9 @@ export default function TVPage({
                   {displayEpisodeCount > 0 && (
                     <span>{displayEpisodeCount} Анги</span>
                   )}
-                  <span>{status}</span>
+                  {(richMeta?.status || status) && (
+                    <span>{richMeta?.status || status}</span>
+                  )}
                 </div>
                 {rating.cert && (
                   <div
@@ -2001,10 +2786,238 @@ export default function TVPage({
                     {isSaved ? <BookmarkFillIcon /> : <BookmarkIcon />}
                     {isSaved ? "Хадгалсан" : "Хадгалах"}
                   </button>
+                  {isAdmin && (
+                    <>
+                      {!adminOverride && (
+                        <button
+                          className="btn btn-primary"
+                          onClick={handleQuickAddTvToSite}
+                          style={{
+                            background:
+                              "linear-gradient(135deg, #10b981, #059669)",
+                            border: "none",
+                          }}
+                          title="Энэ цувралыг 1 даралтаар сайтын жагсаалтад шууд нэмэх"
+                        >
+                          ➕ Сайтад шууд нэмэх
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-secondary"
+                        onClick={() =>
+                          openAdminStudio("general", {
+                            season: selectedSeason,
+                            episode: targetEpNum,
+                          })
+                        }
+                        style={{
+                          background: adminOverride
+                            ? "rgba(72,199,116,0.18)"
+                            : "rgba(245,197,24,0.16)",
+                          borderColor: adminOverride
+                            ? "rgba(72,199,116,0.5)"
+                            : "rgba(245,197,24,0.45)",
+                          color: adminOverride ? "#6ee7b7" : "#fde047",
+                        }}
+                        title="Цувралыг сайтад нэмэх, ангилал, баннер, постер, бүх ангийн AI хадмал, видео линк тохируулах"
+                      >
+                        {adminOverride
+                          ? "✓ Сайтад орсон (Админ засах)"
+                          : "⚙️ Админ тохируулж нэмэх"}
+                      </button>
+                      <button
+                        className="btn btn-secondary"
+                        onClick={handleTranslateTvNow}
+                        disabled={
+                          (Boolean(aiJobState?.running) &&
+                            Number(aiJobState?.tmdbId) === Number(item.id) &&
+                            aiJobState?.mediaType === "tv" &&
+                            (aiJobState?.season == null ||
+                              Number(aiJobState?.season) === Number(selectedSeason)) &&
+                            (aiJobState?.episode == null ||
+                              Number(aiJobState?.episode) === Number(targetEpNum))) ||
+                          Boolean(
+                            Array.isArray(aiJobState?.queuedJobs) &&
+                              aiJobState.queuedJobs.some(
+                                (q) =>
+                                  Number(q.tmdbId) === Number(item.id) &&
+                                  q.mediaType === "tv" &&
+                                  (q.season == null ||
+                                    Number(q.season) === Number(selectedSeason)) &&
+                                  (q.episode == null ||
+                                    Number(q.episode) === Number(targetEpNum)),
+                              ),
+                          ) ||
+                          translatingMeta
+                        }
+                        style={{
+                          background: hasMnSub
+                            ? targetSubCoverage?.isIncomplete
+                              ? "rgba(245,158,11,0.18)"
+                              : "rgba(70,211,105,0.16)"
+                            : "rgba(96,165,250,0.16)",
+                          borderColor: hasMnSub
+                            ? targetSubCoverage?.isIncomplete
+                              ? "rgba(245,158,11,0.55)"
+                              : "rgba(70,211,105,0.45)"
+                            : "rgba(96,165,250,0.45)",
+                          color: hasMnSub
+                            ? targetSubCoverage?.isIncomplete
+                              ? "#fbbf24"
+                              : "#6ee7b7"
+                            : "#93c5fd",
+                        }}
+                        title="Энэ цувралын тайлбар болон сонгогдсон ангийн .SRT хадмалыг Gemini AI-аар монгол хэл рүү орчуулах"
+                      >
+                        {aiJobState?.running &&
+                        Number(aiJobState?.tmdbId) === Number(item.id)
+                          ? `⏳ ${getAiJobPercent(aiJobState)}% • ${aiJobState.startedAt ? `[${formatElapsedDuration(aiJobElapsedMs)}] ` : ""}${aiJobState.progress?.stage || `S${selectedSeason}E${targetEpNum}...`}`
+                          : Array.isArray(aiJobState?.queuedJobs) &&
+                              aiJobState.queuedJobs.some(
+                                (q) =>
+                                  Number(q.tmdbId) === Number(item.id) &&
+                                  q.mediaType === "tv" &&
+                                  (q.season == null ||
+                                    Number(q.season) === Number(selectedSeason)) &&
+                                  (q.episode == null ||
+                                    Number(q.episode) === Number(targetEpNum)),
+                              )
+                            ? `🕒 S${selectedSeason}E${targetEpNum} дараалалд`
+                            : translatingMeta
+                              ? "⏳ Тайлбар орчуулж байна..."
+                              : hasMnSub
+                                ? targetSubCoverage?.isIncomplete
+                                  ? `⚠️ Дутуу хадмал S${selectedSeason}E${targetEpNum} (Дахин орчуулах)`
+                                  : `✓ МН Хадмал S${selectedSeason}E${targetEpNum} (Шинэчлэх)`
+                                : `🤖 AI Хадмал & Тайлбар (S${selectedSeason}E${targetEpNum})`}
+                      </button>
+                      <button
+                        className="btn btn-ghost"
+                        onClick={() => setShowAiKeyPanel((v) => !v)}
+                        title="Gemini AI API түлхүүрийн сан удирдах"
+                        style={{
+                          borderColor: showAiKeyPanel
+                            ? "rgba(96,165,250,0.5)"
+                            : undefined,
+                        }}
+                      >
+                        🔑 AI Түлхүүр
+                      </button>
+                    </>
+                  )}
                   <button className="btn btn-ghost" onClick={onBack}>
                     <BackIcon /> Буцах
                   </button>
                 </div>
+                {isAdmin && (
+                  <AdminQuickStrip
+                    mediaType="tv"
+                    hasMnTitle={Boolean(
+                      (adminOverride?.customTitle || "").trim() ||
+                        isTranslatedCyrillicValue(cachedMeta?.title) ||
+                        isTranslatedCyrillicValue(richMeta?.title),
+                    )}
+                    hasMnOverview={Boolean(
+                      (adminOverride?.customOverview || "").trim() ||
+                        hasCyrillicText(cachedMeta?.overview) ||
+                        hasCyrillicText(richMeta?.overview),
+                    )}
+                    hasMnSub={hasMnSub}
+                    subCount={epSubtitleStats.withSub}
+                    epTotal={epSubtitleStats.total}
+                    epMetaTranslated={tvAdminQuickStats.epMetaTranslated}
+                    castTranslatedCount={tvAdminQuickStats.castTranslated}
+                    castTotalCount={tvAdminQuickStats.castTotal}
+                    hasCustomImages={Boolean(
+                      adminOverride?.poster_path || adminOverride?.backdrop_path,
+                    )}
+                    onOpenTab={(tab) =>
+                      openAdminStudio(tab, {
+                        season: selectedSeason,
+                        episode: targetEpNum,
+                      })
+                    }
+                  />
+                )}
+                {isAdmin && targetSubCoverage?.isIncomplete && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      fontSize: 12.5,
+                      color: "#fbbf24",
+                      background: "rgba(120,53,15,0.35)",
+                      border: "1px solid rgba(245,158,11,0.45)",
+                      borderRadius: 8,
+                      padding: "7px 12px",
+                      maxWidth: 680,
+                    }}
+                  >
+                    ⚠️ Бүлэг {selectedSeason} · Анги {targetEpNum} хадмал дутуу орчуулагдсан байна (
+                    {targetSubCoverage.cyrillicCues}/{targetSubCoverage.totalCues} мөр монголоор, #
+                    {targetSubCoverage.firstUntranslatedCue}-р мөрөөс эхлэн эх хэлээр үлдсэн). Дээрх товчоор дахин орчуулна уу.
+                  </div>
+                )}
+                {isAdmin && (
+                  <AiInlineJobStatusCard
+                    job={aiJobState}
+                    elapsedMs={aiJobElapsedMs}
+                    tmdbId={item.id}
+                    mediaType="tv"
+                    queuedMatches={(aiJobState?.queuedJobs || []).filter(
+                      (q) =>
+                        Number(q.tmdbId) === Number(item.id) &&
+                        q.mediaType === "tv",
+                    )}
+                    style={{ maxWidth: 680 }}
+                  />
+                )}
+                {isAdmin && aiStatusMsg && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      fontSize: 12.5,
+                      color: String(aiStatusMsg || "").startsWith("❌")
+                        ? "#fca5a5"
+                        : "#93c5fd",
+                      background: "rgba(15,23,42,0.75)",
+                      border: "1px solid rgba(96,165,250,0.3)",
+                      borderRadius: 8,
+                      padding: "7px 12px",
+                      maxWidth: 680,
+                    }}
+                  >
+                    {aiStatusMsg}
+                  </div>
+                )}
+                {isAdmin && showAiKeyPanel && (
+                  <div style={{ marginTop: 12, maxWidth: 740 }}>
+                    <GeminiKeyManagerPanel
+                      compact
+                      onShowToast={(msg) => setAiStatusMsg(msg)}
+                    />
+                  </div>
+                )}
+                {isAdmin && showAdminEditModal && (
+                  <AdminQuickManageModal
+                    item={{ ...d, id: item.id, media_type: "tv" }}
+                    mediaType="tv"
+                    apiKey={apiKey}
+                    initialSeason={adminSubTarget.season ?? selectedSeason}
+                    initialEpisode={adminSubTarget.episode ?? targetEpNum}
+                    initialTab={adminModalTab}
+                    initialFocusEpisode={adminFocusEp}
+                    tmdbDetails={d}
+                    credits={credits}
+                    onClose={() => setShowAdminEditModal(false)}
+                    onSaved={() => {
+                      setAdminOverride(getAdminItem("tv", item.id));
+                      setCachedMeta(getCachedMediaMetadata("tv", item.id));
+                      setEpTranslations(getCachedEpisodeTranslations(item.id));
+                      setSubManifest(getMongolSubsManifest());
+                    }}
+                    onShowToast={(msg) => setAiStatusMsg(msg)}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -2049,7 +3062,8 @@ export default function TVPage({
                   marginBottom: 12,
                   display: "flex",
                   alignItems: "center",
-                  gap: 12,
+                  flexWrap: "wrap",
+                  gap: 10,
                 }}
               >
                 <span className="tag tag-red">
@@ -2076,12 +3090,17 @@ export default function TVPage({
                   </button>
                 )}
               </div>
-              <div
-                className={`player-wrap${playerFullscreen ? " player-wrap--fullscreen" : ""}`}
-                ref={playerWrapRef}
-              >
+              <WebAdBlockBanner
+                isElectron={isElectron}
+                usingNativeHls={usingNativeHls}
+              />
+              <div className="player-stage">
+                <div
+                  className={`player-wrap${playerFullscreen ? " player-wrap--fullscreen" : ""}`}
+                  ref={playerWrapRef}
+                >
                 {/* Universal source-loading overlay, shown instantly on every source/episode switch */}
-                {webviewLoading && !resolveError && (
+                {webviewLoading && !resolveError && !usingNativeHls && (
                   <div
                     style={{
                       position: "absolute",
@@ -2107,6 +3126,18 @@ export default function TVPage({
                         <span style={{ fontSize: 14, color: "var(--text2)" }}>
                           {`${PLAYER_SOURCES.find((s) => s.id === playerSource)?.label ?? "Сервер"} ачааллаж байна…`}
                         </span>
+                        <SlowServerHint
+                          loading={webviewLoading}
+                          sourceLabel={getPlayerSourceLabel(playerSource)}
+                          onSwitchNext={() => {
+                            const next = getNextNonAsyncSource(playerSource, {
+                              excludeMovieOnly: true,
+                            });
+                            if (next && next !== playerSource) {
+                              applyPlayerSourceChange(next);
+                            }
+                          }}
+                        />
                       </>
                     )}
                   </div>
@@ -2129,13 +3160,13 @@ export default function TVPage({
                   >
                     <span style={{ fontSize: 28 }}>⚠️</span>
                     <span style={{ fontSize: 14, color: "var(--text2)" }}>
-                      Episode not found on HiAnime
+                      HiAnime дээр энэ анги олдсонгүй
                     </span>
                     <span style={{ fontSize: 12, color: "var(--text3)" }}>
                       {resolveError}
                     </span>
                     <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                      Try a different source, or switch sub/dub.
+                      Өөр тоглуулагч эх сурвалж эсвэл sub/dub горим сольж үзнэ үү.
                     </span>
                   </div>
                 )}
@@ -2157,10 +3188,10 @@ export default function TVPage({
                   >
                     <span style={{ fontSize: 28 }}>⚠️</span>
                     <span style={{ fontSize: 14, color: "var(--text2)" }}>
-                      Could not resolve the {srcId.idLabel} for this title
+                      Энэ цувралын {srcId.idLabel} таних дугаарыг олж чадсангүй
                     </span>
                     <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                      {srcId.error}. Try a different source.
+                      {srcId.error}. Өөр эх сурвалж сонгоно уу.
                     </span>
                   </div>
                 )}
@@ -2188,7 +3219,7 @@ export default function TVPage({
                         fontWeight: 600,
                       }}
                     >
-                      Playing in pop-out window
+                      Тусдаа цонхоор тоглуулж байна
                     </span>
                     <span
                       style={{
@@ -2198,14 +3229,14 @@ export default function TVPage({
                         maxWidth: 260,
                       }}
                     >
-                      Closing the pop-out will reload the player here.
+                      Жижиг цонхыг хаахад тоглуулагч энд дахин ачааллагдана.
                     </span>
                     <button
                       className="player-overlay-btn"
                       onClick={() => window.electron?.closePipWindow?.()}
                       style={{ marginTop: 4 }}
                     >
-                      Close pop-out &amp; return
+                      Жижиг цонхыг хааж буцах
                     </button>
                   </div>
                 )}
@@ -2377,7 +3408,25 @@ export default function TVPage({
                     </div>
                   </div>
                 )}
-                {isElectron ? (
+                {usingNativeHls ? (
+                  <NativeHlsPlayer
+                    src={customVideoUrl}
+                    poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
+                    initialPct={progress[currentProgressKey] || 0}
+                    playerWrapRef={playerWrapRef}
+                    setPlayerFullscreen={setPlayerFullscreen}
+                    onProgress={(nextPct) =>
+                      saveProgressRef.current?.(currentProgressKey, nextPct)
+                    }
+                    onEnded={() => onMarkWatchedRef.current?.(currentProgressKey)}
+                    onPlaybackSync={setNativePlayback}
+                    onReady={() => setWebviewLoading(false)}
+                    onFallbackToServer={() => {
+                      setUseCustomStream(false);
+                      setNativePlayback(null);
+                    }}
+                  />
+                ) : isElectron ? (
                   <webview
                     ref={webviewRef}
                     key={
@@ -2391,13 +3440,14 @@ export default function TVPage({
                     src={
                       pipOpen
                         ? "about:blank"
-                        : isAsync
-                          ? resolvedPlayerUrl || "about:blank"
-                          : playerDirectUrl || "about:blank"
+                        : usingCustomVideo
+                          ? customVideoUrl
+                          : isAsync
+                            ? resolvedPlayerUrl || "about:blank"
+                            : playerDirectUrl || "about:blank"
                     }
                     partition="persist:player"
                     allowpopups="false"
-                    sandbox="allow-scripts allow-same-origin allow-forms"
                     style={{
                       position: "absolute",
                       inset: 0,
@@ -2408,7 +3458,8 @@ export default function TVPage({
                       boxShadow: "none",
                       background: "black",
                       visibility:
-                        webviewLoading || (isAsync && !resolvedPlayerUrl)
+                        webviewLoading ||
+                        (isAsync && !resolvedPlayerUrl && !usingCustomVideo)
                           ? "hidden"
                           : "visible",
                     }}
@@ -2417,17 +3468,18 @@ export default function TVPage({
                 ) : (
                   <iframe
                     ref={webviewRef}
-                    key={playerSource}
+                    key={`${playerSource}-${usingCustomVideo ? "custom" : "src"}`}
                     src={
                       pipOpen
                         ? "about:blank"
-                        : isAsync
-                          ? resolvedPlayerUrl || "about:blank"
-                          : playerDirectUrl || "about:blank"
+                        : usingCustomVideo
+                          ? customVideoUrl
+                          : isAsync
+                            ? resolvedPlayerUrl || "about:blank"
+                            : playerDirectUrl || "about:blank"
                     }
                     allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                     allowFullScreen
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
                     referrerPolicy="strict-origin-when-cross-origin"
                     style={{
                       position: "absolute",
@@ -2439,12 +3491,18 @@ export default function TVPage({
                       boxShadow: "none",
                       background: "black",
                       visibility:
-                        webviewLoading || (isAsync && !resolvedPlayerUrl)
+                        webviewLoading ||
+                        (isAsync && !resolvedPlayerUrl && !usingCustomVideo)
                           ? "hidden"
                           : "visible",
                     }}
                     tabIndex={-1}
-                    onLoad={() => setWebviewLoading(false)}
+                    onLoad={(e) => {
+                      const loadedSrc = e.currentTarget?.getAttribute("src") || "";
+                      if (loadedSrc && loadedSrc !== "about:blank") {
+                        setWebviewLoading(false);
+                      }
+                    }}
                   />
                 )}
                 <MongolSubtitleOverlay
@@ -2452,7 +3510,9 @@ export default function TVPage({
                   webviewLoading={webviewLoading}
                   iframeRef={webviewRef}
                   playerWrapRef={playerWrapRef}
-                  mediaTitle={title}
+                  playerFullscreen={playerFullscreen}
+                  setPlayerFullscreen={setPlayerFullscreen}
+                  mediaTitle={displayTitle}
                   mediaOverview={
                     epTranslations[`s${selectedSeason}e${selectedEp.episode_number}`]
                       ?.overview || displayOverview
@@ -2461,158 +3521,30 @@ export default function TVPage({
                   year={year}
                   rating={displayScore}
                   genres={displayGenres.map((g) => g.name || g).slice(0, 3)}
+                  nativePlayback={nativePlayback}
+                  playerSource={playerSource}
+                  sourceLabel={getPlayerSourceLabel(playerSource)}
+                  isForeignDub={sourceIsForeignDub(playerSource)}
+                  supportsAutoSync={
+                    !isElectron && sourceSupportsPostMessageSync(playerSource)
+                  }
+                  syncTargetLabel={getPlayerSourceLabel(syncPreferredSource)}
+                  onSwitchToSyncSource={
+                    playerSource !== syncPreferredSource
+                      ? () =>
+                          applyPlayerSourceChange(syncPreferredSource, {
+                            persist: true,
+                            clearFailover: true,
+                          })
+                      : null
+                  }
                 />
-                {/* Left-side overlay button group, flex row, no fixed px offsets */}
-                <div className="player-overlay-group">
-                  <button
-                    className="player-overlay-btn"
-                    onClick={() => {
-                      if (document.fullscreenElement) {
-                        document.exitFullscreen?.();
-                      } else {
-                        playerWrapRef.current?.requestFullscreen?.();
-                      }
-                    }}
-                    title="Бүтэн дэлгэц (Монгол хадмалтай)"
-                  >
-                    ⛶ Бүтэн дэлгэц
-                  </button>
-                  <button
-                    ref={sourceRef}
-                    className="player-overlay-btn"
-                    onClick={() => {
-                      const rect = sourceRef.current?.getBoundingClientRect();
-                      if (rect)
-                        setMenuPos({ top: rect.bottom + 6, left: rect.left });
-                      setShowSourceMenu((v) => !v);
-                    }}
-                    title="Change source"
-                  >
-                    <SourceIcon />
-                    {PLAYER_SOURCES.find((s) => s.id === playerSource)?.label ??
-                      "Source"}
-                  </button>
-                  {/* Sub/Dub toggle: HiAnime, and anime-capable sources (Vidnest) on anime titles */}
-                  {(isAsync ||
-                    (isAnime && sourceSupportsAnime(playerSource))) && (
-                    <button
-                      className="player-overlay-btn"
-                      onClick={() => {
-                        const next = dubMode === "sub" ? "dub" : "sub";
-                        setDubMode(next);
-                        storage.set(STORAGE_KEYS.HIANIME_DUB_MODE, next);
-                        setM3u8Url(null);
-                        setInterceptedSubs([]);
-                        resolvedPlayerUrlRef.current = null;
-                        setResolvedPlayerUrl(null);
-                        resolvingUrlRef.current = false;
-                        setResolvingUrl(false);
-                        setResolveError(null);
-                      }}
-                      title="Toggle Sub/Dub"
-                    >
-                      {dubMode === "sub" ? "SUB" : "DUB"}
-                    </button>
-                  )}
-                  {/* Blocked ads & trackers button */}
-                  <button
-                    className="player-overlay-btn"
-                    onClick={() => {
-                      setShowSourceMenu(false);
-                      setShowBlockedModal(true);
-                    }}
-                    title="Blocked ads & trackers"
-                  >
-                    <ShieldBlockIcon />
-                    {blockedSession > 0 && (
-                      <span className="player-blocked-badge">
-                        {blockedSession}
-                      </span>
-                    )}
-                  </button>
-                  {/* Pop-out button */}
-                  {isElectron && (
-                    <button
-                      className="player-overlay-btn"
-                      onClick={() => {
-                        if (pipOpen) {
-                          window.electron?.closePipWindow?.();
-                          return;
-                        }
-                        const url = isAsync ? resolvedPlayerUrl : playerDirectUrl;
-                        if (!url) return;
-                        pipUrlRef.current = url;
-                        window.electron?.openPipWindow?.(
-                          url,
-                          item.name ?? item.title,
-                          sourceUsesCleanUa(playerSource)
-                            ? CLEAN_USER_AGENT
-                            : null,
-                        );
-                      }}
-                      title={pipOpen ? "Close pop-out" : "Pop out player"}
-                      disabled={
-                        !pipOpen &&
-                        (webviewLoading || !!(isAsync && !resolvedPlayerUrl))
-                      }
-                      style={pipOpen ? { color: "var(--red)" } : undefined}
-                    >
-                      <PopOutIcon />
-                    </button>
-                  )}
-                </div>
-                {showSourceMenu && menuPos && (
-                  <div
-                    className="source-dropdown source-dropdown--fixed"
-                    style={{ top: menuPos.top, left: menuPos.left }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {PLAYER_SOURCES.filter((src) => !src.movieOnly).map(
-                      (src) => (
-                        <button
-                          key={src.id}
-                          className={
-                            "source-dropdown__item" +
-                            (playerSource === src.id
-                              ? " source-dropdown__item--active"
-                              : "")
-                          }
-                          onClick={() => {
-                            setShowSourceMenu(false);
-                            if (src.id === playerSource) return;
-                            // Manual selection wins over auto-failover
-                            if (selectedEp) {
-                              clearFailoverSource(
-                                `tv_${item.id}_s${selectedSeason}_e${selectedEp.episode_number}_${dubMode}`,
-                              );
-                            }
-                            setPlayerSource(src.id);
-                            storage.set(STORAGE_KEYS.PLAYER_SOURCE, src.id);
-                            setM3u8Url(null);
-                            setInterceptedSubs([]);
-                            resolvedPlayerUrlRef.current = null;
-                            setResolvedPlayerUrl(null);
-                            resolvingUrlRef.current = false;
-                            setResolvingUrl(false);
-                            setResolveError(null);
-                          }}
-                        >
-                          <span>{src.label}</span>
-                          {src.tag && (
-                            <span className="source-dropdown__tag">
-                              {src.tag}
-                            </span>
-                          )}
-                          {src.note && (
-                            <span className="source-dropdown__note">
-                              {src.note}
-                            </span>
-                          )}
-                        </button>
-                      ),
-                    )}
-                  </div>
-                )}
+                <PlayerFullscreenCornerControls
+                  playerFullscreen={playerFullscreen}
+                  setPlayerFullscreen={setPlayerFullscreen}
+                  playerWrapRef={playerWrapRef}
+                  hidden={usingNativeHls || webviewLoading || pipOpen}
+                />
                 {isElectron && (
                   <button
                     className="player-overlay-btn"
@@ -2717,6 +3649,143 @@ export default function TVPage({
                 )}
               </div>
 
+              {/* Controls: hover overlay on desktop, docked touch bar below video on mobile */}
+              <div className="player-overlay-group">
+                <button
+                  ref={sourceRef}
+                  className="player-overlay-btn"
+                  onClick={() => {
+                    const rect = sourceRef.current?.getBoundingClientRect();
+                    if (rect) setMenuPos(computeFixedDropdownPos(rect));
+                    setShowSourceMenu((v) => !v);
+                  }}
+                  title="Change source"
+                >
+                  <SourceIcon />
+                  {PLAYER_SOURCES.find((s) => s.id === playerSource)?.label ??
+                    "Source"}
+                </button>
+                {/* Sub/Dub toggle: HiAnime, and anime-capable sources (Vidnest) on anime titles */}
+                {(isAsync ||
+                  (isAnime && sourceSupportsAnime(playerSource))) && (
+                  <button
+                    className="player-overlay-btn"
+                    onClick={() => {
+                      const next = dubMode === "sub" ? "dub" : "sub";
+                      setDubMode(next);
+                      storage.set(STORAGE_KEYS.HIANIME_DUB_MODE, next);
+                      setM3u8Url(null);
+                      setInterceptedSubs([]);
+                      resolvedPlayerUrlRef.current = null;
+                      setResolvedPlayerUrl(null);
+                      resolvingUrlRef.current = false;
+                      setResolvingUrl(false);
+                      setResolveError(null);
+                    }}
+                    title="Toggle Sub/Dub"
+                  >
+                    {dubMode === "sub" ? "SUB" : "DUB"}
+                  </button>
+                )}
+                {/* Blocked ads & trackers button */}
+                <button
+                  className="player-overlay-btn"
+                  onClick={() => {
+                    setShowSourceMenu(false);
+                    setShowBlockedModal(true);
+                  }}
+                  title={
+                    isElectron
+                      ? "Хаасан сурталчилгаанууд"
+                      : "Сурталчилгаа хаах (AdBlock татах)"
+                  }
+                >
+                  <ShieldBlockIcon />
+                  {blockedSession > 0 && (
+                    <span className="player-blocked-badge">
+                      {blockedSession}
+                    </span>
+                  )}
+                </button>
+                {/* Pop-out button */}
+                {isElectron && (
+                  <button
+                    className="player-overlay-btn"
+                    onClick={() => {
+                      if (pipOpen) {
+                        window.electron?.closePipWindow?.();
+                        return;
+                      }
+                      const url = isAsync ? resolvedPlayerUrl : playerDirectUrl;
+                      if (!url) return;
+                      pipUrlRef.current = url;
+                      window.electron?.openPipWindow?.(
+                        url,
+                        item.name ?? item.title,
+                        sourceUsesCleanUa(playerSource)
+                          ? CLEAN_USER_AGENT
+                          : null,
+                      );
+                    }}
+                    title={pipOpen ? "Close pop-out" : "Pop out player"}
+                    disabled={
+                      !pipOpen &&
+                      (webviewLoading || !!(isAsync && !resolvedPlayerUrl))
+                    }
+                    style={pipOpen ? { color: "var(--red)" } : undefined}
+                  >
+                    <PopOutIcon />
+                  </button>
+                )}
+              </div>
+              {showSourceMenu && menuPos && (
+                <div
+                  className="source-dropdown source-dropdown--fixed"
+                  style={{ top: menuPos.top, left: menuPos.left }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {getAvailablePlayerSources(isElectron, { excludeMovieOnly: true }).map((src) => (
+                    <button
+                      key={src.id}
+                      className={
+                        "source-dropdown__item" +
+                        (playerSource === src.id
+                          ? " source-dropdown__item--active"
+                          : "")
+                      }
+                      title={
+                        src.foreignDub
+                          ? "Өөр хэлний дуутай · Монгол хадмал авто-синкгүй"
+                          : undefined
+                      }
+                      onClick={() =>
+                        applyPlayerSourceChange(src.id, {
+                          persist: true,
+                          clearFailover: true,
+                        })
+                      }
+                    >
+                      <span>{src.label}</span>
+                      {src.tag && (
+                        <span className="source-dropdown__tag">{src.tag}</span>
+                      )}
+                      {src.note && (
+                        <span className="source-dropdown__note">
+                          {src.note}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+              </div>
+
+              <PlayerFullscreenDock
+                playerFullscreen={playerFullscreen}
+                setPlayerFullscreen={setPlayerFullscreen}
+                playerWrapRef={playerWrapRef}
+              />
+
               {currentProgressKey &&
                 (() => {
                   const epPct = progress[currentProgressKey] || 0;
@@ -2766,7 +3835,7 @@ export default function TVPage({
                         )}
                       </div>
                       <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                        {epPct > 0 ? `${epPct.toFixed(0)}% watched` : ""}
+                        {epPct > 0 ? `${epPct.toFixed(0)}% үзсэн` : ""}
                       </span>
                     </div>
                   ) : null;
@@ -2803,6 +3872,20 @@ export default function TVPage({
               <div className="season-selector">
                 {seasons.map((s) => {
                   const sw = seasonWatchedMap[s.season_number] ?? "none";
+                  const seasonTotal =
+                    s.season_number === selectedSeason &&
+                    currentSeasonEpisodes.length > 0
+                      ? epSubtitleStats.total
+                      : s.episode_count || 0;
+                  const seasonSubCount =
+                    s.season_number === selectedSeason &&
+                    currentSeasonEpisodes.length > 0
+                      ? epSubtitleStats.withSub
+                      : countSeasonSubtitles(
+                          subManifest,
+                          item.id,
+                          s.season_number,
+                        );
                   return (
                     <button
                       key={s.season_number}
@@ -2825,12 +3908,83 @@ export default function TVPage({
                       {sw === "some25" && <PartialCircleIcon pct={25} />}
                       {sw === "some50" && <PartialCircleIcon pct={50} />}
                       {sw === "some75" && <PartialCircleIcon pct={75} />}
-                      {s.season_number === 0
-                        ? "Тусгай ангиуд"
-                        : `${s.season_number}-р бүлэг`}
+                      {(richMeta?.seasons?.[String(s.season_number)] || "").trim() ||
+                        (s.season_number === 0
+                          ? "Тусгай ангиуд"
+                          : pickPreferredMongolianText(
+                              richMeta?.seasons?.[String(s.season_number)],
+                              `${s.season_number}-р бүлэг`,
+                            ))}
+                      {isAdmin && seasonTotal > 0 && (
+                        <span className="season-admin-sub-count">
+                          ({seasonSubCount}/{seasonTotal})
+                        </span>
+                      )}
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {isAdmin && !loadingSeason && currentSeasonEpisodes.length > 0 && (
+              <div
+                className="episodes-admin-sub-bar"
+                role="group"
+                aria-label="Админ хадмалын шүүлтүүр"
+              >
+                <span className="episodes-admin-sub-label">👑 Админ:</span>
+                {[
+                  {
+                    id: "all",
+                    label: `Бүгд (${epSubtitleStats.total})`,
+                    tone: "all",
+                  },
+                  {
+                    id: "with_sub",
+                    label: `🇲🇳 Хадмалтай (${epSubtitleStats.withSub})`,
+                    tone: "has",
+                  },
+                  {
+                    id: "no_sub",
+                    label: `Хадмалгүй (${epSubtitleStats.noSub})`,
+                    tone: "missing",
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`ep-sub-filter-pill ep-sub-filter-pill--${opt.tone}${epSubFilter === opt.id ? " active" : ""}`}
+                    onClick={() => setEpSubFilter(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="ep-sub-filter-pill"
+                  style={{ marginLeft: "auto" }}
+                  onClick={() =>
+                    openAdminStudio("episodes", {
+                      season: selectedSeason,
+                      episode: selectedEp?.episode_number || targetEpNum,
+                    })
+                  }
+                  title="Энэ бүлгийн нэр болон ангиудын тайлбарыг засах, AI орчуулах"
+                >
+                  ✏️ Бүлэг & анги засах
+                </button>
+                <button
+                  type="button"
+                  className="ep-sub-filter-pill"
+                  onClick={() =>
+                    openAdminStudio("subtitles", {
+                      season: selectedSeason,
+                      episode: selectedEp?.episode_number || targetEpNum,
+                    })
+                  }
+                  title="Бүлгийн бүх ангид .SRT хадмал оруулах, AI орчуулах, засах"
+                >
+                  🇲🇳 Бүлгийн хадмал & AI
+                </button>
               </div>
             )}
             {selectedSeason === 0 && !loadingSeason && (
@@ -2850,9 +4004,9 @@ export default function TVPage({
               >
                 <span>⚠️</span>
                 <span>
-                  Specials support varies by provider. If the wrong episode
-                  plays, try switching to a different source. But it can't be
-                  guaranteed that the correct Episode will be available.
+                  Тусгай ангиудын тоглуулагчийн дэмжлэг эх сурвалжаас хамааран
+                  өөр байдаг. Хэрэв буруу анги тогловол өөр тоглуулагч эх сурвалж
+                  сонгож үзнэ үү.
                 </span>
               </div>
             )}
@@ -2862,10 +4016,28 @@ export default function TVPage({
               </div>
             )}
             {!loadingSeason &&
-              (seasonData?.episodes || episodeGroupCurrentEpisodes?.length) && (
+              (seasonData?.episodes || episodeGroupCurrentEpisodes?.length) &&
+              (displayedSeasonEpisodes.length > 0 ? (
                 <div className="episodes-grid">
-                  {currentSeasonEpisodes.map((ep) => {
+                  {displayedSeasonEpisodes.map((ep) => {
                     const pk = `tv_${item.id}_s${selectedSeason}e${ep.episode_number}`;
+                    const epSubKey = getSubKey(
+                      "tv",
+                      item.id,
+                      selectedSeason,
+                      ep.episode_number,
+                    );
+                    const epHasMnSub = isAdmin
+                      ? hasEpisodeSubtitleInManifest(
+                          subManifest,
+                          item.id,
+                          selectedSeason,
+                          ep.episode_number,
+                        )
+                      : false;
+                    const epSubCov = isAdmin
+                      ? epSubCoverageMap[epSubKey] || null
+                      : null;
                     return (
                       <EpisodeCard
                         key={ep.episode_number}
@@ -2879,14 +4051,88 @@ export default function TVPage({
                         downloadsByEpisodeKey={downloadsByEpisodeKey}
                         restricted={restricted}
                         isVip={isVip}
+                        isAdmin={isAdmin}
+                        hasMnSub={epHasMnSub}
+                        subIncomplete={Boolean(epSubCov?.isIncomplete)}
+                        subCoverage={epSubCov}
                         onPlay={playEpisode}
                         onContextMenu={setEpMenu}
                         onGoToDownloads={onGoToDownloads}
+                        onEditEpisode={(target) =>
+                          openAdminStudio("episodes", {
+                            season: selectedSeason,
+                            episode: target.episode_number,
+                            focusEpisode: target.episode_number,
+                          })
+                        }
+                        onEditEpisodeSubtitle={(target) =>
+                          openAdminStudio("subtitles", {
+                            season: selectedSeason,
+                            episode: target.episode_number,
+                          })
+                        }
+                        onTranslateEpisode={handleTranslateSingleEpisode}
+                        isTranslatingEp={
+                          translatingEpNum === ep.episode_number ||
+                          (Boolean(aiJobState?.running) &&
+                            Number(aiJobState?.tmdbId) === Number(item.id) &&
+                            aiJobState?.mediaType === "tv" &&
+                            Number(aiJobState?.season) ===
+                              Number(selectedSeason) &&
+                            Number(aiJobState?.episode) ===
+                              Number(ep.episode_number))
+                        }
+                        isQueuedEp={Boolean(
+                          Array.isArray(aiJobState?.queuedJobs) &&
+                            aiJobState.queuedJobs.some(
+                              (q) =>
+                                Number(q.tmdbId) === Number(item.id) &&
+                                q.mediaType === "tv" &&
+                                ((Number(q.season) === Number(selectedSeason) &&
+                                  Number(q.episode) === Number(ep.episode_number)) ||
+                                  (Array.isArray(q.subKeys) &&
+                                    q.subKeys.includes(
+                                      getSubKey(
+                                        "tv",
+                                        item.id,
+                                        selectedSeason,
+                                        ep.episode_number,
+                                      ),
+                                    ))),
+                            ),
+                        )}
+                        translatingPct={
+                          Boolean(aiJobState?.running) &&
+                          Number(aiJobState?.tmdbId) === Number(item.id) &&
+                          aiJobState?.mediaType === "tv" &&
+                          Number(aiJobState?.season) ===
+                            Number(selectedSeason) &&
+                          Number(aiJobState?.episode) ===
+                            Number(ep.episode_number)
+                            ? getAiJobPercent(aiJobState)
+                            : null
+                        }
                       />
                     );
                   })}
                 </div>
-              )}
+              ) : isAdmin && currentSeasonEpisodes.length > 0 ? (
+                <div className="episodes-admin-empty">
+                  <span>
+                    {epSubFilter === "with_sub"
+                      ? "Энэ бүлэгт Монгол хадмалтай анги одоогоор алга байна."
+                      : "Энэ бүлгийн бүх анги Монгол хадмалтай байна ✓"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: "5px 12px", fontSize: 12 }}
+                    onClick={() => setEpSubFilter("all")}
+                  >
+                    Бүгд ({epSubtitleStats.total}) харах
+                  </button>
+                </div>
+              ) : null)}
           </div>
         </>
       )}
@@ -2894,7 +4140,7 @@ export default function TVPage({
       {showTrailer && trailerKey && (
         <TrailerModal
           trailerKey={trailerKey}
-          title={title}
+          title={displayTitle}
           onClose={() => setShowTrailer(false)}
         />
       )}
@@ -2904,7 +4150,14 @@ export default function TVPage({
           cast={credits.cast}
           crew={credits.crew}
           creators={details?.created_by || []}
-          title={title}
+          castTranslations={richMeta?.cast}
+          crewTranslations={richMeta?.crew}
+          title={displayTitle}
+          isAdmin={isAdmin}
+          onOpenAdminCast={() => {
+            setShowCast(false);
+            openAdminStudio("cast");
+          }}
           onClose={() => setShowCast(false)}
         />
       )}
@@ -2946,6 +4199,7 @@ export default function TVPage({
           sessionDomains={getBlockedDomains()}
           sessionTotal={blockedSession}
           alltimeTotal={blockedAlltime}
+          isElectron={isElectron}
           onClose={() => setShowBlockedModal(false)}
         />
       )}
@@ -2968,6 +4222,15 @@ export default function TVPage({
           tmdbId={item.id}
         />
       )}
+
+      <TitleCommunitySection
+        tmdbId={item.id}
+        mediaType="tv"
+        title={title}
+        season={selectedSeason}
+        episode={selectedEp?.episode_number ?? null}
+        onOpenAuth={onOpenAuth}
+      />
     </div>
   );
 }
@@ -2976,7 +4239,7 @@ export default function TVPage({
 // Isolated memo'd component so progress-bar updates (every 5s) only re-render
 // the one currently-playing card, not all 24+ cards in the grid.
 
-const EpisodeCard = memo(function EpisodeCard({
+export const EpisodeCard = memo(function EpisodeCard({
   ep,
   itemId,
   selectedSeason,
@@ -2987,9 +4250,19 @@ const EpisodeCard = memo(function EpisodeCard({
   downloadsByEpisodeKey,
   restricted,
   isVip,
+  isAdmin = false,
+  hasMnSub = false,
+  subIncomplete = false,
+  subCoverage = null,
+  isTranslatingEp = false,
+  isQueuedEp = false,
+  translatingPct = null,
   onPlay,
   onContextMenu,
   onGoToDownloads,
+  onEditEpisode,
+  onEditEpisodeSubtitle,
+  onTranslateEpisode,
 }) {
   const pk = `tv_${itemId}_s${selectedSeason}e${ep.episode_number}`;
   const isPlaying = playing && selectedEpNumber === ep.episode_number;
@@ -3058,9 +4331,14 @@ const EpisodeCard = memo(function EpisodeCard({
       <div className="episode-info">
         <div
           className="episode-num"
-          style={{ display: "flex", alignItems: "center", gap: 5 }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 5,
+            flexWrap: "wrap",
+          }}
         >
-          {ep.episode_number}-р анги
+          <span>{ep.episode_number}-р анги</span>
           {epWatched && <WatchedIcon size={14} />}
           {epDownload && (
             <span
@@ -3092,9 +4370,114 @@ const EpisodeCard = memo(function EpisodeCard({
               ↓
             </span>
           )}
+          {isAdmin && (
+            <span
+              className={`ep-sub-badge ${
+                hasMnSub
+                  ? subIncomplete
+                    ? "ep-sub-badge--missing"
+                    : "ep-sub-badge--has"
+                  : "ep-sub-badge--missing"
+              }`}
+              style={onEditEpisodeSubtitle ? { cursor: "pointer" } : undefined}
+              onClick={
+                onEditEpisodeSubtitle
+                  ? (e) => {
+                      e.stopPropagation();
+                      onEditEpisodeSubtitle(ep);
+                    }
+                  : undefined
+              }
+              title={
+                hasMnSub
+                  ? subIncomplete && subCoverage
+                    ? `Хадмал дутуу орчуулагдсан (${subCoverage.cyrillicCues}/${subCoverage.totalCues} мөр) — дарж шинэчлэх`
+                    : "Энэ ангид Монгол хадмал (.SRT) орсон байна — дарж хадмал засах"
+                  : "Энэ ангид Монгол хадмал ороогүй байна — дарж .SRT оруулах"
+              }
+            >
+              {hasMnSub
+                ? subIncomplete
+                  ? `⚠️ Дутуу (${subCoverage?.cyrillicCues ?? 0}/${subCoverage?.totalCues ?? 0})`
+                  : "🇲🇳 Хадмалтай"
+                : "Хадмалгүй"}
+            </span>
+          )}
         </div>
         <div className="episode-name">{ep.name}</div>
         <EpisodeDesc overview={ep.overview} episodeName={ep.name} />
+        {isAdmin &&
+          (onEditEpisode || onEditEpisodeSubtitle || onTranslateEpisode) && (
+            <div className="ep-admin-actions">
+              {onEditEpisode && (
+                <button
+                  type="button"
+                  className="ep-admin-mini-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditEpisode(ep);
+                  }}
+                  title="Ангийн нэр болон тайлбар засах"
+                >
+                  ✏️ Засах
+                </button>
+              )}
+              {onEditEpisodeSubtitle && (
+                <button
+                  type="button"
+                  className="ep-admin-mini-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditEpisodeSubtitle(ep);
+                  }}
+                  title="Энэ ангийн .SRT хадмал засах эсвэл оруулах"
+                >
+                  📄 .SRT
+                </button>
+              )}
+              {onTranslateEpisode && (
+                <button
+                  type="button"
+                  className="ep-admin-mini-btn"
+                  disabled={isTranslatingEp || isQueuedEp}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTranslateEpisode(ep);
+                  }}
+                  title="Энэ ангийн нэр, тайлбар болон хадмалыг AI-аар орчуулах"
+                >
+                  {isTranslatingEp
+                    ? translatingPct != null
+                      ? `⏳ ${translatingPct}%`
+                      : "⏳ AI..."
+                    : isQueuedEp
+                      ? "🕒 Дараалалд"
+                      : "🤖 AI"}
+                </button>
+              )}
+            </div>
+          )}
+        {isTranslatingEp && translatingPct != null && (
+          <div
+            className="ep-ai-progress-bar"
+            style={{
+              height: 4,
+              background: "rgba(255,255,255,0.12)",
+              borderRadius: 4,
+              overflow: "hidden",
+              marginTop: 5,
+            }}
+          >
+            <div
+              style={{
+                height: "100%",
+                width: `${translatingPct}%`,
+                background: "linear-gradient(90deg, #48c774, #63cab7)",
+                transition: "width 0.25s ease",
+              }}
+            />
+          </div>
+        )}
         {!epWatched && epPct > 0 && (
           <div className="episode-progress-bar">
             <div

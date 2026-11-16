@@ -5,7 +5,18 @@ import {
   getMongolSubtitleEntry,
   uploadMongolSrtFile,
   deleteMongolSubtitle,
+  parseSrtToCues,
+  parseIframePlayerMessage,
+  parseClockInput,
 } from "../utils/mongolSubtitles";
+import { idbGet, MEDIA_STORES } from "../utils/mediaStorage";
+import { storage } from "../utils/storage";
+import {
+  applyExplicitFullscreen,
+  exitAnyFullscreen,
+  getFullscreenElement,
+  promoteIframeFullscreenToContainer,
+} from "../utils/playerFullscreen";
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -127,32 +138,61 @@ export default function MongolSubtitleOverlay({
   webviewLoading = false,
   iframeRef = null,
   playerWrapRef = null,
+  playerFullscreen = false,
+  setPlayerFullscreen = null,
   mediaTitle = "",
   mediaOverview = "",
   episodeLabel = "",
   year = "",
   rating = null,
   genres = [],
+  nativePlayback = null,
+  playerSource = "",
+  sourceLabel = "",
+  isForeignDub = false,
+  supportsAutoSync = true,
+  syncTargetLabel = "Vidrift",
+  onSwitchToSyncSource = null,
 }) {
   const [cues, setCues] = useState([]);
+  const [sourceCues, setSourceCues] = useState([]);
   const [hasSub, setHasSub] = useState(() => hasMongolSubtitle(subKey));
   const [subEnabled, setSubEnabled] = useState(true);
+  const [dualSubEnabled, setDualSubEnabled] = useState(
+    () => Boolean(storage.get("dualSubEnabled")),
+  );
+  const [subFontSize, setSubFontSize] = useState(
+    () => storage.get("subFontSize") || "md",
+  );
+  const [subBgStyle, setSubBgStyle] = useState(
+    () => storage.get("subBgStyle") || "dark",
+  );
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(3600);
-  const [isPaused, setIsPaused] = useState(false);
+  const [isPaused, setIsPaused] = useState(true);
+  const [hasPlaybackStarted, setHasPlaybackStarted] = useState(false);
+  const [hasAutoSync, setHasAutoSync] = useState(false);
+  const [syncTimedOut, setSyncTimedOut] = useState(false);
+  const [dismissedSyncHint, setDismissedSyncHint] = useState(false);
+  const [editingClock, setEditingClock] = useState(false);
+  const [clockDraft, setClockDraft] = useState("");
   const [showPauseCard, setShowPauseCard] = useState(false);
   const [offsetSec, setOffsetSec] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(false);
 
   const baseTimeRef = useRef(0);
   const basePerfRef = useRef(performance.now());
-  const isPausedRef = useRef(false);
+  const isPausedRef = useRef(true);
+  const hasPlaybackStartedRef = useRef(false);
+  const hasAutoSyncRef = useRef(false);
   const disabledNativeSubRef = useRef(false);
   const hideTimerRef = useRef(null);
   const playerWrapRefLatest = useRef(playerWrapRef);
   playerWrapRefLatest.current = playerWrapRef;
   const iframeRefLatest = useRef(iframeRef);
   iframeRefLatest.current = iframeRef;
+  const setPlayerFsRef = useRef(setPlayerFullscreen);
+  setPlayerFsRef.current = setPlayerFullscreen;
 
   // Load cues whenever subKey or uploaded subtitle changes
   useEffect(() => {
@@ -160,9 +200,13 @@ export default function MongolSubtitleOverlay({
     const load = async () => {
       const exists = hasMongolSubtitle(subKey);
       if (exists) setHasSub(true);
-      const parsed = await loadMongolSubtitleCues(subKey);
+      const [parsed, srcRaw] = await Promise.all([
+        loadMongolSubtitleCues(subKey),
+        idbGet(MEDIA_STORES.SUBTITLES, `${subKey}_src`),
+      ]);
       if (!cancelled) {
         setCues(parsed);
+        setSourceCues(srcRaw ? parseSrtToCues(String(srcRaw)) : []);
         setHasSub(parsed.length > 0);
         if (parsed.length > 0) {
           const lastEnd = parsed[parsed.length - 1]?.end || 3600;
@@ -183,21 +227,41 @@ export default function MongolSubtitleOverlay({
     };
   }, [subKey]);
 
-  // Reset clock when switching movie/episode
+  // Reset clock & sync state whenever switching title/episode/server or reloading
+  const prevSubKeyRef = useRef(subKey);
+  const prevSourceRef = useRef(playerSource);
   useEffect(() => {
-    baseTimeRef.current = 0;
-    basePerfRef.current = performance.now();
-    isPausedRef.current = false;
-    disabledNativeSubRef.current = false;
-    setCurrentTime(0);
-    setIsPaused(false);
-    setShowPauseCard(false);
-    setOffsetSec(0);
-  }, [subKey]);
+    const subKeyChanged = prevSubKeyRef.current !== subKey;
+    const sourceChanged = prevSourceRef.current !== playerSource;
+    prevSubKeyRef.current = subKey;
+    prevSourceRef.current = playerSource;
+    if (subKeyChanged) {
+      setOffsetSec(0);
+    }
+    if (subKeyChanged || sourceChanged) {
+      setDismissedSyncHint(false);
+      setEditingClock(false);
+    }
+    if (subKeyChanged || sourceChanged || webviewLoading) {
+      baseTimeRef.current = 0;
+      basePerfRef.current = performance.now();
+      isPausedRef.current = true;
+      hasPlaybackStartedRef.current = false;
+      hasAutoSyncRef.current = false;
+      disabledNativeSubRef.current = false;
+      setCurrentTime(0);
+      setIsPaused(true);
+      setHasPlaybackStarted(false);
+      setHasAutoSync(false);
+      setSyncTimedOut(false);
+      setShowPauseCard(false);
+    }
+  }, [subKey, playerSource, webviewLoading]);
 
-  // Show Mongolian Pause Card ~2.2s after pause (covering external player's English pause card)
+  // Show Mongolian Pause Card ~2.2s after user pauses (never before playback or during manual fallback)
   useEffect(() => {
-    if (!isPaused) {
+    const syncActive = hasAutoSync || nativePlayback?.active;
+    if (!isPaused || !hasPlaybackStarted || !syncActive) {
       setShowPauseCard(false);
       return;
     }
@@ -205,14 +269,71 @@ export default function MongolSubtitleOverlay({
       setShowPauseCard(true);
     }, 2200);
     return () => clearTimeout(timer);
-  }, [isPaused]);
+  }, [isPaused, hasPlaybackStarted, hasAutoSync, nativePlayback?.active]);
+
+  const playerFsRef = useRef(playerFullscreen);
+  playerFsRef.current = playerFullscreen;
+  const cuesLenRef = useRef(0);
+  cuesLenRef.current = cues.length;
+  const subEnabledRef = useRef(subEnabled);
+  subEnabledRef.current = subEnabled;
+  const showPauseCardRef = useRef(false);
+  showPauseCardRef.current =
+    showPauseCard &&
+    isPaused &&
+    hasPlaybackStarted &&
+    (hasAutoSync || Boolean(nativePlayback?.active)) &&
+    !webviewLoading;
+  const suppressNextNullExitRef = useRef(false);
+  const prevFsElementRef = useRef(getFullscreenElement());
+
+  // Automatically promote iframe-only fullscreen to .player-wrap (or CSS fallback),
+  // and exit fullscreen cleanly when toggling off from inside the player.
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const nextFsElement = getFullscreenElement();
+      const prevFsElement = prevFsElementRef.current;
+      prevFsElementRef.current = nextFsElement;
+
+      promoteIframeFullscreenToContainer({
+        fsElement: nextFsElement,
+        prevFsElement,
+        iframeEl: iframeRefLatest.current?.current,
+        wrapEl: playerWrapRefLatest.current?.current,
+        hasOverlayContent:
+          (cuesLenRef.current > 0 && subEnabledRef.current) ||
+          showPauseCardRef.current,
+        isCssFullscreen: playerFsRef.current,
+        setCssFullscreen: setPlayerFsRef.current,
+        suppressNextNullExitRef,
+      });
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
+    };
+  }, []);
+
+  // Allow Escape key to exit CSS viewport fullscreen cleanly
+  useEffect(() => {
+    if (!playerFullscreen) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        exitAnyFullscreen(setPlayerFsRef.current);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [playerFullscreen]);
 
   // Keep VidRift informed about parent container fullscreen state (fs=parent)
   useEffect(() => {
     const syncFullscreenToIframe = () => {
       const win = iframeRefLatest.current?.current?.contentWindow;
       if (!win) return;
-      const isFs = !!document.fullscreenElement;
+      const isFs = !!(getFullscreenElement() || playerFsRef.current);
       try {
         win.postMessage(
           { type: "vidrift:fullscreen-state", on: isFs },
@@ -221,10 +342,17 @@ export default function MongolSubtitleOverlay({
         win.postMessage({ type: "vidrift:fullscreen-state", on: isFs }, "*");
       } catch {}
     };
+    syncFullscreenToIframe();
     document.addEventListener("fullscreenchange", syncFullscreenToIframe);
-    return () =>
+    document.addEventListener("webkitfullscreenchange", syncFullscreenToIframe);
+    return () => {
       document.removeEventListener("fullscreenchange", syncFullscreenToIframe);
-  }, []);
+      document.removeEventListener(
+        "webkitfullscreenchange",
+        syncFullscreenToIframe,
+      );
+    };
+  }, [playerFullscreen]);
 
   // Show viewer sync pill briefly when mouse moves over the player
   useEffect(() => {
@@ -244,7 +372,17 @@ export default function MongolSubtitleOverlay({
 
   // Subscribe to iframe player state (VidRift & standard players)
   useEffect(() => {
-    if (webviewLoading) return;
+    if (webviewLoading || nativePlayback?.active) return;
+
+    const disableVidriftNativeSubtitle = (win) => {
+      try {
+        win.postMessage(
+          { type: "vidrift:set", subtitle: "off" },
+          "https://embed.vidrift.net",
+        );
+        win.postMessage({ type: "vidrift:set", subtitle: "off" }, "*");
+      } catch {}
+    };
 
     const subscribePlayer = () => {
       const win = iframeRef?.current?.contentWindow;
@@ -254,55 +392,78 @@ export default function MongolSubtitleOverlay({
         win.postMessage({ type: "vidrift:get-state" }, "https://embed.vidrift.net");
         win.postMessage({ type: "vidrift:get-state" }, "*");
         win.postMessage(
-          { type: "vidrift:fullscreen-state", on: !!document.fullscreenElement },
+          {
+            type: "vidrift:fullscreen-state",
+            on: !!(document.fullscreenElement || playerFsRef.current),
+          },
           "https://embed.vidrift.net",
         );
         if (cues.length > 0 && subEnabled && !disabledNativeSubRef.current) {
-          win.postMessage(
-            { type: "vidrift:set", subtitle: "off" },
-            "https://embed.vidrift.net",
-          );
+          disableVidriftNativeSubtitle(win);
           disabledNativeSubRef.current = true;
         }
       } catch {}
     };
 
     subscribePlayer();
-    const t1 = setTimeout(subscribePlayer, 1500);
-    const t2 = setTimeout(subscribePlayer, 4000);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [webviewLoading, cues.length, iframeRef, subEnabled]);
+    let attempts = 0;
+    const poll = setInterval(() => {
+      attempts += 1;
+      if (hasAutoSyncRef.current || attempts >= 10) {
+        clearInterval(poll);
+        return;
+      }
+      subscribePlayer();
+    }, 2000);
+    return () => clearInterval(poll);
+  }, [webviewLoading, nativePlayback?.active, cues.length, iframeRef, subEnabled]);
+
+  // Surface a sync warning / recovery control if the active iframe emits no playback events
+  useEffect(() => {
+    if (
+      webviewLoading ||
+      nativePlayback?.active ||
+      !hasSub ||
+      cues.length === 0 ||
+      hasAutoSync
+    ) {
+      return;
+    }
+    const delayMs = supportsAutoSync ? 5000 : 1000;
+    const timer = setTimeout(() => {
+      if (!hasAutoSyncRef.current) {
+        setSyncTimedOut(true);
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    webviewLoading,
+    nativePlayback?.active,
+    hasSub,
+    cues.length,
+    hasAutoSync,
+    supportsAutoSync,
+    playerSource,
+    subKey,
+  ]);
 
   // Listen to postMessage events from embedded iframe players
   useEffect(() => {
     const handleMessage = (event) => {
-      let data = event.data;
-      if (!data) return;
-      if (typeof data === "string") {
-        try {
-          data = JSON.parse(data);
-        } catch {
-          return;
-        }
-      }
-      if (typeof data !== "object") return;
-
-      const evtName = String(
-        data.type || data.event || data?.data?.event || "",
-      ).toLowerCase();
+      const parsed = parseIframePlayerMessage(event.data);
+      if (!parsed) return;
+      const { evtName, rawData: data, duration: dur, currentTime: ct, paused: nextPaused } = parsed;
 
       if (evtName === "vidrift:fullscreen") {
-        const wantsFs =
-          data.on !== undefined ? !!data.on : !document.fullscreenElement;
-        const wrapEl = playerWrapRefLatest.current?.current;
-        if (wantsFs && wrapEl && !document.fullscreenElement) {
-          wrapEl.requestFullscreen?.().catch(() => {});
-        } else if (!wantsFs && document.fullscreenElement) {
-          document.exitFullscreen?.().catch(() => {});
-        }
+        const currentFs = !!(
+          document.fullscreenElement || playerFsRef.current
+        );
+        const wantsFs = data.on !== undefined ? !!data.on : !currentFs;
+        applyExplicitFullscreen({
+          wantsFs,
+          wrapEl: playerWrapRefLatest.current?.current,
+          setCssFullscreen: setPlayerFsRef.current,
+        });
         return;
       }
 
@@ -312,49 +473,37 @@ export default function MongolSubtitleOverlay({
         setControlsVisible(false);
       }
 
-      // Extract duration if present
-      const dur =
-        data.duration ??
-        data?.data?.duration ??
-        data?.detail?.duration ??
-        data?.info?.duration;
-      if (typeof dur === "number" && Number.isFinite(dur) && dur > 0) {
+      if (dur !== null) {
         setDuration(dur);
       }
 
-      // Extract currentTime if present
-      const ct =
-        data.currentTime ??
-        data.time ??
-        data?.data?.currentTime ??
-        data?.detail?.currentTime ??
-        data?.info?.currentTime ??
-        (evtName === "time" && typeof data.value === "number"
-          ? data.value
-          : undefined);
-
-      // Determine pause/play state accurately (note: "vidrift:unpaused" must set paused=false!)
-      let nextPaused = null;
-      if (typeof data.paused === "boolean") {
-        nextPaused = data.paused;
-      } else if (
-        evtName === "vidrift:unpaused" ||
-        evtName === "vidrift:progress" ||
-        evtName.includes("unpause") ||
-        evtName.includes("playing") ||
-        evtName === "play" ||
-        evtName.includes("timeupdate")
-      ) {
-        nextPaused = false;
-      } else if (
-        evtName === "vidrift:paused" ||
-        evtName === "pause" ||
-        evtName === "paused"
-      ) {
-        nextPaused = true;
+      if (ct !== null || nextPaused !== null) {
+        hasAutoSyncRef.current = true;
+        setHasAutoSync(true);
+        setSyncTimedOut(false);
       }
 
-      if (typeof ct === "number" && !Number.isNaN(ct) && ct >= 0) {
+      // If VidRift keeps/enables built-in subtitles (e.g. via saved pref) while MN overlay is on, turn them off
+      if (
+        evtName === "vidrift:state" &&
+        typeof data?.subtitle === "string" &&
+        data.subtitle !== "off" &&
+        cuesLenRef.current > 0 &&
+        subEnabledRef.current
+      ) {
+        const win = iframeRefLatest.current?.current?.contentWindow;
+        if (win) {
+          try {
+            win.postMessage(
+              { type: "vidrift:set", subtitle: "off" },
+              "https://embed.vidrift.net",
+            );
+            win.postMessage({ type: "vidrift:set", subtitle: "off" }, "*");
+          } catch {}
+        }
+      }
+
+      if (ct !== null) {
         baseTimeRef.current = ct;
         basePerfRef.current = performance.now();
         setCurrentTime(ct);
@@ -370,6 +519,10 @@ export default function MongolSubtitleOverlay({
         basePerfRef.current = performance.now();
       }
 
+      if (nextPaused === false) {
+        hasPlaybackStartedRef.current = true;
+        setHasPlaybackStarted(true);
+      }
       if (nextPaused !== null) {
         isPausedRef.current = nextPaused;
         setIsPaused(nextPaused);
@@ -380,8 +533,23 @@ export default function MongolSubtitleOverlay({
     return () => window.removeEventListener("message", handleMessage);
   }, []);
 
-  // High-precision 100ms interpolation clock between postMessage updates
+  // High-precision 100ms interpolation clock (or direct native <video> sync)
   useEffect(() => {
+    if (nativePlayback?.active) {
+      const nativeTime = nativePlayback.currentTime || 0;
+      const nativePaused = Boolean(nativePlayback.paused);
+      baseTimeRef.current = nativeTime;
+      basePerfRef.current = performance.now();
+      isPausedRef.current = nativePaused;
+      setCurrentTime(nativeTime);
+      setIsPaused(nativePaused);
+      if (!nativePaused || nativeTime > 0) {
+        hasPlaybackStartedRef.current = true;
+        setHasPlaybackStarted(true);
+      }
+      if (nativePlayback.duration > 0) setDuration(nativePlayback.duration);
+      return;
+    }
     if (webviewLoading || cues.length === 0) return;
     const interval = setInterval(() => {
       if (isPausedRef.current) {
@@ -392,13 +560,26 @@ export default function MongolSubtitleOverlay({
       setCurrentTime(baseTimeRef.current + elapsed);
     }, 100);
     return () => clearInterval(interval);
-  }, [webviewLoading, cues.length]);
+  }, [
+    webviewLoading,
+    cues.length,
+    nativePlayback?.active,
+    nativePlayback?.currentTime,
+    nativePlayback?.paused,
+    nativePlayback?.duration,
+  ]);
 
-  const setManualTime = (newSec) => {
+  const setManualTime = (newSec, { startClock = false } = {}) => {
     const clamped = Math.max(0, Number(newSec) || 0);
     baseTimeRef.current = clamped;
     basePerfRef.current = performance.now();
     setCurrentTime(clamped);
+    if (startClock) {
+      isPausedRef.current = false;
+      hasPlaybackStartedRef.current = true;
+      setIsPaused(false);
+      setHasPlaybackStarted(true);
+    }
 
     // Also seek VidRift player if supported
     const win = iframeRef?.current?.contentWindow;
@@ -412,8 +593,43 @@ export default function MongolSubtitleOverlay({
     }
   };
 
+  const stepManualTime = (deltaSec) => {
+    const base =
+      isPausedRef.current
+        ? baseTimeRef.current
+        : baseTimeRef.current + (performance.now() - basePerfRef.current) / 1000;
+    setManualTime(base + deltaSec, { startClock: true });
+  };
+
+  const handleClockJumpSubmit = (e) => {
+    e.preventDefault();
+    const parsed = parseClockInput(clockDraft);
+    if (parsed !== null) {
+      setManualTime(parsed, { startClock: true });
+    }
+    setEditingClock(false);
+  };
+
+  const toggleManualPlayPause = () => {
+    if (isPausedRef.current) {
+      basePerfRef.current = performance.now();
+      isPausedRef.current = false;
+      hasPlaybackStartedRef.current = true;
+      setIsPaused(false);
+      setHasPlaybackStarted(true);
+    } else {
+      const nowTime =
+        baseTimeRef.current +
+        (performance.now() - basePerfRef.current) / 1000;
+      baseTimeRef.current = nowTime;
+      basePerfRef.current = performance.now();
+      isPausedRef.current = true;
+      setCurrentTime(nowTime);
+      setIsPaused(true);
+    }
+  };
+
   const effectiveTime = Math.max(0, currentTime + offsetSec);
-  const firstCueStart = cues.length > 0 ? cues[0].start : 0;
 
   const activeCues = useMemo(() => {
     if (!subEnabled || cues.length === 0) return [];
@@ -430,46 +646,251 @@ export default function MongolSubtitleOverlay({
     return [];
   }, [cues, effectiveTime, subEnabled]);
 
-  const showSubCue = hasSub && cues.length > 0 && activeCues.length > 0;
-  const showMongolPause = showPauseCard && (mediaTitle || mediaOverview);
+  const activeSourceCue = useMemo(() => {
+    if (!subEnabled || !dualSubEnabled || sourceCues.length === 0) return null;
+    const direct = sourceCues.filter(
+      (c) => effectiveTime >= c.start && effectiveTime <= c.end,
+    );
+    return direct.length > 0 ? direct[direct.length - 1] : null;
+  }, [sourceCues, effectiveTime, subEnabled, dualSubEnabled]);
 
-  if (!showSubCue && !showMongolPause) return null;
+  const adjustOffset = (delta) => {
+    setOffsetSec((prev) => {
+      const next = Math.max(-300, Math.min(300, Math.round((prev + delta) * 10) / 10));
+      return next;
+    });
+  };
+
+  const cycleFontSize = () => {
+    const order = ["sm", "md", "lg"];
+    const next = order[(order.indexOf(subFontSize) + 1) % order.length];
+    setSubFontSize(next);
+    storage.set("subFontSize", next);
+  };
+
+  const cycleBgStyle = () => {
+    const order = ["dark", "solid", "transparent"];
+    const next = order[(order.indexOf(subBgStyle) + 1) % order.length];
+    setSubBgStyle(next);
+    storage.set("subBgStyle", next);
+  };
+
+  const showSubCue = hasSub && cues.length > 0 && activeCues.length > 0;
+  const canShowPauseCard =
+    (hasAutoSync || Boolean(nativePlayback?.active)) &&
+    showPauseCard &&
+    Boolean(mediaTitle || mediaOverview);
+  const showSyncNotice =
+    hasSub &&
+    cues.length > 0 &&
+    syncTimedOut &&
+    !hasAutoSync &&
+    !dismissedSyncHint &&
+    !nativePlayback?.active &&
+    !webviewLoading;
+
+  if (!hasSub && !canShowPauseCard) return null;
 
   const currentCue = showSubCue ? activeCues[activeCues.length - 1] : null;
+  const syncModeLabel = sourceLabel || playerSource || "Энэ сервер";
+  const isManualFallback = !nativePlayback?.active && !hasAutoSync;
 
   return (
     <>
-      {/* Mongolian Pause Card (covers VidRift's English pause card while passing clicks through) */}
-      {showMongolPause && (
+      {hasSub && (
         <div
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            bottom: 58,
-            width: "80%",
-            zIndex: 20,
-            pointerEvents: "none",
-            background:
-              "linear-gradient(90deg, rgba(8, 8, 10, 0.98) 0%, rgba(8, 8, 10, 0.94) 55%, rgba(8, 8, 10, 0.55) 78%, transparent 100%)",
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "center",
-            padding: "28px 64px 28px 44px",
-          }}
+          className={`mn-sub-toolbar${controlsVisible || showSyncNotice ? " visible" : ""}${showSyncNotice ? " sync-alert" : ""}`}
+          onClick={(e) => e.stopPropagation()}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              fontSize: 12,
-              fontWeight: 700,
-              letterSpacing: "0.14em",
-              textTransform: "uppercase",
-              marginBottom: 10,
-            }}
-          >
+          {showSyncNotice && (
+            <div className="mn-sub-sync-row">
+              <span className="mn-sub-sync-text">
+                {isForeignDub
+                  ? `⚠ ${syncModeLabel} (өөр хэл) — монгол хадмал авто-синкгүй`
+                  : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`}
+              </span>
+              {onSwitchToSyncSource && (
+                <button
+                  type="button"
+                  className="mn-sub-sync-cta"
+                  onClick={onSwitchToSyncSource}
+                >
+                  {syncTargetLabel} рүү буцах
+                </button>
+              )}
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={() => setDismissedSyncHint(true)}
+                title="Анхааруулга нуух"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          <div className="mn-sub-tools-row">
+            <button
+              type="button"
+              className={`mn-sub-tool-btn${subEnabled ? " active" : ""}`}
+              onClick={() => setSubEnabled((v) => !v)}
+              title="Монгол хадмал асаах/унтраах"
+            >
+              CC {subEnabled ? "ON" : "OFF"}
+            </button>
+            {!nativePlayback?.active && (
+              <>
+                <button
+                  type="button"
+                  className={`mn-sub-tool-btn${!isPaused ? " active" : ""}`}
+                  onClick={toggleManualPlayPause}
+                  title={isPaused ? "Хадмал эхлүүлэх" : "Хадмал түр зогсоох"}
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {isPaused ? "▶" : "⏸"} {fmtClock(effectiveTime)}
+                </button>
+                {isManualFallback && (
+                  <>
+                    {editingClock ? (
+                      <form
+                        onSubmit={handleClockJumpSubmit}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                      >
+                        <input
+                          type="text"
+                          className="mn-sub-time-input"
+                          value={clockDraft}
+                          onChange={(e) => setClockDraft(e.target.value)}
+                          placeholder="09:53"
+                          autoFocus
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setEditingClock(false);
+                          }}
+                        />
+                        <button type="submit" className="mn-sub-tool-btn active">
+                          Очих
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        className="mn-sub-tool-btn"
+                        onClick={() => {
+                          setClockDraft(fmtClock(effectiveTime));
+                          setEditingClock(true);
+                        }}
+                        title="Тоглуулагчийн цагийг гараар оруулах (жнь 09:53)"
+                      >
+                        Цаг тавих
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="mn-sub-tool-btn"
+                      onClick={() => stepManualTime(-60)}
+                      title="-1 минут ухраах"
+                    >
+                      -1м
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-tool-btn"
+                      onClick={() => stepManualTime(-10)}
+                      title="-10 секунд ухраах"
+                    >
+                      -10с
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-tool-btn"
+                      onClick={() => stepManualTime(10)}
+                      title="+10 секунд гүйлгэх"
+                    >
+                      +10с
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-tool-btn"
+                      onClick={() => stepManualTime(60)}
+                      title="+1 минут гүйлгэх"
+                    >
+                      +1м
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="mn-sub-tool-btn"
+                  onClick={() => setManualTime(0)}
+                  title="Хадмалын цагийг 00:00 болгож тэглэх"
+                >
+                  ↺
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={() => adjustOffset(-0.5)}
+              title="Хадмал -0.5с урагшлуулах"
+            >
+              -0.5с
+            </button>
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={() => setOffsetSec(0)}
+              title="Синк 0с болгох"
+            >
+              {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
+            </button>
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={() => adjustOffset(0.5)}
+              title="Хадмал +0.5с хойшлуулах"
+            >
+              +0.5с
+            </button>
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={cycleFontSize}
+              title="Хадмалын хэмжээ"
+            >
+              {subFontSize === "sm" ? "А-" : subFontSize === "lg" ? "А+" : "А"}
+            </button>
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={cycleBgStyle}
+              title="Хадмалын дэвсгэр"
+            >
+              {subBgStyle === "solid" ? "Хар" : subBgStyle === "transparent" ? "Сүүдэр" : "Дэвсгэр"}
+            </button>
+            {sourceCues.length > 0 && (
+              <button
+                type="button"
+                className={`mn-sub-tool-btn${dualSubEnabled ? " active" : ""}`}
+                onClick={() => {
+                  setDualSubEnabled((v) => {
+                    const next = !v;
+                    storage.set("dualSubEnabled", next);
+                    return next;
+                  });
+                }}
+                title="Хос хадмал (MN + Эх хэл)"
+              >
+                Хос хэл
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mongolian Pause Card (covers VidRift's English pause card while passing clicks through) */}
+      {canShowPauseCard && (
+        <div className="mn-pause-overlay">
+          <div className="mn-pause-status">
             <span style={{ color: "var(--red)" }}>ТҮР ЗОГСООСОН</span>
             {episodeLabel && (
               <>
@@ -481,36 +902,9 @@ export default function MongolSubtitleOverlay({
             )}
           </div>
 
-          {mediaTitle && (
-            <div
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: "clamp(26px, 3.6vw, 46px)",
-                lineHeight: 1.08,
-                fontWeight: 800,
-                color: "#ffffff",
-                letterSpacing: 0.5,
-                marginBottom: 10,
-                maxWidth: "85%",
-                textShadow: "0 4px 18px rgba(0,0,0,0.8)",
-              }}
-            >
-              {mediaTitle}
-            </div>
-          )}
+          {mediaTitle && <div className="mn-pause-title">{mediaTitle}</div>}
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexWrap: "wrap",
-              fontSize: 12.5,
-              color: "rgba(255,255,255,0.75)",
-              marginBottom: 12,
-              fontWeight: 600,
-            }}
-          >
+          <div className="mn-pause-meta">
             {year && <span>{year}</span>}
             {rating && (
               <>
@@ -529,57 +923,19 @@ export default function MongolSubtitleOverlay({
           </div>
 
           {mediaOverview && (
-            <div
-              style={{
-                fontSize: "clamp(13px, 1.3vw, 15px)",
-                lineHeight: 1.55,
-                color: "rgba(255,255,255,0.82)",
-                maxWidth: 520,
-                display: "-webkit-box",
-                WebkitLineClamp: 4,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
-              }}
-            >
-              {mediaOverview}
-            </div>
+            <div className="mn-pause-overview">{mediaOverview}</div>
           )}
         </div>
       )}
 
       {/* Active Mongolian Subtitle Cue */}
       {currentCue && (
-        <div
-          style={{
-            position: "absolute",
-            left: "6%",
-            right: "6%",
-            bottom: 66,
-            zIndex: 22,
-            pointerEvents: "none",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            textAlign: "center",
-          }}
-        >
-          <div
-            style={{
-              background: "rgba(0, 0, 0, 0.78)",
-              color: "#ffffff",
-              fontFamily: "var(--font-body)",
-              fontSize: "clamp(17px, 2.2vw, 25px)",
-              fontWeight: 600,
-              lineHeight: 1.42,
-              padding: "7px 18px",
-              borderRadius: 7,
-              textShadow: "0 2px 4px rgba(0,0,0,0.95)",
-              whiteSpace: "pre-line",
-              maxWidth: "92%",
-              border: "1px solid rgba(255,255,255,0.08)",
-            }}
-          >
+        <div className="mn-sub-container">
+          <div className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}`}>
             {currentCue.text}
+            {activeSourceCue?.text && (
+              <div className="mn-sub-secondary">{activeSourceCue.text}</div>
+            )}
           </div>
         </div>
       )}

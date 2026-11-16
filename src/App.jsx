@@ -40,8 +40,28 @@ import UpdateModal from "./components/UpdateModal";
 import AuthModal from "./components/AuthModal";
 import VipModal from "./components/VipModal";
 import AiGlobalJobBanner from "./components/AiGlobalJobBanner";
-import { AuthProvider } from "./utils/auth";
+import { resumePendingAiJobsIfAny } from "./utils/aiSubtitleTranslator";
+import { AuthProvider, useAuth } from "./utils/auth";
 import { useGamepadNav } from "./utils/useGamepadNav";
+import {
+  getCurrentRouteFromLocation,
+  syncBrowserUrl,
+  fetchMediaItemForRoute,
+} from "./utils/router";
+import {
+  fetchCloudUserData,
+  saveCloudUserData,
+  mergeUserDataSnapshots,
+} from "./utils/cloudSync";
+import {
+  getAdminCatalog,
+  buildAdminCatalogMap,
+  isItemInAdminCatalog,
+  filterItemsToAdminCatalog,
+  syncAdminCatalogFromSupabase,
+  ensureAdminCatalogSynced,
+  getCatalogItemKey,
+} from "./utils/adminCatalog";
 
 // Lazy-loaded pages: each chunk is only downloaded when the user first visits
 const HomePage = lazy(() => import("./pages/HomePage"));
@@ -56,15 +76,32 @@ import {
   DEFAULT_UPDATE_SOURCE,
 } from "./utils/updates";
 
-export default function App() {
+function AppShell() {
+  const { user, isAdmin, passwordRecoveryPending, clearPasswordRecovery } = useAuth();
+  const initialRoute = useMemo(() => getCurrentRouteFromLocation(), []);
   // apiKey loaded async from secure storage (OS keychain) or default web key
   const [apiKey, setApiKey] = useState(() => getApiKey());
   const [apiKeyLoaded, setApiKeyLoaded] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [apiKeyStatus, setApiKeyStatus] = useState("checking"); // 'checking' | 'ok' | 'invalid_token' | 'unreachable'
-  const [page, setPage] = useState(() => storage.get("startPage") || "home");
-  const [activeCategory, setActiveCategory] = useState("all");
+  const [page, setPage] = useState(() =>
+    initialRoute.page !== "home"
+      ? initialRoute.page === "movie" || initialRoute.page === "tv"
+        ? "home"
+        : initialRoute.page
+      : initialRoute.category && initialRoute.category !== "all"
+        ? "home"
+        : storage.get("startPage") || "home",
+  );
+  const [activeCategory, setActiveCategory] = useState(
+    () => initialRoute.category || "all",
+  );
   const [selected, setSelected] = useState(null);
+  const routeHydratedRef = useRef(
+    initialRoute.page !== "movie" && initialRoute.page !== "tv",
+  );
+  const popstateActiveRef = useRef(false);
+  const lastRouteUrlKeyRef = useRef("");
   const [showSearch, setShowSearch] = useState(false);
   const [dlSearchOpen, setDlSearchOpen] = useState(false);
   const [librarySort, setLibrarySort] = useState(
@@ -93,10 +130,23 @@ export default function App() {
   const [episodeCheckStatus, setEpisodeCheckStatus] = useState(null);
   const episodeDismissTimerRef = useRef(null);
 
-  const [trending, setTrending] = useState([]);
-  const [trendingTV, setTrendingTV] = useState([]);
-  const [loadingHome, setLoadingHome] = useState(false);
+  const [adminCatalog, setAdminCatalog] = useState(() => getAdminCatalog());
   const [offline, setOffline] = useState(() => !navigator.onLine);
+
+  useEffect(() => {
+    const syncCatalog = () => setAdminCatalog(getAdminCatalog());
+    window.addEventListener("streambert:admin-catalog-changed", syncCatalog);
+    return () =>
+      window.removeEventListener(
+        "streambert:admin-catalog-changed",
+        syncCatalog,
+      );
+  }, []);
+
+  const adminCatalogMap = useMemo(
+    () => buildAdminCatalogMap(adminCatalog),
+    [adminCatalog],
+  );
 
   // ── Player accent + subtitle lang ─────────────────────────────────────────
   // Computed once here and passed as a prop to MoviePage / TVPage so neither
@@ -183,8 +233,16 @@ export default function App() {
 
       if (!apiKey || cancelled) return;
 
+      const syncedCatalog = await ensureAdminCatalogSynced();
+      if (cancelled) return;
+      const syncedMap = buildAdminCatalogMap(syncedCatalog);
+
       const tvSeries = Object.values(saved).filter(
-        (item) => item && item.media_type === "tv" && item.id,
+        (item) =>
+          item &&
+          item.media_type === "tv" &&
+          item.id &&
+          isItemInAdminCatalog(item, syncedMap),
       );
       if (!tvSeries.length) return;
 
@@ -519,55 +577,10 @@ export default function App() {
     [downloads],
   );
 
-  // ── Trending, single shared fetch fn avoids code duplication ────────────
-  // Results are cached in localStorage for 30 min to avoid redundant API calls
-  // and to keep trending data out of RAM between restarts.
-  // The cache stores the active metadata language; if it differs from the
-  // current setting the cache is treated as stale and data is re-fetched.
-  const fetchTrending = useCallback(() => {
-    if (!apiKey) return;
-    const cached = storage.get("trendingCache");
-    const CACHE_TTL = 30 * 60 * 1000; // 30 minutes
-    const currentLang = storage.get(STORAGE_KEYS.TMDB_LANG) || "en-US";
-    if (
-      cached &&
-      cached.ts &&
-      cached.lang === currentLang &&
-      Date.now() - cached.ts < CACHE_TTL
-    ) {
-      setTrending(cached.movies || []);
-      setTrendingTV(cached.tv || []);
-      return;
-    }
-    setLoadingHome(true);
-    Promise.all([
-      tmdbFetch("/trending/movie/week", apiKey),
-      tmdbFetch("/trending/tv/week", apiKey),
-    ])
-      .then(([m, t]) => {
-        const movies = m.results || [];
-        const tv = t.results || [];
-        setTrending(movies);
-        setTrendingTV(tv);
-        storage.set("trendingCache", {
-          movies,
-          tv,
-          ts: Date.now(),
-          lang: currentLang,
-        });
-      })
-      .catch(() => {})
-      .finally(() => setLoadingHome(false));
-  }, [apiKey]);
-
-  useEffect(() => {
-    fetchTrending();
-  }, [fetchTrending]);
-
   const retryHome = useCallback(() => {
     if (offline) return;
-    fetchTrending();
-  }, [offline, fetchTrending]);
+    syncAdminCatalogFromSupabase();
+  }, [offline]);
 
   // ── Sync librarySort when changed from Settings ───────────────────────────
   useEffect(() => {
@@ -577,13 +590,13 @@ export default function App() {
       window.removeEventListener("streambert:library-sort-changed", handler);
   }, []);
 
-  // ── Re-fetch trending immediately when metadata language changes ──────────
+  // ── Refresh catalog on metadata language changes ──────────────────────────
   useEffect(() => {
-    const handler = () => fetchTrending();
+    const handler = () => syncAdminCatalogFromSupabase();
     window.addEventListener("streambert:tmdb-lang-changed", handler);
     return () =>
       window.removeEventListener("streambert:tmdb-lang-changed", handler);
-  }, [fetchTrending]);
+  }, []);
 
   // ── Refresh player settings (accent + subtitle lang) after save ───────────
   useEffect(() => {
@@ -708,6 +721,16 @@ export default function App() {
 
   // ── Keyboard shortcuts ────────────────────────────────────────────────────
   useEffect(() => {
+    const isEditableTarget = (el) => {
+      if (!el) return false;
+      const tag = (el.tagName || "").toUpperCase();
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(el.isContentEditable)
+      );
+    };
     const handler = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "f") {
         e.preventDefault();
@@ -724,16 +747,17 @@ export default function App() {
         setShowShortcuts(false);
       }
       if (e.key === "?" && !e.ctrlKey && !e.metaKey) {
-        const tag = (e.target?.tagName || "").toUpperCase();
-        if (tag !== "INPUT" && tag !== "TEXTAREA") {
+        if (!isEditableTarget(e.target)) {
           e.preventDefault();
           setShowShortcuts((v) => !v);
         }
       }
-      // Ctrl+Z / Cmd+Z → navigate back
+      // Ctrl+Z / Cmd+Z → navigate back (skip while typing in inputs/editors)
       if ((e.metaKey || e.ctrlKey) && e.key === "z" && !e.shiftKey) {
-        e.preventDefault();
-        navigateBack();
+        if (!isEditableTarget(e.target)) {
+          e.preventDefault();
+          navigateBack();
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "r") {
         e.preventDefault();
@@ -743,6 +767,149 @@ export default function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [navigateBack]);
+
+  useEffect(() => {
+    if (passwordRecoveryPending) {
+      setAuthModalMode("new_password");
+    }
+  }, [passwordRecoveryPending]);
+
+  // ── URL Routing hydration, popstate listener & dynamic title ─────────────
+  useEffect(() => {
+    if (!apiKeyLoaded) return;
+    if (routeHydratedRef.current) return;
+    let cancelled = false;
+    fetchMediaItemForRoute(initialRoute, apiKey)
+      .then((item) => {
+        if (cancelled) return;
+        routeHydratedRef.current = true;
+        if (item) {
+          popstateActiveRef.current = true;
+          setSelected(item);
+          setPage(initialRoute.page);
+        }
+      })
+      .catch(() => {
+        routeHydratedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiKeyLoaded, apiKey, initialRoute]);
+
+  useEffect(() => {
+    const onPopOrHash = async () => {
+      const route = getCurrentRouteFromLocation();
+      popstateActiveRef.current = true;
+      setShowSearch(false);
+      if (route.page === "movie" || route.page === "tv") {
+        const item = await fetchMediaItemForRoute(route, apiKey);
+        if (item) {
+          setSelected(item);
+          setPage(route.page);
+          return;
+        }
+        setPage("home");
+        setSelected(null);
+        return;
+      }
+      setSelected(null);
+      setPage(route.page || "home");
+      if (route.category) setActiveCategory(route.category);
+    };
+    window.addEventListener("popstate", onPopOrHash);
+    window.addEventListener("hashchange", onPopOrHash);
+    return () => {
+      window.removeEventListener("popstate", onPopOrHash);
+      window.removeEventListener("hashchange", onPopOrHash);
+    };
+  }, [apiKey]);
+
+  useEffect(() => {
+    if (!apiKeyLoaded || !routeHydratedRef.current) return;
+    const itemTitle = selected?.customTitle || selected?.title || selected?.name;
+    if ((page === "movie" || page === "tv") && itemTitle) {
+      document.title = `${itemTitle} — MyKino`;
+    } else if (page === "library") {
+      document.title = "Миний жагсаалт — MyKino";
+    } else if (page === "settings") {
+      document.title = "Тохиргоо — MyKino";
+    } else if (page === "admin") {
+      document.title = "Админ самбар — MyKino";
+    } else {
+      document.title = "MyKino — Кино, Драма, Анимэ Онлайн";
+    }
+
+    const baseKey = `${page}:${activeCategory}:${selected?.id || ""}`;
+    const isOnlyEpisodeChange =
+      baseKey === lastRouteUrlKeyRef.current && page === "tv";
+    lastRouteUrlKeyRef.current = baseKey;
+
+    if (popstateActiveRef.current) {
+      popstateActiveRef.current = false;
+      syncBrowserUrl(
+        { page, category: activeCategory, selected, episode: watchingEpisode },
+        { replace: true },
+      );
+      return;
+    }
+
+    syncBrowserUrl(
+      { page, category: activeCategory, selected, episode: watchingEpisode },
+      { replace: isOnlyEpisodeChange },
+    );
+  }, [apiKeyLoaded, page, activeCategory, selected, watchingEpisode]);
+
+  // ── Cloud Sync for logged-in users (streambert_user_data) ─────────────────
+  const cloudHydratedUserRef = useRef(null);
+  useEffect(() => {
+    if (!user?.id) {
+      cloudHydratedUserRef.current = null;
+      return;
+    }
+    if (cloudHydratedUserRef.current === user.id) return;
+    let cancelled = false;
+    fetchCloudUserData(user.id).then((remoteData) => {
+      if (cancelled) return;
+      const localSnapshot = {
+        saved: storage.get("saved") || {},
+        savedOrder: storage.get("savedOrder") || [],
+        history: storage.get("history") || [],
+        progress: storage.get("progress") || {},
+        watched: storage.get("watched") || {},
+      };
+      const merged = mergeUserDataSnapshots(localSnapshot, remoteData || {});
+      setSaved(merged.saved);
+      setSavedOrder(merged.savedOrder);
+      setHistory(merged.history);
+      setProgress(merged.progress);
+      setWatched(merged.watched);
+      storage.set("saved", merged.saved);
+      storage.set("savedOrder", merged.savedOrder);
+      storage.set("history", merged.history);
+      storage.set("progress", merged.progress);
+      storage.set("watched", merged.watched);
+      cloudHydratedUserRef.current = user.id;
+      saveCloudUserData(user.id, merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id || cloudHydratedUserRef.current !== user.id) return;
+    const timer = setTimeout(() => {
+      saveCloudUserData(user.id, {
+        saved,
+        savedOrder,
+        history,
+        progress,
+        watched,
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [user?.id, saved, savedOrder, history, progress, watched]);
 
   // ── Controller / gamepad navigation ─────────────────────────────────────
   const [gamepadEnabled, setGamepadEnabled] = useState(
@@ -791,9 +958,35 @@ export default function App() {
 
   const handleSelectResult = useCallback(
     (item) => {
-      navigate(item.media_type === "tv" ? "tv" : "movie", item);
+      if (!item?.id) return;
+      const key = getCatalogItemKey(item);
+      const catalogMatch = key ? adminCatalogMap.get(key) : null;
+      if (!catalogMatch) {
+        showToast("Энэ кино сайтад нэмэгдээгүй байна");
+        return;
+      }
+      const nextItem = {
+        ...catalogMatch,
+        ...item,
+        media_type: catalogMatch.media_type || getMediaType(item),
+        title:
+          catalogMatch.customTitle ||
+          catalogMatch.title ||
+          catalogMatch.name ||
+          item.title ||
+          item.name,
+        name:
+          catalogMatch.customTitle ||
+          catalogMatch.name ||
+          catalogMatch.title ||
+          item.name ||
+          item.title,
+        poster_path: catalogMatch.poster_path || item.poster_path || null,
+        backdrop_path: catalogMatch.backdrop_path || item.backdrop_path || null,
+      };
+      navigate(nextItem.media_type === "tv" ? "tv" : "movie", nextItem);
     },
-    [navigate],
+    [navigate, adminCatalogMap, showToast, getMediaType],
   );
 
   const saveApiKey = useCallback((key) => {
@@ -989,10 +1182,57 @@ export default function App() {
     return list;
   }, [saved, savedOrder, librarySort]);
 
+  const visibleHistory = useMemo(
+    () => filterItemsToAdminCatalog(history, adminCatalogMap),
+    [history, adminCatalogMap],
+  );
+
+  const visibleInProgress = useMemo(
+    () => filterItemsToAdminCatalog(inProgress, adminCatalogMap),
+    [inProgress, adminCatalogMap],
+  );
+
+  const visibleSavedList = useMemo(
+    () => filterItemsToAdminCatalog(savedList, adminCatalogMap),
+    [savedList, adminCatalogMap],
+  );
+
   const handleReorderSaved = useCallback((newOrder) => {
     setSavedOrder(newOrder);
     storage.set("savedOrder", newOrder);
   }, []);
+
+  // Resume any unfinished AI translation jobs saved before page reload
+  useEffect(() => {
+    if (!apiKeyLoaded || !isAdmin) return;
+    resumePendingAiJobsIfAny({
+      tmdbApiKey: apiKey,
+      onCompleteToast: (msg) => msg && showToast(msg),
+    });
+  }, [apiKeyLoaded, isAdmin, apiKey, showToast]);
+
+  const handleNavigateAiJob = useCallback(
+    async (jobInfo) => {
+      if (!jobInfo?.tmdbId) return;
+      const route = {
+        page: jobInfo.mediaType === "tv" ? "tv" : "movie",
+        id: Number(jobInfo.tmdbId),
+        season: jobInfo.season ?? null,
+        episode: jobInfo.episode ?? null,
+      };
+      try {
+        const mediaItem = await fetchMediaItemForRoute(route, apiKey);
+        if (mediaItem) {
+          navigate(route.page, {
+            ...mediaItem,
+            season: route.season ?? mediaItem.season,
+            episode: route.episode ?? mediaItem.episode,
+          });
+        }
+      } catch {}
+    },
+    [apiKey, navigate],
+  );
 
   // Stable handler
   const handleGoToDownloads = useCallback(
@@ -1010,10 +1250,9 @@ export default function App() {
   const hasCustomTitlebar = platform === "win32" || platform === "linux";
 
   return (
-    <ErrorBoundary>
-      <AuthProvider>
-        {hasCustomTitlebar && <WindowTitlebar />}
-        <div>
+    <>
+      {hasCustomTitlebar && <WindowTitlebar />}
+      <div>
           <Sidebar
             page={page}
             activeCategory={activeCategory}
@@ -1023,7 +1262,7 @@ export default function App() {
             }}
             onNavigate={navigate}
             onSearch={() => setShowSearch(true)}
-            savedList={savedList}
+            savedList={visibleSavedList}
             activeDownloads={activeDownloadCount}
             onReorderSaved={handleReorderSaved}
             onRemoveSaved={toggleSave}
@@ -1079,21 +1318,19 @@ export default function App() {
           >
             {page === "home" && (
               <HomePage
-                trending={trending}
-                trendingTV={trendingTV}
-                loading={loadingHome}
                 onSelect={handleSelectResult}
                 progress={progress}
-                inProgress={inProgress}
+                inProgress={visibleInProgress}
                 offline={offline}
                 onRetry={retryHome}
                 watched={watched}
                 onMarkWatched={markWatched}
                 onMarkUnwatched={markUnwatched}
-                history={history}
+                history={visibleHistory}
                 apiKey={apiKey}
                 activeCategory={activeCategory}
                 onSelectCategory={setActiveCategory}
+                onOpenAdmin={isAdmin ? () => navigate("admin") : null}
               />
             )}
             {page === "movie" && selected && (
@@ -1148,9 +1385,9 @@ export default function App() {
             )}
             {(page === "history" || page === "library") && (
               <LibraryPage
-                history={history}
-                inProgress={inProgress}
-                saved={savedList}
+                history={visibleHistory}
+                inProgress={visibleInProgress}
+                saved={visibleSavedList}
                 progress={progress}
                 onSelect={handleSelectResult}
                 watched={watched}
@@ -1471,7 +1708,10 @@ export default function App() {
         {authModalMode && (
           <AuthModal
             initialMode={authModalMode === "profile" ? "login" : authModalMode}
-            onClose={() => setAuthModalMode(null)}
+            onClose={() => {
+              if (authModalMode === "new_password") clearPasswordRecovery();
+              setAuthModalMode(null);
+            }}
             onOpenVip={() => setShowVipModal(true)}
             onSuccess={(msg) => msg && showToast(msg)}
           />
@@ -1483,8 +1723,17 @@ export default function App() {
             onToast={(msg) => msg && showToast(msg)}
           />
         )}
-        <AiGlobalJobBanner />
-        </div>
+        <AiGlobalJobBanner onNavigateJob={handleNavigateAiJob} />
+      </div>
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppShell />
       </AuthProvider>
     </ErrorBoundary>
   );

@@ -1,5 +1,6 @@
 const path = require("path");
 const zlib = require("zlib");
+const { parseJsonBody, requireAdminUser, fetchWithTimeout } = require("../_shared/security");
 
 const STREMIO_LANG_MAP = {
   en: ["eng", "en"],
@@ -55,20 +56,22 @@ module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ ok: false, error: "Method not allowed" });
   }
+
+  const admin = await requireAdminUser(req, res, { max: 40, windowMs: 60_000 });
+  if (!admin) return;
+
   try {
     const {
       tmdbId,
       imdbId = "",
-      tmdbApiKey = "3fd2be6f0c70a2a598f084ddfb75487c",
+      tmdbApiKey = process.env.TMDB_API_KEY || "3fd2be6f0c70a2a598f084ddfb75487c",
       mediaType,
       season,
       episode,
       language = "en",
       wyzieApiKey = "",
       subdlApiKey = "",
-    } = typeof req.body === "string"
-      ? JSON.parse(req.body || "{}")
-      : req.body || {};
+    } = parseJsonBody(req);
 
     const errors = [];
 
@@ -85,9 +88,11 @@ module.exports = async function handler(req, res) {
         if (mediaType === "tv" && episode != null)
           params.set("episode", String(episode));
 
-        const searchRes = await fetch(`https://sub.wyzie.io/search?${params}`, {
-          headers: { "User-Agent": "Streambert/2.7" },
-        });
+        const searchRes = await fetchWithTimeout(
+          `https://sub.wyzie.io/search?${params}`,
+          { headers: { "User-Agent": "MyKino/2.7" } },
+          12_000,
+        );
         if (searchRes.ok) {
           const list = await searchRes.json();
           const sorted = (Array.isArray(list) ? list : [])
@@ -102,9 +107,11 @@ module.exports = async function handler(req, res) {
               ? rawUrl
               : `https://sub.wyzie.io${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
             try {
-              const subRes = await fetch(fullUrl, {
-                headers: { "User-Agent": "Streambert/2.7" },
-              });
+              const subRes = await fetchWithTimeout(
+                fullUrl,
+                { headers: { "User-Agent": "MyKino/2.7" } },
+                12_000,
+              );
               if (!subRes.ok) continue;
               const text = await subRes.text();
               if (text && text.includes("-->") && !/^\s*<!doctype/i.test(text)) {
@@ -133,8 +140,8 @@ module.exports = async function handler(req, res) {
       let resolvedImdb = imdbId;
       if (!resolvedImdb && tmdbId) {
         const kind = mediaType === "tv" ? "tv" : "movie";
-        const extUrl = `https://api.themoviedb.org/3/${kind}/${tmdbId}/external_ids?api_key=${encodeURIComponent(tmdbApiKey || "3fd2be6f0c70a2a598f084ddfb75487c")}`;
-        const extRes = await fetch(extUrl);
+        const extUrl = `https://api.themoviedb.org/3/${kind}/${tmdbId}/external_ids?api_key=${encodeURIComponent(tmdbApiKey)}`;
+        const extRes = await fetchWithTimeout(extUrl, {}, 12_000);
         if (extRes.ok) {
           const extData = await extRes.json();
           if (extData?.imdb_id) resolvedImdb = extData.imdb_id;
@@ -147,9 +154,11 @@ module.exports = async function handler(req, res) {
             ? `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(resolvedImdb)}:${Number(season)}:${Number(episode)}.json`
             : `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(resolvedImdb)}.json`;
 
-        const osRes = await fetch(stremioUrl, {
-          headers: { "User-Agent": "Streambert/2.7" },
-        });
+        const osRes = await fetchWithTimeout(
+          stremioUrl,
+          { headers: { "User-Agent": "MyKino/2.7" } },
+          12_000,
+        );
         if (osRes.ok) {
           const osJson = await osRes.json();
           const subs = Array.isArray(osJson?.subtitles) ? osJson.subtitles : [];
@@ -167,9 +176,11 @@ module.exports = async function handler(req, res) {
           for (const cand of candidates.slice(0, 4)) {
             if (!cand?.url) continue;
             try {
-              const dlRes = await fetch(cand.url, {
-                headers: { "User-Agent": "Streambert/2.7" },
-              });
+              const dlRes = await fetchWithTimeout(
+                cand.url,
+                { headers: { "User-Agent": "MyKino/2.7" } },
+                12_000,
+              );
               if (!dlRes.ok) continue;
               const txt = await dlRes.text();
               if (txt && txt.includes("-->") && !/^\s*<!doctype/i.test(txt)) {
@@ -210,18 +221,21 @@ module.exports = async function handler(req, res) {
         if (language)
           params.set("languages", language.split("-")[0].toUpperCase());
 
-        const sRes = await fetch(
+        const sRes = await fetchWithTimeout(
           `https://api.subdl.com/api/v1/subtitles?${params}`,
-          { headers: { "User-Agent": "Streambert/2.7" } },
+          { headers: { "User-Agent": "MyKino/2.7" } },
+          12_000,
         );
         if (sRes.ok) {
           const data = await sRes.json();
           const subs = (data.subtitles || []).filter((s) => s.url);
           for (const sub of subs.slice(0, 3)) {
             try {
-              const zipRes = await fetch(`https://dl.subdl.com${sub.url}`, {
-                headers: { "User-Agent": "Streambert/2.7" },
-              });
+              const zipRes = await fetchWithTimeout(
+                `https://dl.subdl.com${sub.url}`,
+                { headers: { "User-Agent": "MyKino/2.7" } },
+                12_000,
+              );
               if (!zipRes.ok) continue;
               const buf = Buffer.from(await zipRes.arrayBuffer());
               const extracted = extractFirstSrtFromZipBuffer(buf);

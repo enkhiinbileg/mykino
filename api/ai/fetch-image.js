@@ -1,37 +1,34 @@
+const {
+  parseJsonBody,
+  requireAdminUser,
+  safeFetchExternal,
+} = require("../_shared/security");
+
 module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ ok: false, error: "Method not allowed" });
   }
+
+  const admin = await requireAdminUser(req, res, { max: 40, windowMs: 60_000 });
+  if (!admin) return;
+
   try {
-    const payload =
-      typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+    const payload = parseJsonBody(req);
     const rawUrl = String(payload.url || "").trim();
-    let parsed;
+
+    let imgRes;
     try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return res.status(400).json({ ok: false, error: "Invalid image URL" });
-    }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return res.status(400).json({ ok: false, error: "Unsupported protocol" });
-    }
-
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      return res.status(403).json({ ok: false, error: "Forbidden host" });
+      imgRes = await safeFetchExternal(rawUrl, {
+        headers: { "User-Agent": "MyKino/2.7" },
+      });
+    } catch (e) {
+      const isForbidden = /Forbidden/i.test(e.message || "");
+      return res.status(isForbidden ? 403 : 400).json({
+        ok: false,
+        error: e.message || "Invalid image URL",
+      });
     }
 
-    const imgRes = await fetch(parsed.toString(), {
-      headers: { "User-Agent": "Streambert/2.7" },
-    });
     if (!imgRes.ok) {
       return res.status(imgRes.status).json({
         ok: false,

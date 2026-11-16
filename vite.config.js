@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { evaluateQpayPaymentStatus } from "./src/utils/qpayHelpers.js";
 
 function srtToVtt(srtText) {
   const normalized = (srtText || "")
@@ -76,6 +77,23 @@ const STREMIO_LANG_MAP = {
   ru: ["rus", "ru"],
 };
 
+const RESILIENT_SERVER_FALLBACK_MODELS = [
+  "gemini-3-flash-preview",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.7-flash",
+];
+
+async function serverFetchWithTimeout(url, options = {}, timeoutMs = 12_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchSourceSubtitleOnServer({
   tmdbId,
   imdbId = "",
@@ -103,9 +121,11 @@ async function fetchSourceSubtitleOnServer({
       if (mediaType === "tv" && episode != null)
         params.set("episode", String(episode));
 
-      const searchRes = await fetch(`https://sub.wyzie.io/search?${params}`, {
-        headers: { "User-Agent": "Streambert/2.7" },
-      });
+      const searchRes = await serverFetchWithTimeout(
+        `https://sub.wyzie.io/search?${params}`,
+        { headers: { "User-Agent": "Streambert/2.7" } },
+        12_000,
+      );
       if (!searchRes.ok) {
         errors.push(`Wyzie HTTP ${searchRes.status}`);
       } else {
@@ -123,9 +143,11 @@ async function fetchSourceSubtitleOnServer({
             ? rawUrl
             : `https://sub.wyzie.io${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
           try {
-            const subRes = await fetch(fullUrl, {
-              headers: { "User-Agent": "Streambert/2.7" },
-            });
+            const subRes = await serverFetchWithTimeout(
+              fullUrl,
+              { headers: { "User-Agent": "Streambert/2.7" } },
+              12_000,
+            );
             if (!subRes.ok) continue;
             const text = await subRes.text();
             if (text && text.includes("-->") && !/^\s*<!doctype/i.test(text)) {
@@ -154,7 +176,7 @@ async function fetchSourceSubtitleOnServer({
     if (!resolvedImdb && tmdbId) {
       const kind = mediaType === "tv" ? "tv" : "movie";
       const extUrl = `https://api.themoviedb.org/3/${kind}/${tmdbId}/external_ids?api_key=${encodeURIComponent(tmdbApiKey || "3fd2be6f0c70a2a598f084ddfb75487c")}`;
-      const extRes = await fetch(extUrl);
+      const extRes = await serverFetchWithTimeout(extUrl, {}, 12_000);
       if (extRes.ok) {
         const extData = await extRes.json();
         if (extData?.imdb_id) resolvedImdb = extData.imdb_id;
@@ -167,9 +189,11 @@ async function fetchSourceSubtitleOnServer({
           ? `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(resolvedImdb)}:${Number(season)}:${Number(episode)}.json`
           : `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(resolvedImdb)}.json`;
 
-      const osRes = await fetch(stremioUrl, {
-        headers: { "User-Agent": "Streambert/2.7" },
-      });
+      const osRes = await serverFetchWithTimeout(
+        stremioUrl,
+        { headers: { "User-Agent": "Streambert/2.7" } },
+        12_000,
+      );
       if (osRes.ok) {
         const osJson = await osRes.json();
         const subs = Array.isArray(osJson?.subtitles) ? osJson.subtitles : [];
@@ -187,9 +211,11 @@ async function fetchSourceSubtitleOnServer({
         for (const cand of candidates.slice(0, 4)) {
           if (!cand?.url) continue;
           try {
-            const dlRes = await fetch(cand.url, {
-              headers: { "User-Agent": "Streambert/2.7" },
-            });
+            const dlRes = await serverFetchWithTimeout(
+              cand.url,
+              { headers: { "User-Agent": "Streambert/2.7" } },
+              12_000,
+            );
             if (!dlRes.ok) continue;
             const txt = await dlRes.text();
             if (txt && txt.includes("-->") && !/^\s*<!doctype/i.test(txt)) {
@@ -230,17 +256,21 @@ async function fetchSourceSubtitleOnServer({
       if (language)
         params.set("languages", language.split("-")[0].toUpperCase());
 
-      const res = await fetch(`https://api.subdl.com/api/v1/subtitles?${params}`, {
-        headers: { "User-Agent": "Streambert/2.7" },
-      });
+      const res = await serverFetchWithTimeout(
+        `https://api.subdl.com/api/v1/subtitles?${params}`,
+        { headers: { "User-Agent": "Streambert/2.7" } },
+        12_000,
+      );
       if (res.ok) {
         const data = await res.json();
         const subs = (data.subtitles || []).filter((s) => s.url);
         for (const sub of subs.slice(0, 3)) {
           try {
-            const zipRes = await fetch(`https://dl.subdl.com${sub.url}`, {
-              headers: { "User-Agent": "Streambert/2.7" },
-            });
+            const zipRes = await serverFetchWithTimeout(
+              `https://dl.subdl.com${sub.url}`,
+              { headers: { "User-Agent": "Streambert/2.7" } },
+              12_000,
+            );
             if (!zipRes.ok) continue;
             const buf = Buffer.from(await zipRes.arrayBuffer());
             const extracted = extractFirstSrtFromZipBuffer(buf);
@@ -267,24 +297,88 @@ async function fetchSourceSubtitleOnServer({
   };
 }
 
-function readServerGeminiApiKey() {
-  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY.trim();
-  if (process.env.VITE_GEMINI_API_KEY)
-    return process.env.VITE_GEMINI_API_KEY.trim();
+function parseServerGeminiKeys(raw) {
+  if (!raw) return [];
+  const seen = new Set();
+  const keys = [];
+  for (const line of String(raw).split(/\r?\n/)) {
+    const cleanLine = line.replace(/#.*$/, "").trim();
+    if (!cleanLine) continue;
+    for (const part of cleanLine.split(/[,;\s]+/)) {
+      const k = part.trim().replace(/^["']|["']$/g, "");
+      if (k.length >= 10 && !seen.has(k)) {
+        seen.add(k);
+        keys.push(k);
+      }
+    }
+  }
+  return keys;
+}
+
+const SERVER_KEYS_CACHE_FILE = path.resolve(
+  process.cwd(),
+  "node_modules",
+  ".cache",
+  "streambert_gemini_keys.json",
+);
+
+function readServerGeminiApiKeys() {
+  const collected = [];
+  try {
+    if (fs.existsSync(SERVER_KEYS_CACHE_FILE)) {
+      const data = JSON.parse(fs.readFileSync(SERVER_KEYS_CACHE_FILE, "utf8") || "{}");
+      if (Array.isArray(data.keys)) {
+        collected.push(data.keys.join("\n"));
+      }
+    }
+  } catch {}
+  for (const envVar of [
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEYS,
+    process.env.VITE_GEMINI_API_KEY,
+  ]) {
+    if (envVar) collected.push(envVar);
+  }
   for (const envFile of [".env.local", ".env"]) {
     try {
       const p = path.resolve(process.cwd(), envFile);
       if (!fs.existsSync(p)) continue;
       const content = fs.readFileSync(p, "utf8");
-      const m = content.match(
-        /^\s*(?:GEMINI_API_KEY|VITE_GEMINI_API_KEY)\s*=\s*(.+)\s*$/m,
+      const matches = content.matchAll(
+        /^\s*(?:GEMINI_API_KEYS|GEMINI_API_KEY|VITE_GEMINI_API_KEYS|VITE_GEMINI_API_KEY)\s*=\s*(.+)\s*$/gm,
       );
-      if (m && m[1]) {
-        return m[1].trim().replace(/^["']|["']$/g, "");
+      for (const m of matches) {
+        if (m && m[1]) {
+          collected.push(m[1].trim().replace(/^["']|["']$/g, ""));
+        }
       }
     } catch {}
   }
-  return "";
+  return parseServerGeminiKeys(collected.join("\n"));
+}
+
+let _srvKeyCursor = 0;
+const _srvKeyCooldowns = new Map(); // key -> cooldownUntil timestamp
+
+function pickNextServerKeys(keys) {
+  if (!keys || keys.length === 0) return [];
+  const now = Date.now();
+  const n = keys.length;
+  const ordered = [];
+  const cooling = [];
+  for (let i = 0; i < n; i++) {
+    const k = keys[(_srvKeyCursor + i) % n];
+    const until = _srvKeyCooldowns.get(k) || 0;
+    if (until <= now) {
+      ordered.push(k);
+    } else {
+      cooling.push({ k, until });
+    }
+  }
+  _srvKeyCursor = (_srvKeyCursor + 1) % n;
+  cooling.sort((a, b) => a.until - b.until);
+  return [...ordered, ...cooling.map((c) => c.k)];
 }
 
 function mongolSubtitleServerPlugin() {
@@ -331,13 +425,56 @@ function mongolSubtitleServerPlugin() {
         }
 
         if (req.url === "/api/ai/status" && req.method === "GET") {
+          const keys = readServerGeminiApiKeys();
           res.setHeader("Content-Type", "application/json; charset=utf-8");
           res.end(
             JSON.stringify({
               ok: true,
-              hasKey: Boolean(readServerGeminiApiKey()),
+              hasKey: keys.length > 0,
+              keyCount: keys.length,
+              keys,
             }),
           );
+          return;
+        }
+
+        if (req.url === "/api/ai/keys" && req.method === "POST") {
+          let body = "";
+          req.on("data", (chunk) => {
+            body += chunk;
+          });
+          req.on("end", () => {
+            try {
+              const payload = JSON.parse(body || "{}");
+              const rawInput = Array.isArray(payload.apiKeys)
+                ? payload.apiKeys.join(",")
+                : String(payload.apiKey ?? "");
+              const keys = parseServerGeminiKeys(rawInput);
+              const joined = keys.join(",");
+              process.env.GEMINI_API_KEYS = joined;
+              const cacheDir = path.dirname(SERVER_KEYS_CACHE_FILE);
+              if (!fs.existsSync(cacheDir)) {
+                fs.mkdirSync(cacheDir, { recursive: true });
+              }
+              fs.writeFileSync(
+                SERVER_KEYS_CACHE_FILE,
+                JSON.stringify({ keys, updatedAt: Date.now() }, null, 2),
+                "utf8",
+              );
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  keyCount: keys.length,
+                  keys,
+                }),
+              );
+            } catch (err) {
+              res.statusCode = 500;
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.end(JSON.stringify({ ok: false, error: err.message }));
+            }
+          });
           return;
         }
 
@@ -349,13 +486,18 @@ function mongolSubtitleServerPlugin() {
           req.on("end", async () => {
             try {
               const payload = JSON.parse(body || "{}");
-              const apiKey = (
-                payload.apiKey ||
-                readServerGeminiApiKey() ||
-                ""
-              ).trim();
-              const model = payload.model || "gemini-3.8-flash";
-              if (!apiKey) {
+              const clientKeys = parseServerGeminiKeys(payload.apiKey || "");
+              const allKeys =
+                clientKeys.length > 0 ? clientKeys : readServerGeminiApiKeys();
+              const LEGACY_MODEL_UPGRADES = {
+                "gemini-2.5-flash": "gemini-3.8-flash",
+                "gemini-2.5-flash-lite": "gemini-3.8-flash",
+                "gemini-2.5-pro": "gemini-3.8-flash",
+                "gemini-2.0-flash": "gemini-3.8-flash",
+              };
+              const requestedModel = String(payload.model || "gemini-3.8-flash").trim();
+              const model = LEGACY_MODEL_UPGRADES[requestedModel] || requestedModel;
+              if (allKeys.length === 0) {
                 res.statusCode = 400;
                 res.setHeader("Content-Type", "application/json; charset=utf-8");
                 res.end(
@@ -365,16 +507,78 @@ function mongolSubtitleServerPlugin() {
                 );
                 return;
               }
-              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-              const gRes = await fetch(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload.body || {}),
-              });
-              const text = await gRes.text();
-              res.statusCode = gRes.status;
+
+              const candidateKeys = pickNextServerKeys(allKeys);
+              const modelsToTry = [
+                model,
+                ...RESILIENT_SERVER_FALLBACK_MODELS.filter((m) => m !== model),
+              ];
+              let lastStatus = 500;
+              let lastText = "{}";
+
+              for (const k of candidateKeys) {
+                let keyErrorStatus = 0;
+                for (const candidateModel of modelsToTry) {
+                  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(k)}`;
+                  try {
+                    const gRes = await serverFetchWithTimeout(
+                      endpoint,
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload.body || {}),
+                      },
+                      45_000,
+                    );
+                    const text = await gRes.text();
+                    lastStatus = gRes.status;
+                    lastText = text;
+
+                    if (gRes.ok) {
+                      _srvKeyCooldowns.delete(k);
+                      res.statusCode = gRes.status;
+                      res.setHeader("Content-Type", "application/json; charset=utf-8");
+                      res.end(text);
+                      return;
+                    }
+
+                    if (gRes.status === 503 || gRes.status === 404) {
+                      continue;
+                    }
+                    keyErrorStatus = gRes.status;
+                    break;
+                  } catch (fetchErr) {
+                    const isTimeout = fetchErr?.name === "AbortError";
+                    lastStatus = isTimeout ? 504 : 502;
+                    lastText = JSON.stringify({
+                      error: {
+                        message: isTimeout
+                          ? `${candidateModel} timeout (45s)`
+                          : fetchErr?.message || "Gemini network error",
+                      },
+                    });
+                    continue;
+                  }
+                }
+
+                if (
+                  keyErrorStatus === 429 ||
+                  keyErrorStatus === 401 ||
+                  keyErrorStatus === 402 ||
+                  keyErrorStatus === 403
+                ) {
+                  _srvKeyCooldowns.set(k, Date.now() + 60_000);
+                  continue;
+                }
+                if (lastStatus === 503 || lastStatus === 504 || lastStatus === 502) {
+                  continue;
+                }
+                break;
+              }
+
+              res.statusCode = lastStatus;
               res.setHeader("Content-Type", "application/json; charset=utf-8");
-              res.end(text);
+              res.end(lastText);
             } catch (err) {
               res.statusCode = 500;
               res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -484,6 +688,40 @@ function mongolSubtitleServerPlugin() {
           return;
         }
 
+        if (
+          req.url?.startsWith("/api/episodes/translations") &&
+          req.method === "GET"
+        ) {
+          try {
+            const urlObj = new URL(req.url, "http://localhost");
+            const safeId = String(urlObj.searchParams.get("tmdbId") || "").replace(
+              /[^0-9]/g,
+              "",
+            );
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            if (!safeId) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ ok: false, error: "Invalid tmdbId" }));
+              return;
+            }
+            const metaPath = path.join(subDir, `ep_meta_${safeId}.json`);
+            let translations = {};
+            if (fs.existsSync(metaPath)) {
+              try {
+                translations = JSON.parse(
+                  fs.readFileSync(metaPath, "utf8") || "{}",
+                );
+              } catch {}
+            }
+            res.end(JSON.stringify({ ok: true, translations }));
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+          }
+          return;
+        }
+
         if (req.url === "/api/episodes/translations" && req.method === "POST") {
           let body = "";
           req.on("data", (chunk) => {
@@ -506,7 +744,22 @@ function mongolSubtitleServerPlugin() {
                   existing = JSON.parse(fs.readFileSync(metaPath, "utf8") || "{}");
                 } catch {}
               }
-              const merged = { ...existing, ...payload.translations };
+              const merged = { ...existing };
+              for (const [k, v] of Object.entries(payload.translations)) {
+                if (k.startsWith("__meta_") && v && typeof v === "object") {
+                  const prevM = existing[k] || {};
+                  merged[k] = {
+                    ...prevM,
+                    ...v,
+                    genres: { ...(prevM.genres || {}), ...(v.genres || {}) },
+                    seasons: { ...(prevM.seasons || {}), ...(v.seasons || {}) },
+                    cast: { ...(prevM.cast || {}), ...(v.cast || {}) },
+                    crew: { ...(prevM.crew || {}), ...(v.crew || {}) },
+                  };
+                } else {
+                  merged[k] = v;
+                }
+              }
               fs.writeFileSync(metaPath, JSON.stringify(merged, null, 2), "utf8");
               res.setHeader("Content-Type", "application/json; charset=utf-8");
               res.end(JSON.stringify({ ok: true, translations: merged }));
@@ -704,27 +957,8 @@ function qpayServerPlugin(env) {
     return val;
   };
 
-  const isDataPaid = (data, expectedAmount) => {
-    if (!data) return false;
-    const rows = Array.isArray(data.rows) ? data.rows : [];
-    if (
-      rows.some((r) =>
-        ["PAID", "SUCCESS", "COMPLETED"].includes(
-          String(r?.payment_status || r?.status || r?.payment_state || "").toUpperCase(),
-        ),
-      )
-    ) {
-      return true;
-    }
-    const top = String(
-      data.payment_status || data.status || data.payment_state || "",
-    ).toUpperCase();
-    if (["PAID", "SUCCESS", "COMPLETED"].includes(top)) return true;
-    return (
-      Number(data.count || 0) > 0 &&
-      Number(data.paid_amount || 0) >= expectedAmount
-    );
-  };
+  const isDataPaid = (data, expectedAmount) =>
+    evaluateQpayPaymentStatus(data, expectedAmount).isPaid;
 
   const attachMiddlewares = (server) => {
     server.middlewares.use(async (req, res, next) => {
@@ -1037,10 +1271,30 @@ function qpayServerPlugin(env) {
 
 export default defineConfig(({ mode }) => {
   const isDist = process.env.ELECTRON_DIST === "1";
+  const isElectronBuild = isDist || process.env.ELECTRON_BUILD === "1";
   const env = loadEnv(mode, process.cwd(), "");
+  const webRootHtmlPlugin = {
+    name: "web-root-html-paths",
+    transformIndexHtml(html) {
+      if (isElectronBuild) return html;
+      return html
+        .replace(/href="\.\/logo\.svg"/g, 'href="/logo.svg"')
+        .replace(/href="\.\/manifest\.webmanifest"/g, 'href="/manifest.webmanifest"');
+    },
+  };
   return {
-    plugins: [react(), mongolSubtitleServerPlugin(), qpayServerPlugin(env)],
-    base: "./",
+    plugins: [
+      react(),
+      mongolSubtitleServerPlugin(),
+      qpayServerPlugin(env),
+      webRootHtmlPlugin,
+    ],
+    server: {
+      watch: {
+        ignored: ["**/public/subtitles/**", "**/.env.local"],
+      },
+    },
+    base: isElectronBuild ? "./" : "/",
     build: {
       minify: "terser",
       terserOptions: {
@@ -1053,6 +1307,8 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks: {
             react: ["react", "react-dom"],
+            supabase: ["@supabase/supabase-js"],
+            hls: ["hls.js"],
             settings: ["./src/pages/SettingsPage"],
             movie: ["./src/pages/MoviePage"],
             tv: ["./src/pages/TVPage"],

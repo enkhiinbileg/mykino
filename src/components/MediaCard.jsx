@@ -6,6 +6,10 @@ import {
 } from "../utils/mongolSubtitles";
 import { getAdminItem } from "../utils/adminCatalog";
 import {
+  getCachedMediaMetadata,
+  pickPreferredMongolianText,
+} from "../utils/aiSubtitleTranslator";
+import {
   PlayIcon,
   FilmIcon,
   TVIcon,
@@ -26,19 +30,33 @@ const MediaCard = memo(function MediaCard({
   restricted,
 }) {
   const isTV = item.media_type === "tv" || (!item.media_type && !!item.first_air_date);
+  const mediaKind = isTV ? "tv" : "movie";
   const [adminOverride, setAdminOverride] = useState(() =>
-    getAdminItem(isTV ? "tv" : "movie", item.id),
+    getAdminItem(mediaKind, item.id),
+  );
+  const [cachedMeta, setCachedMeta] = useState(() =>
+    getCachedMediaMetadata(mediaKind, item.id),
   );
   useEffect(() => {
-    const syncAdmin = () =>
-      setAdminOverride(getAdminItem(isTV ? "tv" : "movie", item.id));
-    syncAdmin();
-    window.addEventListener("streambert:admin-catalog-changed", syncAdmin);
-    return () =>
-      window.removeEventListener("streambert:admin-catalog-changed", syncAdmin);
-  }, [isTV, item.id]);
+    const syncMeta = () => {
+      setAdminOverride(getAdminItem(mediaKind, item.id));
+      setCachedMeta(getCachedMediaMetadata(mediaKind, item.id));
+    };
+    syncMeta();
+    window.addEventListener("streambert:admin-catalog-changed", syncMeta);
+    window.addEventListener("streambert:media-meta-changed", syncMeta);
+    return () => {
+      window.removeEventListener("streambert:admin-catalog-changed", syncMeta);
+      window.removeEventListener("streambert:media-meta-changed", syncMeta);
+    };
+  }, [mediaKind, item.id]);
 
-  const title = adminOverride?.customTitle || item.title || item.name;
+  const title = pickPreferredMongolianText(
+    adminOverride?.customTitle,
+    cachedMeta?.title,
+    item.title,
+    item.name,
+  );
   const posterPath = adminOverride?.poster_path || item.poster_path;
   const year = (item.release_date || item.first_air_date || "").slice(0, 4);
   const isAnime = isAnimeContent(item);

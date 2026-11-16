@@ -5,6 +5,13 @@ import { EyeIcon, WatchedIcon } from "../components/Icons";
 import { useRatings, getRatingForItem } from "../utils/useRatings";
 import { isRestricted } from "../utils/ageRating";
 import { storage, STORAGE_KEYS } from "../utils/storage";
+import { getAdminItem } from "../utils/adminCatalog";
+import {
+  getCachedMediaMetadata,
+  getCachedEpisodeTranslations,
+  pickPreferredMongolianText,
+  isTranslatedCyrillicValue,
+} from "../utils/aiSubtitleTranslator";
 
 export default function LibraryPage({
   history,
@@ -26,11 +33,23 @@ export default function LibraryPage({
   const [sort, setSort] = useState(
     () => storage.get(STORAGE_KEYS.LIBRARY_SORT) || "manual",
   );
+  const [, setMetaTick] = useState(0);
   useEffect(() => {
     const handler = (e) => setSort(e.detail);
+    const onMetaChanged = () => setMetaTick((n) => n + 1);
     window.addEventListener("streambert:library-sort-changed", handler);
-    return () =>
+    window.addEventListener("streambert:media-meta-changed", onMetaChanged);
+    window.addEventListener("streambert:ep-meta-changed", onMetaChanged);
+    window.addEventListener("streambert:admin-catalog-changed", onMetaChanged);
+    return () => {
       window.removeEventListener("streambert:library-sort-changed", handler);
+      window.removeEventListener("streambert:media-meta-changed", onMetaChanged);
+      window.removeEventListener("streambert:ep-meta-changed", onMetaChanged);
+      window.removeEventListener(
+        "streambert:admin-catalog-changed",
+        onMetaChanged,
+      );
+    };
   }, []);
 
   const sortLabels = {
@@ -135,6 +154,27 @@ export default function LibraryPage({
                   ? `movie_${item.id}`
                   : `tv_${item.id}_s${item.season}e${item.episode}`;
               const isWatched = !!watched?.[pk];
+              const mt = item.media_type === "tv" ? "tv" : "movie";
+              const adminEntry = getAdminItem(mt, item.id);
+              const cachedMeta = getCachedMediaMetadata(mt, item.id);
+              const displayTitle = pickPreferredMongolianText(
+                adminEntry?.customTitle,
+                cachedMeta?.title,
+                item.title,
+                item.name,
+              );
+              const epTrans =
+                mt === "tv" && item.season != null && item.episode != null
+                  ? getCachedEpisodeTranslations(item.id)?.[
+                      `s${item.season}e${item.episode}`
+                    ]
+                  : null;
+              const rawEpName = String(item.episodeName || "").trim();
+              const displayEpName = isTranslatedCyrillicValue(epTrans?.name)
+                ? epTrans.name
+                : /^episode\s+\d+$/i.test(rawEpName)
+                  ? `${item.episode}-р анги`
+                  : item.episodeName;
               return (
                 <div
                   key={`${pk}_${item.watchedAt}`}
@@ -156,7 +196,7 @@ export default function LibraryPage({
                         gap: 6,
                       }}
                     >
-                      {item.title}
+                      {displayTitle}
                       {isWatched && <WatchedIcon size={16} />}
                     </div>
                     <div style={{ fontSize: 12, color: "var(--text3)" }}>
@@ -165,7 +205,7 @@ export default function LibraryPage({
                         item.episode != null && (
                           <>
                             {`${item.season}-р бүлэг, ${item.episode}-р анги`}
-                            {item.episodeName ? ` · ${item.episodeName}` : ""}
+                            {displayEpName ? ` · ${displayEpName}` : ""}
                             {" · "}
                           </>
                         )}
@@ -200,7 +240,7 @@ export default function LibraryPage({
         </div>
       )}
 
-      {history.length === 0 && saved.length === 0 && (
+      {inProgress.length === 0 && history.length === 0 && saved.length === 0 && (
         <div className="empty-state">
           <EyeIcon />
           <h3>Одоогоор хоосон байна</h3>

@@ -2942,17 +2942,7 @@ function SettingsTopBar({ sectionRefs, contentRef }) {
   };
 
   return (
-    <div
-      style={{
-        position: "sticky",
-        top: 0,
-        zIndex: 100,
-        background: "var(--bg, #141414)",
-        borderBottom: "1px solid var(--border)",
-        padding: "0 48px",
-        backdropFilter: "blur(12px)",
-      }}
-    >
+    <div className="settings-sticky-bar">
       <div
         style={{
           display: "flex",
@@ -3183,6 +3173,7 @@ function SettingsTopBar({ sectionRefs, contentRef }) {
               </svg>
               Тохиргооноос хайх…
               <span
+                className="kat-nav-hide-mobile"
                 style={{
                   fontSize: 10,
                   color: "var(--text3)",
@@ -3616,20 +3607,10 @@ export default function SettingsPage({
 
       <div
         ref={contentRef}
-        className="fade-in"
-        style={{ padding: "40px 48px 80px" }}
+        className="fade-in settings-page-inner"
       >
         {/* Page title */}
-        <div
-          style={{
-            fontFamily: "var(--font-display)",
-            fontSize: 48,
-            letterSpacing: 1,
-            marginBottom: 6,
-          }}
-        >
-          ТОХИРГОО
-        </div>
+        <div className="settings-page-title">ТОХИРГОО</div>
         <div style={{ color: "var(--text3)", fontSize: 14, marginBottom: 48 }}>
           MyKino вэбсайтын ерөнхий тохиргоо
         </div>

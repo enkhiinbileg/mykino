@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useAuth } from "../utils/auth";
 
 function GoogleLogoSvg() {
@@ -40,11 +40,16 @@ export default function AuthModal({
     signInWithEmail,
     signUpWithEmail,
     resetPassword,
+    updatePassword,
+    clearPasswordRecovery,
     signOut,
     updateProfile,
   } = useAuth();
 
-  const [mode, setMode] = useState(initialMode); // "login" | "signup" | "reset"
+  const [mode, setMode] = useState(initialMode); // "login" | "signup" | "reset" | "new_password"
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
@@ -83,6 +88,27 @@ export default function AuthModal({
     e.preventDefault();
     setError(null);
     setInfoMsg(null);
+
+    if (mode === "new_password") {
+      if (!password || password.length < 6) {
+        setError("Шинэ нууц үг хамгийн багадаа 6 тэмдэгт байх ёстой.");
+        return;
+      }
+      if (password !== confirmPw) {
+        setError("Нууц үг хоорондоо таарахгүй байна.");
+        return;
+      }
+      setLoading(true);
+      const res = await updatePassword(password);
+      setLoading(false);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      onSuccess?.("✓ Шинэ нууц үг амжилттай хадгалагдлаа!");
+      onClose?.();
+      return;
+    }
 
     if (!email.trim()) {
       setError("И-мэйл хаягаа оруулна уу.");
@@ -175,7 +201,7 @@ export default function AuthModal({
   };
 
   // ── Logged-In Profile View ────────────────────────────────────────────────
-  if (user) {
+  if (user && mode !== "new_password") {
     const displayName =
       profile?.full_name ||
       profile?.username ||
@@ -440,13 +466,22 @@ export default function AuthModal({
     );
   }
 
-  // ── Logged-Out Login / Signup / Reset View ────────────────────────────────
+  // ── Logged-Out Login / Signup / Reset / New-Password View ───────────────
+  const handleDismiss = () => {
+    if (mode === "new_password") clearPasswordRecovery?.();
+    onClose?.();
+  };
   return (
-    <div className="kat-modal-backdrop" onClick={onClose}>
+    <div
+      className="kat-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      onClick={handleDismiss}
+    >
       <div className="kat-auth-modal" onClick={(e) => e.stopPropagation()}>
         <button
           className="kat-modal-close"
-          onClick={onClose}
+          onClick={handleDismiss}
           aria-label="Хаах"
         >
           ×
@@ -474,11 +509,13 @@ export default function AuthModal({
               "Шинээр бүртгэл үүсгэж дуртай кино, драмануудаа хадгалаарай"}
             {mode === "reset" &&
               "Бүртгэлтэй и-мэйл хаягаа оруулж нууц үгээ сэргээнэ үү"}
+            {mode === "new_password" &&
+              "Шинэ нууц үгээ оруулж бүртгэлээ баталгаажуулна уу"}
           </div>
         </div>
 
         {/* Google Sign-In Button */}
-        {mode !== "reset" && (
+        {mode !== "reset" && mode !== "new_password" && (
           <>
             <button
               type="button"
@@ -561,18 +598,20 @@ export default function AuthModal({
             </div>
           )}
 
-          <div className="kat-auth-field">
-            <label>И-мэйл хаяг</label>
-            <input
-              type="email"
-              className="kat-auth-input"
-              placeholder="name@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              autoFocus
-            />
-          </div>
+          {mode !== "new_password" && (
+            <div className="kat-auth-field">
+              <label>И-мэйл хаяг</label>
+              <input
+                type="email"
+                className="kat-auth-input"
+                placeholder="name@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoFocus
+              />
+            </div>
+          )}
 
           {mode !== "reset" && (
             <div className="kat-auth-field">
@@ -583,7 +622,9 @@ export default function AuthModal({
                   alignItems: "center",
                 }}
               >
-                <label style={{ marginBottom: 0 }}>Нууц үг</label>
+                <label style={{ marginBottom: 0 }}>
+                  {mode === "new_password" ? "Шинэ нууц үг" : "Нууц үг"}
+                </label>
                 {mode === "login" && (
                   <button
                     type="button"
@@ -635,9 +676,13 @@ export default function AuthModal({
             </div>
           )}
 
-          {mode === "signup" && (
+          {(mode === "signup" || mode === "new_password") && (
             <div className="kat-auth-field">
-              <label>Нууц үг давтах</label>
+              <label>
+                {mode === "new_password"
+                  ? "Шинэ нууц үг давтах"
+                  : "Нууц үг давтах"}
+              </label>
               <input
                 type={showPw ? "text" : "password"}
                 className="kat-auth-input"
@@ -668,7 +713,9 @@ export default function AuthModal({
                 ? "Нэвтрэх"
                 : mode === "signup"
                   ? "Бүртгүүлэх"
-                  : "Сэргээх холбоос илгээх"}
+                  : mode === "new_password"
+                    ? "Нууц үг шинэчлэх"
+                    : "Сэргээх холбоос илгээх"}
           </button>
 
           {mode === "reset" && (

@@ -106,7 +106,9 @@ const TrendingCarousel = memo(function TrendingCarousel({
                 marginLeft: 6,
               }}
             >
-              ({allDisplayItems.length}+)
+              ({fetchMoreEndpoint && hasMore
+                ? `${allDisplayItems.length}+`
+                : allDisplayItems.length})
             </span>
           </h2>
         </div>

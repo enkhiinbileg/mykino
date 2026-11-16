@@ -134,6 +134,8 @@ export default function AdminImageEditor({
         originalTitle,
         mongolianTitle: targetTitle,
         mediaType: mediaType === "tv" ? "tv" : "movie",
+        tmdbId,
+        tmdbApiKey,
         promptOverride: aiConfig.promptTemplate,
         imageModel: aiConfig.imageModel,
         apiKey: latestGemini.apiKey,
@@ -169,8 +171,8 @@ export default function AdminImageEditor({
     if (!file) return;
     setUploadingField(target);
     try {
-      const maxWidth = target === "poster" ? 500 : 1280;
-      const dataUrl = await compressImageFileToDataUrl(file, maxWidth, 0.84);
+      const maxWidth = target === "poster" ? 1080 : 1920;
+      const dataUrl = await compressImageFileToDataUrl(file, maxWidth, 0.94);
       if (target === "poster") onChangePoster(dataUrl);
       else onChangeBackdrop(dataUrl);
     } catch (err) {
@@ -608,13 +610,20 @@ export default function AdminImageEditor({
           {!serverHasKey && (
             <div>
               <div style={{ fontSize: 11, color: "var(--text2)", marginBottom: 4 }}>
-                Gemini API Key (AI Studio)
+                Gemini API Түлхүүрүүд (Мөр бүрт 1 эсвэл таслалаар зааглаж оруулна)
               </div>
-              <input
-                type="password"
+              <textarea
                 className="apikey-input"
-                style={{ width: "100%", marginBottom: 0, padding: "6px 9px", fontSize: 11.5 }}
-                placeholder="AIzaSy..."
+                style={{
+                  width: "100%",
+                  marginBottom: 0,
+                  minHeight: 50,
+                  padding: "6px 9px",
+                  fontSize: 11.5,
+                  fontFamily: "monospace",
+                  resize: "vertical",
+                }}
+                placeholder={"AIzaSy... # Key 1\nAIzaSy... # Key 2"}
                 value={geminiCfg.apiKey}
                 onChange={(e) => {
                   const next = saveGeminiSubtitleConfig({ apiKey: e.target.value });

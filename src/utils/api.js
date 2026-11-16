@@ -157,6 +157,7 @@ export const PLAYER_SOURCES = [
     note: null,
     supportsProgress: true,
     progressViaFrames: true, // video is in a nested iframe, needs main-process frame query
+    supportsPostMessageSync: false,
     colorParam: null, // vidsrc doesn't support color param
     langParam: "ds_lang", // ISO 639-1 language code
     params: {
@@ -172,6 +173,7 @@ export const PLAYER_SOURCES = [
     tag: null,
     note: null,
     supportsProgress: true,
+    supportsPostMessageSync: true,
     cleanUserAgent: true,
     colorParam: "theme", // hex without # → e.g. "e50914"
     langParam: "sub",
@@ -191,6 +193,8 @@ export const PLAYER_SOURCES = [
     tag: null,
     note: null,
     supportsProgress: true,
+    supportsPostMessageSync: false,
+    skipAutoFallback: true,
     colorParam: "primarycolor", // hex without # → e.g. "e50914"
     params: {
       autoplay: "true",
@@ -210,6 +214,7 @@ export const PLAYER_SOURCES = [
     tag: null,
     note: "Multi Lang", // Has multiple audio languages
     supportsProgress: true,
+    supportsPostMessageSync: false,
     colorParam: null,
     langParam: null,
     params: {},
@@ -223,10 +228,11 @@ export const PLAYER_SOURCES = [
     tag: null,
     note: "Multi Lang, Anime ✓", // Has Anime sub/dub and multi language support but not with anilistId
     supportsProgress: true,
+    supportsPostMessageSync: true,
+    animeCapable: true,
     colorParam: "brandColor",
     langParam: "sub",
     params: {
-      title: "true",
       hide: "next,episodes,cast",
       fs: "parent",
     },
@@ -241,6 +247,7 @@ export const PLAYER_SOURCES = [
     note: "Anime ✓",
     supportsProgress: true,
     progressViaFrames: false,
+    supportsPostMessageSync: true,
     supportsAnime: true, // has a dedicated anime route (AniList id + sub/dub)
     colorParam: null, // no accent-colour query param documented
     langParam: null,
@@ -255,9 +262,11 @@ export const PLAYER_SOURCES = [
     id: "devideosrc",
     label: "DeVideoSrc",
     tag: null,
-    note: "🇩🇪",
+    note: "🇩🇪 Герман",
+    foreignDub: true,
     supportsProgress: true,
     progressViaFrames: true, // player may sit in a nested provider iframe -> main-process frame query
+    supportsPostMessageSync: false,
     skipResetGuard: true, // no quality-change reset -> don't "seek back" after a manual rewind
     idType: "imdb", // needs an IMDb ID (tt…) instead of the TMDB ID
     colorParam: "color", // hex WITH # (URLSearchParams encodes it as %23)
@@ -275,9 +284,11 @@ export const PLAYER_SOURCES = [
     id: "frembed",
     label: "Frembed",
     tag: null, // movies, TV and anime (anime uses the normal movie/serie endpoints)
-    note: "🇫🇷",
+    note: "🇫🇷 Франц",
+    foreignDub: true,
     supportsProgress: true,
     progressViaFrames: true,
+    supportsPostMessageSync: false,
     skipResetGuard: true, // no quality-change reset -> don't "seek back" after a manual rewind
     colorParam: null,
     langParam: null,
@@ -290,9 +301,11 @@ export const PLAYER_SOURCES = [
     id: "kinohub",
     label: "KinoHub",
     tag: null,
-    note: "🇷🇺",
+    note: "🇷🇺 Орос",
+    foreignDub: true,
     supportsProgress: true,
     progressViaFrames: true, // player may sit in a nested iframe -> main-process frame query
+    supportsPostMessageSync: false,
     idType: "kinopoisk", // needs a Kinopoisk ID (resolved via Wikidata)
     movieOnly: true, // series support not implemented yet
     colorParam: null,
@@ -493,7 +506,7 @@ export const sourceSupportsAnime = (sourceId) =>
 // Source is usable for anime: anime-only (tagged) or anime-capable
 export const sourceIsAnimeCapable = (sourceId) => {
   const src = PLAYER_SOURCES.find((s) => s.id === sourceId);
-  return !!(src && (src.tag || src.supportsAnime));
+  return !!(src && (src.tag || src.supportsAnime || src.animeCapable));
 };
 
 /**
@@ -525,15 +538,58 @@ export const getAnimeSourceUrl = (
   return url.toString();
 };
 
-// Return the next non-async source after `currentId` in PLAYER_SOURCES order
-export const getNextNonAsyncSource = (currentId) => {
-  const nonAsync = PLAYER_SOURCES.filter((s) => !s.async);
-  if (nonAsync.length === 0) return null;
-  const idx = nonAsync.findIndex((s) => s.id === currentId);
-  // If currentId is itself non-async, return the next one (wrap around).
-  // If currentId is async (e.g. HiAnime), just return the first non-async.
-  if (idx < 0) return nonAsync[0].id;
-  return nonAsync[(idx + 1) % nonAsync.length].id;
+/** Check whether a player source is locked to a regional foreign dub (DE/FR/RU). */
+export const sourceIsForeignDub = (sourceId) =>
+  PLAYER_SOURCES.find((s) => s.id === sourceId)?.foreignDub ?? false;
+
+/** Check whether a browser iframe player reliably emits postMessage playback sync events. */
+export const sourceSupportsPostMessageSync = (sourceId) =>
+  Boolean(PLAYER_SOURCES.find((s) => s.id === sourceId)?.supportsPostMessageSync);
+
+/** Return a human-readable label for a player source ID. */
+export const getPlayerSourceLabel = (sourceId) =>
+  PLAYER_SOURCES.find((s) => s.id === sourceId)?.label ?? sourceId ?? "Сервер";
+
+/** Persist an explicit user-selected player source and track foreign-dub opt-in separately. */
+export const saveManualPlayerSource = (storageApi, sourceId) => {
+  if (!storageApi?.set || !sourceId) return;
+  storageApi.set("playerSource", sourceId);
+  storageApi.set(MANUAL_PLAYER_SOURCE_KEY, sourceId);
+  if (sourceIsForeignDub(sourceId)) {
+    storageApi.set(FOREIGN_DUB_OPT_IN_KEY, sourceId);
+  } else {
+    storageApi.remove?.(FOREIGN_DUB_OPT_IN_KEY);
+  }
+};
+
+/**
+ * Return the next safe non-async fallback source after `currentId`.
+ * Skips regional foreign-dubbed servers and unreachable endpoints by default
+ * so automatic or slow-server switching never lands users on another language.
+ */
+export const getNextNonAsyncSource = (
+  currentId,
+  {
+    excludeMovieOnly = false,
+    includeForeignDub = false,
+    includeUnreachable = false,
+  } = {},
+) => {
+  const pool = PLAYER_SOURCES.filter(
+    (s) =>
+      !s.async &&
+      (!excludeMovieOnly || !s.movieOnly) &&
+      (includeForeignDub || !s.foreignDub) &&
+      (includeUnreachable || !s.skipAutoFallback),
+  );
+  if (pool.length === 0) return null;
+  const idx = pool.findIndex((s) => s.id === currentId);
+  // Leaving an async, foreign-dub, or unreachable source snaps back to default when available.
+  if (idx < 0) {
+    const preferred = pool.find((s) => s.id === NON_ANIME_DEFAULT_SOURCE);
+    return preferred ? preferred.id : pool[0].id;
+  }
+  return pool[(idx + 1) % pool.length].id;
 };
 
 // ── AniList API (anime metadata) ──────────────────────────────────────────────
@@ -636,13 +692,23 @@ export const fetchAnilistData = async (
   type = "ANIME",
   tmdbId = null,
 ) => {
+  const cleanTitle = String(title ?? "").trim();
+  if (!cleanTitle) return null;
+  // Do not query AniList with a purely Cyrillic (Mongolian translated) title
+  if (
+    /^[\u0400-\u04FF\s\d.,!?'"():;\-–—]+$/.test(cleanTitle) &&
+    /[А-Яа-яӨөҮүЁё]/.test(cleanTitle)
+  ) {
+    return null;
+  }
+
   const cacheKey = tmdbId
     ? `${type}__tmdb_${tmdbId}`
-    : `${type}__${title.toLowerCase().trim()}`;
+    : `${type}__${cleanTitle.toLowerCase()}`;
 
   const cache = getAnilistCache();
   const entry = cache[cacheKey];
-  if (entry && Date.now() - entry.ts <= ANILIST_CACHE_TTL) {
+  if (entry && entry.data && Date.now() - entry.ts <= ANILIST_CACHE_TTL) {
     // Sanity-check: make sure cached data actually belongs to this title.
     const cachedTitles = [
       entry.data?.title?.romaji,
@@ -651,9 +717,8 @@ export const fetchAnilistData = async (
     ]
       .filter(Boolean)
       .map((t) => t.toLowerCase());
-    const searchTitle = title.toLowerCase();
+    const searchTitle = cleanTitle.toLowerCase();
     const isMismatch =
-      entry.data !== null &&
       cachedTitles.length > 0 &&
       !cachedTitles.some(
         (t) => t.includes(searchTitle) || searchTitle.includes(t),
@@ -664,6 +729,9 @@ export const fetchAnilistData = async (
     flushAnilistCache();
   }
 
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
   try {
     const res = await fetch(ANILIST_API, {
       method: "POST",
@@ -671,21 +739,26 @@ export const fetchAnilistData = async (
         "Content-Type": "application/json",
         Accept: "application/json",
       },
+      ...(controller ? { signal: controller.signal } : {}),
       body: JSON.stringify({
         query: ANILIST_QUERY,
-        variables: { search: title, type },
+        variables: { search: cleanTitle, type },
       }),
     });
     const json = await res.json();
     const data = json?.data?.Media || null;
 
-    cache[cacheKey] = { data, ts: Date.now() };
-    flushAnilistCache();
+    if (data) {
+      cache[cacheKey] = { data, ts: Date.now() };
+      flushAnilistCache();
+    }
 
     return data;
   } catch {
     if (entry) return entry.data;
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 };
 
@@ -747,6 +820,104 @@ export const isAnimeContent = (item, details) => {
 // Default sources
 export const ANIME_DEFAULT_SOURCE = "hianime";
 export const NON_ANIME_DEFAULT_SOURCE = "vidrift";
+
+export const getDefaultAnimeSource = (isElectronEnv = false) =>
+  isElectronEnv ? "hianime" : "vidnest";
+
+export const getAvailablePlayerSources = (
+  isElectronEnv = false,
+  { excludeMovieOnly = false } = {},
+) =>
+  PLAYER_SOURCES.filter(
+    (src) =>
+      (!src.async || isElectronEnv) && (!excludeMovieOnly || !src.movieOnly),
+  );
+
+export const pickInitialPlayerSource = (savedSource, isElectronEnv = false) => {
+  const known = PLAYER_SOURCES.some((s) => s.id === savedSource);
+  return savedSource && known && (!sourceIsAsync(savedSource) || isElectronEnv)
+    ? savedSource
+    : NON_ANIME_DEFAULT_SOURCE;
+};
+
+const UNSANDBOXED_RESTORE_KEY = "unsandboxedPlayerSourceRestoredV1";
+export const FOREIGN_DUB_OPT_IN_KEY = "foreignDubPlayerSource";
+export const MANUAL_PLAYER_SOURCE_KEY = "manualPlayerSourceChoice";
+
+export const resolveInitialBrowserPlayerSource = (
+  storageApi,
+  isElectronEnv = false,
+) => {
+  const saved = storageApi?.get?.("playerSource");
+  if (
+    !isElectronEnv &&
+    !storageApi?.get?.(UNSANDBOXED_RESTORE_KEY) &&
+    (storageApi?.get?.("sandboxSafePlayerSourceV1") ||
+      storageApi?.get?.("sandboxSafePlayerSourceV2"))
+  ) {
+    storageApi?.set?.(UNSANDBOXED_RESTORE_KEY, true);
+    storageApi?.remove?.("sandboxSafePlayerSourceV1");
+    storageApi?.remove?.("sandboxSafePlayerSourceV2");
+    if (saved === "vidfast" || saved === "vidsrc") {
+      storageApi?.set?.("playerSource", NON_ANIME_DEFAULT_SOURCE);
+      return NON_ANIME_DEFAULT_SOURCE;
+    }
+  }
+  const currentSaved = storageApi?.get?.("playerSource");
+  // Recover users accidentally stuck on regional foreign-dub servers via legacy slow-server failover.
+  if (
+    sourceIsForeignDub(currentSaved) &&
+    storageApi?.get?.(FOREIGN_DUB_OPT_IN_KEY) !== currentSaved
+  ) {
+    storageApi?.set?.("playerSource", NON_ANIME_DEFAULT_SOURCE);
+    return NON_ANIME_DEFAULT_SOURCE;
+  }
+  // Recover browser users auto-switched onto Vidnest by legacy anime auto-switch without manual selection.
+  if (
+    !isElectronEnv &&
+    currentSaved === "vidnest" &&
+    storageApi?.get?.(MANUAL_PLAYER_SOURCE_KEY) !== "vidnest"
+  ) {
+    storageApi?.set?.("playerSource", NON_ANIME_DEFAULT_SOURCE);
+    return NON_ANIME_DEFAULT_SOURCE;
+  }
+  if (!isElectronEnv && currentSaved && !PLAYER_SOURCES.some((s) => s.id === currentSaved)) {
+    storageApi?.set?.("playerSource", NON_ANIME_DEFAULT_SOURCE);
+    return NON_ANIME_DEFAULT_SOURCE;
+  }
+  return pickInitialPlayerSource(currentSaved, isElectronEnv);
+};
+
+export const pickAutoPlayerSource = ({
+  isAnime,
+  currentSource,
+  savedSource,
+  isElectronEnv = false,
+}) => {
+  const isAllowed = (id) =>
+    Boolean(id) &&
+    PLAYER_SOURCES.some((s) => s.id === id) &&
+    (!sourceIsAsync(id) || isElectronEnv);
+  if (isAnime) {
+    if (!sourceIsAnimeCapable(currentSource) || (!isElectronEnv && sourceIsAsync(currentSource))) {
+      return sourceIsAnimeCapable(savedSource) && isAllowed(savedSource)
+        ? savedSource
+        : getDefaultAnimeSource(isElectronEnv);
+    }
+    return null;
+  }
+  const currentSrc = PLAYER_SOURCES.find((s) => s.id === currentSource);
+  if (currentSrc?.tag) {
+    const savedSrc = PLAYER_SOURCES.find((s) => s.id === savedSource);
+    return !savedSrc?.tag && !savedSrc?.foreignDub && isAllowed(savedSource)
+      ? savedSource
+      : NON_ANIME_DEFAULT_SOURCE;
+  }
+  if (!isElectronEnv && sourceIsAsync(currentSource)) {
+    return getNextNonAsyncSource(currentSource) || NON_ANIME_DEFAULT_SOURCE;
+  }
+  return null;
+};
 
 // ── Episode Group fetch (localStorage + in-memory cache, 7-day TTL) ─────────
 // Episode groups almost never change -> cache aggressively across sessions.
