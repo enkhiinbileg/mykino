@@ -2,15 +2,26 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { tmdbFetch, imgUrl } from "../utils/api";
 import { storage } from "../utils/storage";
 import {
+  ADMIN_CATEGORIES,
   addOrUpdateAdminItem,
   buildAdminCatalogMap,
+  isCatalogItemHidden,
+  setAdminItemSiteVisibility,
+  formatRatingFilterLabel,
   formatYearFilterLabel,
+  generateCustomManualItemId,
   getCatalogItemKey,
   guessDefaultAdminCategories,
+  matchesRatingFilter,
   matchesYearFilter,
   parseTmdbLookupInput,
+  RATING_FILTER_OPTIONS,
 } from "../utils/adminCatalog";
-import { enqueueMediaAutoTranslateJob } from "../utils/aiSubtitleTranslator";
+import {
+  enqueueMediaAutoTranslateJob,
+  normalizeVideoUrlInput,
+} from "../utils/aiSubtitleTranslator";
+import R2VideoUploadButton from "./R2VideoUploadButton";
 
 const CURRENT_DISCOVER_YEAR = new Date().getFullYear();
 const DISCOVER_YEAR_OPTIONS = Array.from(
@@ -25,10 +36,42 @@ const DECADE_DATE_RANGES = {
   older: { lte: "1999-12-31" },
 };
 
-/** Builds a TMDB Discover endpoint filtered by exact year or decade bucket. */
-export function buildDiscoverEndpointWithYear(preset, yearFilter = "all") {
+export const DISCOVER_SORT_OPTIONS = [
+  { id: "popularity.desc", label: "🔥 Эрэлттэй" },
+  { id: "newest", label: "🆕 Шинэ гарсан" },
+  { id: "top_rated", label: "⭐ Өндөр үнэлгээтэй" },
+  { id: "vote_count.desc", label: "💬 Их үнэлэгдсэн" },
+];
+
+const PAGES_PER_BATCH = 3;
+
+function getTodayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Builds a TMDB Discover endpoint filtered by year/decade, rating threshold, sort mode, and optional ecchi expansion. */
+export function buildDiscoverEndpointWithYear(
+  preset,
+  yearFilter = "all",
+  {
+    sortBy = "popularity.desc",
+    includeEcchi = false,
+    minRating = "all",
+  } = {},
+) {
   if (!preset) return "/discover/movie?sort_by=popularity.desc";
-  if (!yearFilter || yearFilter === "all") return preset.endpoint;
+  const hasYear = Boolean(yearFilter && yearFilter !== "all");
+  const hasCustomSort = Boolean(sortBy && sortBy !== "popularity.desc");
+  const minRatingNum =
+    minRating && minRating !== "all" ? Number(minRating) : NaN;
+  const hasMinRating = Number.isFinite(minRatingNum) && minRatingNum > 0;
+  const expandHentai = Boolean(
+    includeEcchi && preset.defaultCategory === "hentai",
+  );
+
+  if (!hasYear && !hasCustomSort && !hasMinRating && !expandHentai) {
+    return preset.endpoint;
+  }
 
   const isTv = preset.mediaType === "tv";
   let baseEndpoint = preset.endpoint;
@@ -40,6 +83,45 @@ export function buildDiscoverEndpointWithYear(preset, yearFilter = "all") {
     baseEndpoint = "/discover/movie?sort_by=vote_average.desc&vote_count.gte=200";
   }
 
+  if (expandHentai) {
+    baseEndpoint = baseEndpoint.replace(
+      "with_keywords=198385",
+      isTv
+        ? "with_genres=16&with_keywords=198385|195669"
+        : "with_genres=16&with_original_language=ja&with_keywords=198385|195669|161919",
+    );
+  }
+
+  const dateField = isTv ? "first_air_date" : "primary_release_date";
+
+  if (hasCustomSort) {
+    let sortValue = "popularity.desc";
+    if (sortBy === "newest") sortValue = `${dateField}.desc`;
+    else if (sortBy === "top_rated") sortValue = "vote_average.desc";
+    else if (sortBy === "vote_count.desc") sortValue = "vote_count.desc";
+
+    if (/sort_by=[^&]+/.test(baseEndpoint)) {
+      baseEndpoint = baseEndpoint.replace(/sort_by=[^&]+/, `sort_by=${sortValue}`);
+    } else {
+      const s = baseEndpoint.includes("?") ? "&" : "?";
+      baseEndpoint = `${baseEndpoint}${s}sort_by=${sortValue}`;
+    }
+
+    if (sortBy === "top_rated" && !/vote_count\.gte=/.test(baseEndpoint)) {
+      baseEndpoint += "&vote_count.gte=15";
+    }
+    if (sortBy === "newest" && !hasYear) {
+      baseEndpoint += `&${dateField}.lte=${getTodayIsoDate()}`;
+    }
+  }
+
+  if (hasMinRating) {
+    const rSep = baseEndpoint.includes("?") ? "&" : "?";
+    baseEndpoint = `${baseEndpoint}${rSep}vote_average.gte=${minRatingNum}`;
+  }
+
+  if (!hasYear) return baseEndpoint;
+
   const sep = baseEndpoint.includes("?") ? "&" : "?";
   if (/^\d{4}$/.test(yearFilter)) {
     const param = isTv ? "first_air_date_year" : "primary_release_year";
@@ -48,14 +130,13 @@ export function buildDiscoverEndpointWithYear(preset, yearFilter = "all") {
 
   const range = DECADE_DATE_RANGES[yearFilter];
   if (!range) return baseEndpoint;
-  const field = isTv ? "first_air_date" : "primary_release_date";
   const parts = [];
-  if (range.gte) parts.push(`${field}.gte=${range.gte}`);
-  if (range.lte) parts.push(`${field}.lte=${range.lte}`);
+  if (range.gte) parts.push(`${dateField}.gte=${range.gte}`);
+  if (range.lte) parts.push(`${dateField}.lte=${range.lte}`);
   return parts.length > 0 ? `${baseEndpoint}${sep}${parts.join("&")}` : baseEndpoint;
 }
 
-const DISCOVER_PRESETS = [
+export const DISCOVER_PRESETS = [
   {
     id: "trending_movie",
     label: "🔥 Эрэлттэй кино",
@@ -92,25 +173,227 @@ const DISCOVER_PRESETS = [
     endpoint: "/movie/top_rated",
     mediaType: "movie",
   },
+  {
+    id: "hentai_all",
+    label: "🔞 Бүх Хентай",
+    endpoint:
+      "/discover/tv?include_adult=true&with_keywords=198385&sort_by=popularity.desc",
+    mediaType: "mixed",
+    defaultCategory: "hentai",
+    combinedSources: ["hentai_tv", "hentai_movie"],
+  },
+  {
+    id: "hentai_tv",
+    label: "🔞 Хентай цуврал",
+    endpoint:
+      "/discover/tv?include_adult=true&with_keywords=198385&sort_by=popularity.desc",
+    mediaType: "tv",
+    defaultCategory: "hentai",
+  },
+  {
+    id: "hentai_movie",
+    label: "🔞 Хентай кино",
+    endpoint:
+      "/discover/movie?include_adult=true&with_keywords=198385&sort_by=popularity.desc",
+    mediaType: "movie",
+    defaultCategory: "hentai",
+  },
+  {
+    id: "adult_movies",
+    label: "🔞 Порн / 18+ Кино",
+    endpoint:
+      "/discover/movie?include_adult=true&with_keywords=445|389641|155477|256466&sort_by=popularity.desc",
+    mediaType: "movie",
+    defaultCategory: "adult",
+  },
 ];
+
+function sortCombinedBatch(items, sortBy) {
+  return [...items].sort((a, b) => {
+    if (sortBy === "newest") {
+      const da = String(a.release_date || a.first_air_date || "");
+      const db = String(b.release_date || b.first_air_date || "");
+      return db.localeCompare(da);
+    }
+    if (sortBy === "top_rated") {
+      return (Number(b.vote_average) || 0) - (Number(a.vote_average) || 0);
+    }
+    if (sortBy === "vote_count.desc") {
+      return (Number(b.vote_count) || 0) - (Number(a.vote_count) || 0);
+    }
+    return (Number(b.popularity) || 0) - (Number(a.popularity) || 0);
+  });
+}
+
+function mergeUniqueByCatalogKey(prevItems, nextItems) {
+  const seen = new Set();
+  const out = [];
+  for (const item of [...prevItems, ...nextItems]) {
+    const key = getCatalogItemKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
 
 export default function AdminAddTab({
   apiKey,
   catalog = [],
+  initialPreset = null,
   onOpenModal,
   onToast,
 }) {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
   const [searchResults, setSearchResults] = useState([]);
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchTotalPages, setSearchTotalPages] = useState(1);
+  const [searchTotalResults, setSearchTotalResults] = useState(0);
 
-  const [discoverPreset, setDiscoverPreset] = useState("trending_movie");
+  const [discoverPreset, setDiscoverPreset] = useState(() =>
+    initialPreset && DISCOVER_PRESETS.some((p) => p.id === initialPreset)
+      ? initialPreset
+      : "trending_movie",
+  );
   const [discoverYear, setDiscoverYear] = useState("all");
-  const [discoverPage, setDiscoverPage] = useState(1);
+  const [discoverMinRating, setDiscoverMinRating] = useState("all");
+  const [discoverSort, setDiscoverSort] = useState("popularity.desc");
+  const [includeEcchi, setIncludeEcchi] = useState(false);
+  const [onlyWithPoster, setOnlyWithPoster] = useState(false);
   const [discoverItems, setDiscoverItems] = useState([]);
   const [loadingDiscover, setLoadingDiscover] = useState(false);
+  const [loadingMoreDiscover, setLoadingMoreDiscover] = useState(false);
+  const [discoverMeta, setDiscoverMeta] = useState({
+    totalResults: 0,
+    nextPage: 1,
+    totalPages: 1,
+    nextTvPage: 1,
+    totalTvPages: 1,
+    nextMoviePage: 1,
+    totalMoviePages: 1,
+  });
+  const discoverReqIdRef = useRef(0);
 
   const [hideAdded, setHideAdded] = useState(false);
+  const [includeAdultSearch, setIncludeAdultSearch] = useState(
+    () => storage.get("adminIncludeAdultSearch") ?? false,
+  );
+
+  const activePresetObj = useMemo(
+    () =>
+      DISCOVER_PRESETS.find((p) => p.id === discoverPreset) ||
+      DISCOVER_PRESETS[0],
+    [discoverPreset],
+  );
+  const isHentaiPreset = activePresetObj?.defaultCategory === "hentai";
+  const isAdultPreset = activePresetObj?.defaultCategory === "adult";
+  const isAny18Preset = isHentaiPreset || isAdultPreset;
+
+  const [showManualVideoForm, setShowManualVideoForm] = useState(false);
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualVideoUrl, setManualVideoUrl] = useState("");
+  const [manualPosterUrl, setManualPosterUrl] = useState("");
+  const [manualOverview, setManualOverview] = useState("");
+  const [manualYear, setManualYear] = useState(String(CURRENT_DISCOVER_YEAR));
+  const [manualRating, setManualRating] = useState("8.0");
+  const [manualCategories, setManualCategories] = useState(["adult"]);
+  const [publishImmediatelyOnAdd, setPublishImmediatelyOnAdd] = useState(
+    () => storage.get("adminPublishImmediatelyOnAdd") ?? true,
+  );
+  const [manualShowOnSite, setManualShowOnSite] = useState(
+    () => storage.get("adminPublishImmediatelyOnAdd") ?? true,
+  );
+
+  const openManualFormForCategory = (catId) => {
+    setManualCategories([catId || (isHentaiPreset ? "hentai" : "adult")]);
+    setManualShowOnSite(publishImmediatelyOnAdd);
+    setShowManualVideoForm(true);
+  };
+
+  const handleManualPosterUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setManualPosterUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleAddManualVideo = (e) => {
+    e?.preventDefault?.();
+    const cleanTitle = manualTitle.trim();
+    const cleanUrl = normalizeVideoUrlInput(manualVideoUrl);
+    if (!cleanTitle) {
+      onToast?.("⚠️ Видеоны нэрийг оруулна уу.");
+      return;
+    }
+    if (!cleanUrl) {
+      onToast?.("⚠️ Видео линк (.mp4 / .m3u8 / embed / <iframe>) оруулна уу.");
+      return;
+    }
+    const cleanYear = /^\d{4}$/.test(manualYear.trim())
+      ? `${manualYear.trim()}-01-01`
+      : `${CURRENT_DISCOVER_YEAR}-01-01`;
+    const parsedScore = Number(manualRating);
+    const voteAvg =
+      Number.isFinite(parsedScore) && parsedScore >= 0 && parsedScore <= 10
+        ? parsedScore
+        : 0;
+    const cats =
+      manualCategories.length > 0 ? manualCategories : ["adult"];
+    const customId = generateCustomManualItemId();
+    const posterVal = manualPosterUrl.trim() || null;
+
+    addOrUpdateAdminItem(
+      {
+        id: customId,
+        media_type: "movie",
+        title: cleanTitle,
+        name: cleanTitle,
+        originalTitle: cleanTitle,
+        overview: manualOverview.trim(),
+        poster_path: posterVal,
+        backdrop_path: posterVal,
+        vote_average: voteAvg,
+        release_date: cleanYear,
+        first_air_date: cleanYear,
+        adult: cats.includes("adult") || cats.includes("hentai"),
+      },
+      {
+        categories: cats,
+        customTitle: cleanTitle,
+        customOverview: manualOverview.trim(),
+        customVideoUrl: cleanUrl,
+        posterPath: posterVal || "",
+        backdropPath: posterVal || "",
+        isHero: false,
+        isHidden: !manualShowOnSite,
+      },
+    );
+
+    setManualTitle("");
+    setManualVideoUrl("");
+    setManualPosterUrl("");
+    setManualOverview("");
+    onToast?.(
+      manualShowOnSite
+        ? `✓ «${cleanTitle}» сайтад шууд харагдахаар нэмэгдлээ!`
+        : `🙈 «${cleanTitle}» нуусан (ноорог) төлөвтэй нэмэгдлээ — бэлэн болохоор сайтад гаргаарай!`,
+    );
+  };
+
+  useEffect(() => {
+    if (initialPreset && DISCOVER_PRESETS.some((p) => p.id === initialPreset)) {
+      setDiscoverPreset(initialPreset);
+      setQuery("");
+    }
+  }, [initialPreset]);
   const [autoTranslateOnAdd, setAutoTranslateOnAdd] = useState(
     () => storage.get("adminAutoTranslateMeta") ?? true,
   );
@@ -127,13 +410,21 @@ export default function AdminAddTab({
   const [bulkProgress, setBulkProgress] = useState(null);
   const bulkAbortRef = useRef(null);
 
-  const catalogMap = useMemo(() => buildAdminCatalogMap(catalog), [catalog]);
+  const catalogMap = useMemo(
+    () => buildAdminCatalogMap(catalog, { includeHidden: true }),
+    [catalog],
+  );
+
+  const effectiveIncludeAdultSearch = includeAdultSearch || isAny18Preset;
 
   // Search TMDB by title, TMDB URL, or TMDB ID
   useEffect(() => {
     const q = query.trim();
     if (!q || !apiKey) {
       setSearchResults([]);
+      setSearchPage(1);
+      setSearchTotalPages(1);
+      setSearchTotalResults(0);
       setSearching(false);
       return;
     }
@@ -150,7 +441,17 @@ export default function AdminAddTab({
           const settled = await Promise.allSettled(
             typesToCheck.map(async (mt) => {
               const data = await tmdbFetch(`/${mt}/${directLookup.id}`, apiKey);
-              return data?.id ? { ...data, media_type: mt } : null;
+              return data?.id
+                ? {
+                    ...data,
+                    media_type: mt,
+                    ...(isHentaiPreset
+                      ? { _presetCategory: "hentai" }
+                      : isAdultPreset
+                        ? { _presetCategory: "adult" }
+                        : {}),
+                  }
+                : null;
             }),
           );
           if (!cancelled) {
@@ -158,22 +459,41 @@ export default function AdminAddTab({
               .map((r) => (r.status === "fulfilled" ? r.value : null))
               .filter(Boolean);
             setSearchResults(valid);
+            setSearchPage(1);
+            setSearchTotalPages(1);
+            setSearchTotalResults(valid.length);
           }
           return;
         }
 
+        const adultParam = effectiveIncludeAdultSearch ? "&include_adult=true" : "";
         const data = await tmdbFetch(
-          `/search/multi?query=${encodeURIComponent(q)}&page=1`,
+          `/search/multi?query=${encodeURIComponent(q)}&page=1${adultParam}`,
           apiKey,
         );
         if (!cancelled) {
-          const valid = (data.results || []).filter(
-            (r) => r.media_type === "movie" || r.media_type === "tv",
-          );
+          const valid = (data.results || [])
+            .filter((r) => r.media_type === "movie" || r.media_type === "tv")
+            .map((r) => ({
+              ...r,
+              ...(isHentaiPreset
+                ? { _presetCategory: "hentai" }
+                : isAdultPreset
+                  ? { _presetCategory: "adult" }
+                  : {}),
+            }));
           setSearchResults(valid);
+          setSearchPage(1);
+          setSearchTotalPages(Math.max(1, Number(data.total_pages) || 1));
+          setSearchTotalResults(Number(data.total_results) || valid.length);
         }
       } catch {
-        if (!cancelled) setSearchResults([]);
+        if (!cancelled) {
+          setSearchResults([]);
+          setSearchPage(1);
+          setSearchTotalPages(1);
+          setSearchTotalResults(0);
+        }
       } finally {
         if (!cancelled) setSearching(false);
       }
@@ -183,39 +503,267 @@ export default function AdminAddTab({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, apiKey]);
+  }, [query, apiKey, effectiveIncludeAdultSearch, isHentaiPreset]);
 
-  // Load TMDB Discover presets when search query is empty
-  useEffect(() => {
-    if (query.trim() || !apiKey) return;
-    let cancelled = false;
-    const preset =
-      DISCOVER_PRESETS.find((p) => p.id === discoverPreset) ||
-      DISCOVER_PRESETS[0];
-    const endpoint = buildDiscoverEndpointWithYear(preset, discoverYear);
-    const sep = endpoint.includes("?") ? "&" : "?";
+  const handleLoadMoreSearch = async () => {
+    const q = query.trim();
+    if (!q || !apiKey || loadingMoreSearch || searchPage >= searchTotalPages) {
+      return;
+    }
+    const nextPg = searchPage + 1;
+    setLoadingMoreSearch(true);
+    try {
+      const adultParam = effectiveIncludeAdultSearch ? "&include_adult=true" : "";
+      const data = await tmdbFetch(
+        `/search/multi?query=${encodeURIComponent(q)}&page=${nextPg}${adultParam}`,
+        apiKey,
+      );
+      const valid = (data.results || [])
+        .filter((r) => r.media_type === "movie" || r.media_type === "tv")
+        .map((r) => ({
+          ...r,
+          ...(isHentaiPreset
+            ? { _presetCategory: "hentai" }
+            : isAdultPreset
+              ? { _presetCategory: "adult" }
+              : {}),
+        }));
+      setSearchResults((prev) => mergeUniqueByCatalogKey(prev, valid));
+      setSearchPage(nextPg);
+      setSearchTotalPages(Math.max(nextPg, Number(data.total_pages) || nextPg));
+    } catch {
+      // ignore transient errors
+    } finally {
+      setLoadingMoreSearch(false);
+    }
+  };
 
-    setLoadingDiscover(true);
-    tmdbFetch(`${endpoint}${sep}page=${discoverPage}`, apiKey)
-      .then((data) => {
-        if (cancelled) return;
-        const items = (data?.results || []).map((i) => ({
+  const fetchDiscoverBatch = async (
+    preset,
+    {
+      reset = false,
+      batchMultiplier = 1,
+      currentMeta = null,
+    } = {},
+  ) => {
+    if (!apiKey || !preset) return;
+    const reqId = ++discoverReqIdRef.current;
+    if (reset) {
+      setLoadingDiscover(true);
+    } else {
+      setLoadingMoreDiscover(true);
+    }
+
+    try {
+      const sortOpts = {
+        sortBy: discoverSort,
+        includeEcchi,
+        minRating: discoverMinRating,
+      };
+
+      if (preset.combinedSources) {
+        const tvPreset = DISCOVER_PRESETS.find((p) => p.id === "hentai_tv");
+        const moviePreset = DISCOVER_PRESETS.find((p) => p.id === "hentai_movie");
+        const tvEndpoint = buildDiscoverEndpointWithYear(
+          tvPreset,
+          discoverYear,
+          sortOpts,
+        );
+        const movieEndpoint = buildDiscoverEndpointWithYear(
+          moviePreset,
+          discoverYear,
+          sortOpts,
+        );
+        const tvSep = tvEndpoint.includes("?") ? "&" : "?";
+        const movieSep = movieEndpoint.includes("?") ? "&" : "?";
+
+        const startTv = reset ? 1 : currentMeta?.nextTvPage || 1;
+        const maxTv = reset ? 999 : currentMeta?.totalTvPages || 1;
+        const startMovie = reset ? 1 : currentMeta?.nextMoviePage || 1;
+        const maxMovie = reset ? 999 : currentMeta?.totalMoviePages || 1;
+
+        const tvPagesToFetch = [];
+        for (let i = 0; i < 2 * batchMultiplier; i++) {
+          const p = startTv + i;
+          if (p <= maxTv && p <= 500) tvPagesToFetch.push(p);
+        }
+        const moviePagesToFetch = [];
+        for (let i = 0; i < 1 * batchMultiplier; i++) {
+          const p = startMovie + i;
+          if (p <= maxMovie && p <= 500) moviePagesToFetch.push(p);
+        }
+
+        const [tvResponses, movieResponses] = await Promise.all([
+          Promise.all(
+            tvPagesToFetch.map((p) =>
+              tmdbFetch(`${tvEndpoint}${tvSep}page=${p}`, apiKey).catch(
+                () => null,
+              ),
+            ),
+          ),
+          Promise.all(
+            moviePagesToFetch.map((p) =>
+              tmdbFetch(`${movieEndpoint}${movieSep}page=${p}`, apiKey).catch(
+                () => null,
+              ),
+            ),
+          ),
+        ]);
+
+        if (discoverReqIdRef.current !== reqId) return;
+
+        const validTv = tvResponses.filter(Boolean);
+        const validMovie = movieResponses.filter(Boolean);
+        const tvTotal =
+          validTv[0]?.total_results ??
+          (reset ? 0 : currentMeta?.tvTotalResults || 0);
+        const tvTotalPages = Math.min(
+          500,
+          validTv[0]?.total_pages ??
+            (reset ? 1 : currentMeta?.totalTvPages || 1),
+        );
+        const movieTotal =
+          validMovie[0]?.total_results ??
+          (reset ? 0 : currentMeta?.movieTotalResults || 0);
+        const movieTotalPages = Math.min(
+          500,
+          validMovie[0]?.total_pages ??
+            (reset ? 1 : currentMeta?.totalMoviePages || 1),
+        );
+
+        const batchRaw = [
+          ...validTv.flatMap((d) =>
+            (d.results || []).map((i) => ({
+              ...i,
+              media_type: "tv",
+              _presetCategory: "hentai",
+            })),
+          ),
+          ...validMovie.flatMap((d) =>
+            (d.results || []).map((i) => ({
+              ...i,
+              media_type: "movie",
+              _presetCategory: "hentai",
+            })),
+          ),
+        ];
+        const batchSorted = sortCombinedBatch(batchRaw, discoverSort);
+
+        setDiscoverItems((prev) =>
+          reset
+            ? mergeUniqueByCatalogKey([], batchSorted)
+            : mergeUniqueByCatalogKey(prev, batchSorted),
+        );
+        setDiscoverMeta({
+          totalResults: tvTotal + movieTotal,
+          tvTotalResults: tvTotal,
+          movieTotalResults: movieTotal,
+          nextPage: 1,
+          totalPages: 1,
+          nextTvPage:
+            tvPagesToFetch.length > 0
+              ? tvPagesToFetch[tvPagesToFetch.length - 1] + 1
+              : startTv,
+          totalTvPages: tvTotalPages,
+          nextMoviePage:
+            moviePagesToFetch.length > 0
+              ? moviePagesToFetch[moviePagesToFetch.length - 1] + 1
+              : startMovie,
+          totalMoviePages: movieTotalPages,
+        });
+        return;
+      }
+
+      const endpoint = buildDiscoverEndpointWithYear(
+        preset,
+        discoverYear,
+        sortOpts,
+      );
+      const sep = endpoint.includes("?") ? "&" : "?";
+      const startPage = reset ? 1 : currentMeta?.nextPage || 1;
+      const maxPage = reset ? 999 : currentMeta?.totalPages || 1;
+      const pagesCount = PAGES_PER_BATCH * batchMultiplier;
+      const pagesToFetch = [];
+      for (let i = 0; i < pagesCount; i++) {
+        const p = startPage + i;
+        if (p <= maxPage && p <= 500) pagesToFetch.push(p);
+      }
+
+      if (pagesToFetch.length === 0) return;
+
+      const responses = await Promise.all(
+        pagesToFetch.map((p) =>
+          tmdbFetch(`${endpoint}${sep}page=${p}`, apiKey).catch(() => null),
+        ),
+      );
+      if (discoverReqIdRef.current !== reqId) return;
+
+      const valid = responses.filter(Boolean);
+      const firstValid = valid[0];
+      const totalPages = Math.min(
+        500,
+        Number(firstValid?.total_pages) ||
+          (reset ? 1 : currentMeta?.totalPages || 1),
+      );
+      const totalResults =
+        Number(firstValid?.total_results) ||
+        (reset ? 0 : currentMeta?.totalResults || 0);
+
+      const batchItems = valid.flatMap((data) =>
+        (data.results || []).map((i) => ({
           ...i,
           media_type: i.media_type || preset.mediaType,
-        }));
-        setDiscoverItems(items);
-      })
-      .catch(() => {
-        if (!cancelled) setDiscoverItems([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDiscover(false);
-      });
+          ...(preset.defaultCategory
+            ? { _presetCategory: preset.defaultCategory }
+            : {}),
+        })),
+      );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [query, apiKey, discoverPreset, discoverPage, discoverYear]);
+      setDiscoverItems((prev) =>
+        reset
+          ? mergeUniqueByCatalogKey([], batchItems)
+          : mergeUniqueByCatalogKey(prev, batchItems),
+      );
+      setDiscoverMeta({
+        totalResults,
+        nextPage: pagesToFetch[pagesToFetch.length - 1] + 1,
+        totalPages,
+        nextTvPage: 1,
+        totalTvPages: 1,
+        nextMoviePage: 1,
+        totalMoviePages: 1,
+      });
+    } catch {
+      if (discoverReqIdRef.current === reqId && reset) {
+        setDiscoverItems([]);
+      }
+    } finally {
+      if (discoverReqIdRef.current === reqId) {
+        setLoadingDiscover(false);
+        setLoadingMoreDiscover(false);
+      }
+    }
+  };
+
+  // Load initial multi-page batch whenever discover preset, year, rating, sort, or ecchi toggle changes
+  useEffect(() => {
+    if (query.trim() || !apiKey) return;
+    fetchDiscoverBatch(activePresetObj, { reset: true, batchMultiplier: 1 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    query,
+    apiKey,
+    activePresetObj,
+    discoverYear,
+    discoverMinRating,
+    discoverSort,
+    includeEcchi,
+  ]);
+
+  const hasMoreDiscover = activePresetObj?.combinedSources
+    ? discoverMeta.nextTvPage <= discoverMeta.totalTvPages ||
+      discoverMeta.nextMoviePage <= discoverMeta.totalMoviePages
+    : discoverMeta.nextPage <= discoverMeta.totalPages;
 
   const directLookupActive = useMemo(
     () => Boolean(parseTmdbLookupInput(query.trim())),
@@ -225,6 +773,7 @@ export default function AdminAddTab({
   const displayList = useMemo(() => {
     return rawDisplayList.filter((item) => {
       if (hideAdded && catalogMap.has(getCatalogItemKey(item))) return false;
+      if (onlyWithPoster && !item.poster_path) return false;
       if (
         discoverYear !== "all" &&
         !directLookupActive &&
@@ -232,9 +781,24 @@ export default function AdminAddTab({
       ) {
         return false;
       }
+      if (
+        discoverMinRating !== "all" &&
+        !directLookupActive &&
+        !matchesRatingFilter(item, discoverMinRating)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [rawDisplayList, hideAdded, catalogMap, discoverYear, directLookupActive]);
+  }, [
+    rawDisplayList,
+    hideAdded,
+    onlyWithPoster,
+    catalogMap,
+    discoverYear,
+    discoverMinRating,
+    directLookupActive,
+  ]);
 
   const addSingleItemNow = (
     item,
@@ -242,6 +806,7 @@ export default function AdminAddTab({
       translateMeta = true,
       translateSubs = false,
       localizePoster = false,
+      showOnSite = publishImmediatelyOnAdd,
     } = {},
   ) => {
     const mt = item.media_type === "tv" ? "tv" : "movie";
@@ -257,6 +822,7 @@ export default function AdminAddTab({
       {
         categories,
         isHero: false,
+        isHidden: !showOnSite,
         posterPath: item.poster_path || "",
         backdropPath: item.backdrop_path || "",
       },
@@ -297,14 +863,24 @@ export default function AdminAddTab({
         translateMeta: autoTranslateOnAdd,
         translateSubs: autoTranslateSubsOnAdd,
         localizePoster: autoLocalizePosterOnAdd,
+        showOnSite: publishImmediatelyOnAdd,
       });
       const aiEnabled =
         autoTranslateOnAdd || autoTranslateSubsOnAdd || autoLocalizePosterOnAdd;
-      onToast?.(
-        aiEnabled
-          ? `✓ «${item.title || item.name}» сайтад нэмэгдлээ — AI бүх мэдээллийг Монгол болгож байна!`
-          : `✓ «${item.title || item.name}» сайтад амжилттай нэмэгдлээ!`,
-      );
+      const itemLabel = item.title || item.name;
+      if (!publishImmediatelyOnAdd) {
+        onToast?.(
+          aiEnabled
+            ? `🙈 «${itemLabel}» нуусан (ноорог) төлөвтэй нэмэгдлээ — AI орчуулж дуусахаар сайтад гаргаарай!`
+            : `🙈 «${itemLabel}» нуусан (ноорог) төлөвтэй каталогт нэмэгдлээ!`,
+        );
+      } else {
+        onToast?.(
+          aiEnabled
+            ? `✓ «${itemLabel}» сайтад шууд нэмэгдлээ — AI бүх мэдээллийг Монгол болгож байна!`
+            : `✓ «${itemLabel}» сайтад амжилттай нэмэгдлээ!`,
+        );
+      }
     } finally {
       setQuickAddingKey(null);
     }
@@ -321,6 +897,22 @@ export default function AdminAddTab({
     });
   };
 
+  const selectFirstN = (limit) => {
+    setSelectedMap((prev) => {
+      const next = new Map(prev);
+      let added = 0;
+      for (const item of displayList) {
+        if (added >= limit) break;
+        const key = getCatalogItemKey(item);
+        if (key && !catalogMap.has(key) && !next.has(key)) {
+          next.set(key, item);
+          added++;
+        }
+      }
+      return next;
+    });
+  };
+
   const selectAllVisible = () => {
     setSelectedMap((prev) => {
       const next = new Map(prev);
@@ -333,6 +925,15 @@ export default function AdminAddTab({
       return next;
     });
   };
+
+  const unaddedVisibleCount = useMemo(
+    () =>
+      displayList.filter((item) => {
+        const key = getCatalogItemKey(item);
+        return Boolean(key && !catalogMap.has(key));
+      }).length,
+    [displayList, catalogMap],
+  );
 
   const clearSelection = () => {
     setSelectedMap(new Map());
@@ -364,6 +965,7 @@ export default function AdminAddTab({
         translateMeta: autoTranslateOnAdd,
         translateSubs: autoTranslateSubsOnAdd,
         localizePoster: autoLocalizePosterOnAdd,
+        showOnSite: publishImmediatelyOnAdd,
       });
       added++;
     }
@@ -372,7 +974,11 @@ export default function AdminAddTab({
     setBulkProgress(null);
     bulkAbortRef.current = null;
     setSelectedMap(new Map());
-    onToast?.(`✓ ${added} кино/цуврал сайтад амжилттай нэмэгдлээ!`);
+    onToast?.(
+      publishImmediatelyOnAdd
+        ? `✓ ${added} кино/цуврал сайтад шууд харагдахаар нэмэгдлээ!`
+        : `🙈 ${added} кино/цуврал нуусан (ноорог) төлөвтэй нэмэгдлээ!`,
+    );
   };
 
   const isBusyList = query.trim() ? searching : loadingDiscover;
@@ -408,6 +1014,41 @@ export default function AdminAddTab({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 12.5,
+              fontWeight: 700,
+              color: publishImmediatelyOnAdd ? "#6ee7b7" : "#fbbf24",
+              background: publishImmediatelyOnAdd
+                ? "rgba(16, 185, 129, 0.12)"
+                : "rgba(245, 158, 11, 0.14)",
+              border: publishImmediatelyOnAdd
+                ? "1px solid rgba(16, 185, 129, 0.42)"
+                : "1px solid rgba(245, 158, 11, 0.45)",
+              padding: "4px 10px",
+              borderRadius: 8,
+              cursor: "pointer",
+            }}
+            title="Идэвхтэй үед нэмсэн кино сайт дээр шууд харагдана. Унтраавал «Нуусан (Ноорог)» хэлбэрээр орж, бэлэн болсны дараа сайтад гаргана."
+          >
+            <input
+              type="checkbox"
+              checked={publishImmediatelyOnAdd}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setPublishImmediatelyOnAdd(v);
+                storage.set("adminPublishImmediatelyOnAdd", v);
+              }}
+              disabled={bulkAdding}
+              style={{ accentColor: publishImmediatelyOnAdd ? "#10b981" : "#f59e0b" }}
+            />
+            {publishImmediatelyOnAdd
+              ? "👁 Сайтад шууд харуулах"
+              : "🙈 Нуусан (Ноорог) нэмэх"}
+          </label>
           <label
             style={{
               display: "inline-flex",
@@ -494,13 +1135,58 @@ export default function AdminAddTab({
             />
             Нэмснийг нуух
           </label>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 12.5,
+              color: "var(--text2)",
+              cursor: "pointer",
+            }}
+            title="TMDB хайлтад 18+ (adult) контентыг оруулж хайх"
+          >
+            <input
+              type="checkbox"
+              checked={includeAdultSearch}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setIncludeAdultSearch(v);
+                storage.set("adminIncludeAdultSearch", v);
+              }}
+            />
+            🔞 +18 хайх
+          </label>
+          <select
+            className={`kat-year-select${discoverSort !== "popularity.desc" ? " active" : ""}`}
+            value={discoverSort}
+            onChange={(e) => setDiscoverSort(e.target.value)}
+            aria-label="Эрэмбэлэх"
+            title="Жагсаалтыг эрэмбэлэх"
+          >
+            {DISCOVER_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <select
+            className={`kat-year-select${discoverMinRating !== "all" ? " active" : ""}`}
+            value={discoverMinRating}
+            onChange={(e) => setDiscoverMinRating(e.target.value)}
+            aria-label="Үнэлгээгээр шүүх"
+            title="Доод үнэлгээгээр шүүх"
+          >
+            {RATING_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
           <select
             className={`kat-year-select${discoverYear !== "all" ? " active" : ""}`}
             value={discoverYear}
-            onChange={(e) => {
-              setDiscoverYear(e.target.value);
-              setDiscoverPage(1);
-            }}
+            onChange={(e) => setDiscoverYear(e.target.value)}
             aria-label="Он шүүх"
             title="Киног оноор шүүх"
           >
@@ -533,7 +1219,13 @@ export default function AdminAddTab({
             fontSize: 14.5,
             borderRadius: 10,
           }}
-          placeholder="Киноны нэр, TMDB линк (themoviedb.org/tv/...) эсвэл ID бичнэ үү..."
+          placeholder={
+            isAdultPreset
+              ? "18+ / Порн киноны нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт идэвхтэй)..."
+              : isHentaiPreset
+                ? "Хентай нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт автоматаар идэвхтэй)..."
+                : "Киноны нэр, TMDB линк (themoviedb.org/tv/...) эсвэл ID бичнэ үү..."
+          }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -568,7 +1260,7 @@ export default function AdminAddTab({
             justifyContent: "space-between",
             gap: 10,
             flexWrap: "wrap",
-            marginBottom: 16,
+            marginBottom: isAny18Preset ? 10 : 16,
           }}
         >
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -578,10 +1270,7 @@ export default function AdminAddTab({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => {
-                    setDiscoverPreset(p.id);
-                    setDiscoverPage(1);
-                  }}
+                  onClick={() => setDiscoverPreset(p.id)}
                   style={{
                     padding: "6px 13px",
                     borderRadius: 20,
@@ -599,35 +1288,509 @@ export default function AdminAddTab({
             })}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
-              className="btn btn-ghost"
-              disabled={discoverPage <= 1 || loadingDiscover}
-              onClick={() => setDiscoverPage((p) => Math.max(1, p - 1))}
-              style={{ padding: "5px 10px", fontSize: 12 }}
+              className="btn btn-secondary"
+              onClick={() =>
+                showManualVideoForm
+                  ? setShowManualVideoForm(false)
+                  : openManualFormForCategory(
+                      isAdultPreset
+                        ? "adult"
+                        : isHentaiPreset
+                          ? "hentai"
+                          : "adult",
+                    )
+              }
+              style={{
+                padding: "5px 11px",
+                fontSize: 12,
+                borderColor: "rgba(16, 185, 129, 0.55)",
+                color: "#6ee7b7",
+              }}
+              title="TMDB дээр байхгүй видеог нэр, постер, линкээр нь шууд нэмэх"
             >
-              ← Өмнөх
+              {showManualVideoForm ? "✕ Форм хаах" : "➕ Өөрийн видео шууд нэмэх"}
             </button>
-            <span style={{ fontSize: 12, color: "var(--text3)" }}>
-              Хуудас {discoverPage}
+            <span style={{ fontSize: 12, color: "var(--text3)", fontWeight: 600 }}>
+              Харагдаж буй: <strong style={{ color: "var(--text)" }}>{displayList.length}</strong>
+              {discoverMeta.totalResults > 0 && (
+                <> / Нийт {discoverMeta.totalResults.toLocaleString()}</>
+              )}
             </span>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={loadingDiscover}
-              onClick={() => setDiscoverPage((p) => p + 1)}
-              style={{ padding: "5px 10px", fontSize: 12 }}
-            >
-              Дараагийн →
-            </button>
+            {hasMoreDiscover && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={loadingDiscover || loadingMoreDiscover}
+                onClick={() =>
+                  fetchDiscoverBatch(activePresetObj, {
+                    reset: false,
+                    batchMultiplier: 1,
+                    currentMeta: discoverMeta,
+                  })
+                }
+                style={{ padding: "5px 10px", fontSize: 12 }}
+              >
+                {loadingMoreDiscover ? "⏳…" : "⬇️ +60 ачаалах"}
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Bulk Selection Bar */}
+      {/* Dedicated 18+ Helper Bar (Hentai & Adult/Porn) */}
+      {!query.trim() && isAny18Preset && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "rgba(229, 9, 20, 0.08)",
+            border: "1px solid rgba(229, 9, 20, 0.3)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: "#fca5a5" }}>
+              {isAdultPreset ? "🔞 TMDB 18+ / Порн сан" : "🔞 TMDB Хентай сан"}
+              {discoverMeta.totalResults > 0
+                ? ` (${discoverMeta.totalResults.toLocaleString()} илэрц)`
+                : ""}
+            </span>
+            {isHentaiPreset && (
+              <button
+                type="button"
+                onClick={() => setIncludeEcchi((v) => !v)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border: includeEcchi
+                    ? "1px solid rgba(244, 63, 94, 0.7)"
+                    : "1px solid var(--border)",
+                  background: includeEcchi
+                    ? "rgba(244, 63, 94, 0.22)"
+                    : "var(--surface2)",
+                  color: includeEcchi ? "#fff" : "var(--text2)",
+                }}
+                title="Хентай дээр нэмж Ecchi болон 18+ анимэ оруулж илүү олон сонголт гаргах"
+              >
+                {includeEcchi
+                  ? "✓ + Ecchi & 18+ Анимэ идэвхтэй"
+                  : "+ Ecchi & 18+ Анимэ өргөтгөх"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                openManualFormForCategory(isAdultPreset ? "adult" : "hentai")
+              }
+              style={{
+                padding: "4px 11px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+                border: "1px solid rgba(16, 185, 129, 0.65)",
+                background: "rgba(16, 185, 129, 0.16)",
+                color: "#6ee7b7",
+              }}
+            >
+              ➕ TMDB-гүй өөрийн видео линкээр нэмэх
+            </button>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: 12,
+                color: "var(--text2)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={onlyWithPoster}
+                onChange={(e) => setOnlyWithPoster(e.target.checked)}
+              />
+              🖼️ Зөвхөн постертой
+            </label>
+          </div>
+          <span style={{ fontSize: 11.5, color: "var(--text3)" }}>
+            💡 {isAdultPreset
+              ? "TMDB-ээс нэмэх эсвэл дээрх ногоон товчоор шууд өөрийн видео линк + постер оруулж нэмнэ үү"
+              : "Нэмснийхээ дараа ⚙️ Засах → Ангиуд хэсэгт өөрийн видео линкээ оруулаад тоглуулна"}
+          </span>
+        </div>
+      )}
+
+      {/* Direct Manual Video Add Form (No TMDB Required) */}
+      {showManualVideoForm && (
+        <form
+          onSubmit={handleAddManualVideo}
+          style={{
+            marginBottom: 16,
+            padding: "16px 18px",
+            borderRadius: 12,
+            background: "var(--surface2)",
+            border: "1px solid rgba(16, 185, 129, 0.45)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 11,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 14.5, fontWeight: 700, color: "#6ee7b7" }}>
+              ➕ Өөрийн видео шууд нэмэх (TMDB шаардлагагүй)
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setShowManualVideoForm(false)}
+              style={{ padding: "3px 9px", fontSize: 12 }}
+            >
+              ✕ Хаах
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: 10,
+            }}
+          >
+            <div>
+              <label style={{ display: "block", fontSize: 11.5, color: "var(--text3)", marginBottom: 4 }}>
+                Видеоны нэр *
+              </label>
+              <input
+                className="apikey-input"
+                style={{ width: "100%", marginBottom: 0, padding: "8px 11px", fontSize: 13 }}
+                placeholder="Ж: Видеоны гарчиг..."
+                value={manualTitle}
+                onChange={(e) => setManualTitle(e.target.value)}
+                required
+              />
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: 11.5, color: "var(--text3)", marginBottom: 4 }}>
+                Видео линк (.mp4 / .m3u8 / embed / &lt;iframe&gt;) эсвэл R2 руу хуулах *
+              </label>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <input
+                  className="apikey-input"
+                  style={{ flex: "1 1 200px", marginBottom: 0, padding: "8px 11px", fontSize: 13 }}
+                  placeholder='https://... эсвэл <iframe src="https://..."></iframe>'
+                  value={manualVideoUrl}
+                  onChange={(e) =>
+                    setManualVideoUrl(normalizeVideoUrlInput(e.target.value))
+                  }
+                  required
+                />
+                <R2VideoUploadButton
+                  mediaType="movie"
+                  label="☁️ R2 Хуулах"
+                  onToast={onToast}
+                  onUploaded={(publicUrl, file) => {
+                    setManualVideoUrl(publicUrl);
+                    if (!manualTitle.trim() && file?.name) {
+                      setManualTitle(file.name.replace(/\.[^.]+$/, ""));
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "2fr 100px 100px",
+              gap: 10,
+              alignItems: "end",
+            }}
+          >
+            <div>
+              <label style={{ display: "block", fontSize: 11.5, color: "var(--text3)", marginBottom: 4 }}>
+                Постер / Зураг линк эсвэл файл оруулах
+              </label>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="apikey-input"
+                  style={{ flex: 1, marginBottom: 0, padding: "8px 11px", fontSize: 12.5 }}
+                  placeholder="https://.../thumbnail.jpg"
+                  value={manualPosterUrl.startsWith("data:") ? "✓ Зураг файл сонгогдлоо" : manualPosterUrl}
+                  onChange={(e) => setManualPosterUrl(e.target.value)}
+                />
+                <label
+                  className="btn btn-secondary"
+                  style={{
+                    padding: "7px 11px",
+                    fontSize: 12,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  📁 Зураг
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleManualPosterUpload}
+                    style={{ display: "none" }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: 11.5, color: "var(--text3)", marginBottom: 4 }}>
+                Он
+              </label>
+              <input
+                className="apikey-input"
+                style={{ width: "100%", marginBottom: 0, padding: "8px 10px", fontSize: 12.5 }}
+                value={manualYear}
+                onChange={(e) => setManualYear(e.target.value)}
+                placeholder="2026"
+              />
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: 11.5, color: "var(--text3)", marginBottom: 4 }}>
+                Үнэлгээ (0–10)
+              </label>
+              <input
+                className="apikey-input"
+                style={{ width: "100%", marginBottom: 0, padding: "8px 10px", fontSize: 12.5 }}
+                value={manualRating}
+                onChange={(e) => setManualRating(e.target.value)}
+                placeholder="8.0"
+              />
+            </div>
+          </div>
+
+          <textarea
+            className="apikey-input"
+            rows={2}
+            style={{
+              width: "100%",
+              marginBottom: 0,
+              padding: "8px 11px",
+              fontSize: 12.5,
+              resize: "vertical",
+            }}
+            placeholder="Тайлбар (заавал биш)..."
+            value={manualOverview}
+            onChange={(e) => setManualOverview(e.target.value)}
+          />
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11.5, color: "var(--text3)", fontWeight: 600 }}>
+                Ангилал:
+              </span>
+              {ADMIN_CATEGORIES.map((cat) => {
+                const active = manualCategories.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() =>
+                      setManualCategories((prev) =>
+                        prev.includes(cat.id)
+                          ? prev.filter((id) => id !== cat.id)
+                          : [...prev, cat.id],
+                      )
+                    }
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: 8,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      border: active
+                        ? "1px solid var(--red)"
+                        : "1px solid var(--border)",
+                      background: active
+                        ? "rgba(229, 9, 20, 0.2)"
+                        : "var(--surface)",
+                      color: active ? "#fff" : "var(--text2)",
+                    }}
+                  >
+                    {active ? "✓ " : ""}
+                    {cat.label.split(" (")[0]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: manualShowOnSite ? "#6ee7b7" : "#fbbf24",
+                  background: manualShowOnSite
+                    ? "rgba(16, 185, 129, 0.12)"
+                    : "rgba(245, 158, 11, 0.14)",
+                  border: manualShowOnSite
+                    ? "1px solid rgba(16, 185, 129, 0.42)"
+                    : "1px solid rgba(245, 158, 11, 0.45)",
+                  padding: "6px 10px",
+                  borderRadius: 8,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={manualShowOnSite}
+                  onChange={(e) => setManualShowOnSite(e.target.checked)}
+                  style={{ accentColor: manualShowOnSite ? "#10b981" : "#f59e0b" }}
+                />
+                {manualShowOnSite ? "👁 Сайтад шууд харуулах" : "🙈 Нуусан (Ноорог)"}
+              </label>
+
+              <button
+                type="submit"
+                className="btn btn-primary"
+                style={{
+                  padding: "8px 18px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  background: manualShowOnSite
+                    ? "linear-gradient(135deg, #10b981, #059669)"
+                    : "linear-gradient(135deg, #d97706, #b45309)",
+                  border: "none",
+                }}
+              >
+                {manualShowOnSite
+                  ? "➕ Сайтад шууд нэмэх"
+                  : "🙈 Ноорог хэлбэрээр нэмэх"}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Quick Year & Rating Filter Pill Strip */}
       <div
         style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          flexWrap: "wrap",
+          marginBottom: 12,
+          padding: "8px 12px",
+          borderRadius: 10,
+          background: "var(--surface2)",
+          border: "1px solid var(--border)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11.5, color: "var(--text3)", fontWeight: 600 }}>
+            📅 Он:
+          </span>
+          {[
+            { id: "all", label: "Бүгд" },
+            { id: String(CURRENT_DISCOVER_YEAR), label: String(CURRENT_DISCOVER_YEAR) },
+            { id: String(CURRENT_DISCOVER_YEAR - 1), label: String(CURRENT_DISCOVER_YEAR - 1) },
+            { id: String(CURRENT_DISCOVER_YEAR - 2), label: String(CURRENT_DISCOVER_YEAR - 2) },
+            { id: "2020s", label: "2020-оод" },
+            { id: "2010s", label: "2010-аад" },
+            { id: "2000s", label: "2000-аад" },
+            { id: "older", label: "<2000" },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`kat-year-pill${discoverYear === opt.id ? " active" : ""}`}
+              onClick={() =>
+                setDiscoverYear((prev) =>
+                  opt.id !== "all" && prev === opt.id ? "all" : opt.id,
+                )
+              }
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11.5, color: "var(--text3)", fontWeight: 600 }}>
+            ⭐ Үнэлгээ:
+          </span>
+          {[
+            { id: "all", label: "Бүгд" },
+            { id: "9", label: "★ 9+" },
+            { id: "8", label: "★ 8+" },
+            { id: "7", label: "★ 7+" },
+            { id: "6", label: "★ 6+" },
+            { id: "5", label: "★ 5+" },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`kat-year-pill${discoverMinRating === opt.id ? " active" : ""}`}
+              onClick={() =>
+                setDiscoverMinRating((prev) =>
+                  opt.id !== "all" && prev === opt.id ? "all" : opt.id,
+                )
+              }
+            >
+              {opt.label}
+            </button>
+          ))}
+          {(discoverYear !== "all" || discoverMinRating !== "all") && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                setDiscoverYear("all");
+                setDiscoverMinRating("all");
+              }}
+              style={{ padding: "3px 8px", fontSize: 11.5 }}
+            >
+              ✕ Цэвэрлэх
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Sticky Bulk Selection Bar */}
+      <div
+        style={{
+          position: selectedMap.size > 0 ? "sticky" : "static",
+          top: 10,
+          zIndex: 20,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -638,23 +1801,46 @@ export default function AdminAddTab({
           borderRadius: 10,
           background:
             selectedMap.size > 0
-              ? "rgba(72, 199, 116, 0.12)"
+              ? "rgba(18, 36, 28, 0.96)"
               : "var(--surface2)",
+          backdropFilter: selectedMap.size > 0 ? "blur(8px)" : undefined,
+          boxShadow:
+            selectedMap.size > 0 ? "0 6px 20px rgba(0, 0, 0, 0.35)" : undefined,
           border:
             selectedMap.size > 0
-              ? "1px solid rgba(72, 199, 116, 0.45)"
+              ? "1px solid rgba(72, 199, 116, 0.55)"
               : "1px solid var(--border)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => selectFirstN(20)}
+            disabled={bulkAdding || unaddedVisibleCount === 0}
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            title="Харагдаж буй нэмээгүй эхний 20-г сонгох"
+          >
+            ☑ +20 сонгох
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => selectFirstN(50)}
+            disabled={bulkAdding || unaddedVisibleCount === 0}
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            title="Харагдаж буй нэмээгүй эхний 50-г сонгох"
+          >
+            ☑ +50 сонгох
+          </button>
           <button
             type="button"
             className="btn btn-ghost"
             onClick={selectAllVisible}
-            disabled={bulkAdding || displayList.length === 0}
+            disabled={bulkAdding || unaddedVisibleCount === 0}
             style={{ padding: "4px 10px", fontSize: 12 }}
           >
-            ☑ Нэмээгүйг бүгдийг сонгох
+            ☑ Бүгдийг сонгох ({unaddedVisibleCount})
           </button>
           {selectedMap.size > 0 && (
             <button
@@ -691,7 +1877,9 @@ export default function AdminAddTab({
           >
             {bulkAdding
               ? "⏹ Зогсоох"
-              : `➕ Сонгосон ${selectedMap.size} киног сайтад нэмэх`}
+              : publishImmediatelyOnAdd
+                ? `➕ Сонгосон ${selectedMap.size} киног сайтад нэмэх`
+                : `🙈 Сонгосон ${selectedMap.size} киног нооргоор нэмэх`}
           </button>
         )}
       </div>
@@ -715,22 +1903,61 @@ export default function AdminAddTab({
         >
           <span>
             {query.trim()
-              ? `«${query}» хайлтаар${discoverYear !== "all" ? ` (${formatYearFilterLabel(discoverYear)})` : ""} илэрц олдсонгүй.`
-              : discoverYear !== "all"
-                ? `${formatYearFilterLabel(discoverYear)} шүүлтээр энэ хуудсанд нэмээгүй кино олдсонгүй.`
-                : "Энэ хуудсанд нэмээгүй кино үлдсэнгүй."}
+              ? `«${query}» хайлтаар${
+                  discoverYear !== "all" || discoverMinRating !== "all"
+                    ? ` (${[
+                        discoverYear !== "all"
+                          ? formatYearFilterLabel(discoverYear)
+                          : null,
+                        discoverMinRating !== "all"
+                          ? formatRatingFilterLabel(discoverMinRating)
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(", ")})`
+                    : ""
+                } илэрц олдсонгүй.`
+              : discoverYear !== "all" || discoverMinRating !== "all"
+                ? `${[
+                    discoverYear !== "all"
+                      ? formatYearFilterLabel(discoverYear)
+                      : null,
+                    discoverMinRating !== "all"
+                      ? formatRatingFilterLabel(discoverMinRating)
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")} шүүлтээр нэмээгүй кино олдсонгүй.`
+                : "Одоогийн шүүлтээр нэмээгүй кино үлдсэнгүй."}
           </span>
-          {discoverYear !== "all" && (
+          {(discoverYear !== "all" || discoverMinRating !== "all") && (
             <button
               type="button"
               className="btn btn-ghost"
               onClick={() => {
                 setDiscoverYear("all");
-                setDiscoverPage(1);
+                setDiscoverMinRating("all");
               }}
               style={{ padding: "4px 10px", fontSize: 12 }}
             >
-              Он шүүлт цэвэрлэх
+              Шүүлт цэвэрлэх
+            </button>
+          )}
+          {!query.trim() && hasMoreDiscover && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={loadingMoreDiscover}
+              onClick={() =>
+                fetchDiscoverBatch(activePresetObj, {
+                  reset: false,
+                  batchMultiplier: 1,
+                  currentMeta: discoverMeta,
+                })
+              }
+              style={{ padding: "5px 12px", fontSize: 12 }}
+            >
+              {loadingMoreDiscover ? "⏳ Ачаалж байна…" : "⬇️ Дараагийн 60-г ачаалах"}
             </button>
           )}
         </div>
@@ -764,22 +1991,34 @@ export default function AdminAddTab({
             return (
               <div
                 key={key}
+                onClick={() => {
+                  if (!bulkAdding && !isAdded) {
+                    toggleSelectItem({ ...item, media_type: mt });
+                  }
+                }}
                 style={{
                   display: "flex",
                   gap: 12,
-                  background: "var(--surface2)",
+                  background: isSelected
+                    ? "rgba(16, 185, 129, 0.12)"
+                    : "var(--surface2)",
                   border: isAdded
-                    ? "1px solid rgba(72, 199, 116, 0.55)"
+                    ? isCatalogItemHidden(existingEntry)
+                      ? "1px dashed rgba(245, 158, 11, 0.6)"
+                      : "1px solid rgba(72, 199, 116, 0.55)"
                     : isSelected
-                      ? "1px solid rgba(99, 202, 183, 0.7)"
+                      ? "1px solid rgba(16, 185, 129, 0.8)"
                       : "1px solid var(--border)",
                   borderRadius: 10,
                   padding: 10,
                   alignItems: "flex-start",
                   position: "relative",
+                  cursor: !bulkAdding && !isAdded ? "pointer" : "default",
+                  transition: "border-color 0.15s, background 0.15s",
                 }}
               >
                 <label
+                  onClick={(e) => e.stopPropagation()}
                   style={{
                     position: "absolute",
                     top: 8,
@@ -856,6 +2095,23 @@ export default function AdminAddTab({
                     <span style={{ color: "var(--red)", fontWeight: 600 }}>
                       {mt === "tv" ? "Цуврал" : "Кино"}
                     </span>
+                    {(item.adult ||
+                      item._presetCategory === "hentai" ||
+                      item._presetCategory === "adult") && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          color: "#fca5a5",
+                          background: "rgba(229, 9, 20, 0.2)",
+                          border: "1px solid rgba(229, 9, 20, 0.45)",
+                          padding: "0 5px",
+                          borderRadius: 4,
+                        }}
+                      >
+                        18+
+                      </span>
+                    )}
                     {item.vote_average > 0 && (
                       <span style={{ color: "#f5c518" }}>
                         ★ {Number(item.vote_average).toFixed(1)}
@@ -865,6 +2121,7 @@ export default function AdminAddTab({
 
                   {isAdded ? (
                     <div
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         display: "flex",
                         gap: 6,
@@ -872,18 +2129,44 @@ export default function AdminAddTab({
                         alignItems: "center",
                       }}
                     >
-                      <span
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const hiddenNow = isCatalogItemHidden(existingEntry);
+                          setAdminItemSiteVisibility(mt, item.id, hiddenNow);
+                          onToast?.(
+                            hiddenNow
+                              ? `👁 «${title}» сайт дээр шууд харагддаг боллоо!`
+                              : `🙈 «${title}» сайтаас нуугдлаа`,
+                          );
+                        }}
+                        title={
+                          isCatalogItemHidden(existingEntry)
+                            ? "Дарж сайт дээр шууд харагддаг болгох"
+                            : "Дарж сайтаас нуух"
+                        }
                         style={{
                           fontSize: 11,
                           fontWeight: 700,
-                          color: "#6ee7b7",
-                          background: "rgba(72,199,116,0.16)",
+                          color: isCatalogItemHidden(existingEntry)
+                            ? "#fbbf24"
+                            : "#6ee7b7",
+                          background: isCatalogItemHidden(existingEntry)
+                            ? "rgba(245, 158, 11, 0.18)"
+                            : "rgba(72,199,116,0.16)",
+                          border: isCatalogItemHidden(existingEntry)
+                            ? "1px solid rgba(245, 158, 11, 0.45)"
+                            : "1px solid rgba(72,199,116,0.35)",
                           padding: "3px 7px",
                           borderRadius: 5,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
                         }}
                       >
-                        ✓ Орсон
-                      </span>
+                        {isCatalogItemHidden(existingEntry)
+                          ? "🙈 Нуусан"
+                          : "👁 Сайтад ил"}
+                      </button>
                       <button
                         type="button"
                         className="btn btn-secondary"
@@ -900,6 +2183,7 @@ export default function AdminAddTab({
                     </div>
                   ) : (
                     <div
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         display: "flex",
                         gap: 6,
@@ -919,13 +2203,22 @@ export default function AdminAddTab({
                           fontSize: 11.5,
                           fontWeight: 700,
                           justifyContent: "center",
-                          background:
-                            "linear-gradient(135deg, #10b981, #059669)",
+                          background: publishImmediatelyOnAdd
+                            ? "linear-gradient(135deg, #10b981, #059669)"
+                            : "linear-gradient(135deg, #d97706, #b45309)",
                           border: "none",
                         }}
-                        title="Ангиллыг автоматаар тааруулаад модалгүйгээр шууд нэмэх"
+                        title={
+                          publishImmediatelyOnAdd
+                            ? "Ангиллыг автоматаар тааруулаад сайтад шууд нэмэх"
+                            : "Сайтаас нуусан (ноорог) төлөвтэйгөөр каталогт нэмэх"
+                        }
                       >
-                        {isQuickBusy ? "⏳…" : "⚡ Шууд"}
+                        {isQuickBusy
+                          ? "⏳…"
+                          : publishImmediatelyOnAdd
+                            ? "⚡ Шууд"
+                            : "🙈 Ноорог"}
                       </button>
                       <button
                         type="button"
@@ -949,6 +2242,101 @@ export default function AdminAddTab({
           })}
         </div>
       )}
+
+      {/* Bottom Load More Bar (Discover or Search) */}
+      {!isBusyList && !query.trim() && displayList.length > 0 && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 10,
+            flexWrap: "wrap",
+            marginTop: 20,
+            paddingTop: 16,
+            borderTop: "1px solid var(--border)",
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: "var(--text3)" }}>
+            Харагдаж буй: <strong style={{ color: "var(--text)" }}>{displayList.length}</strong>
+            {discoverMeta.totalResults > 0 && (
+              <> / TMDB нийт {discoverMeta.totalResults.toLocaleString()}</>
+            )}
+          </span>
+          {hasMoreDiscover ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={loadingMoreDiscover}
+                onClick={() =>
+                  fetchDiscoverBatch(activePresetObj, {
+                    reset: false,
+                    batchMultiplier: 1,
+                    currentMeta: discoverMeta,
+                  })
+                }
+                style={{ padding: "8px 18px", fontSize: 13 }}
+              >
+                {loadingMoreDiscover
+                  ? "⏳ Ачаалж байна…"
+                  : "⬇️ Илүү ачаалах (+60)"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={loadingMoreDiscover}
+                onClick={() =>
+                  fetchDiscoverBatch(activePresetObj, {
+                    reset: false,
+                    batchMultiplier: 2,
+                    currentMeta: discoverMeta,
+                  })
+                }
+                style={{ padding: "8px 14px", fontSize: 12.5 }}
+              >
+                ⚡ +120 ачаалах
+              </button>
+            </>
+          ) : (
+            <span style={{ fontSize: 12, color: "var(--text3)" }}>
+              ✓ Бүх илэрц ачаалагдлаа
+            </span>
+          )}
+        </div>
+      )}
+
+      {!isBusyList &&
+        query.trim() &&
+        !directLookupActive &&
+        searchPage < searchTotalPages && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 10,
+              marginTop: 20,
+              paddingTop: 16,
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <span style={{ fontSize: 12.5, color: "var(--text3)" }}>
+              Хайлт: {searchResults.length} / {searchTotalResults.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={loadingMoreSearch}
+              onClick={handleLoadMoreSearch}
+              style={{ padding: "8px 18px", fontSize: 13 }}
+            >
+              {loadingMoreSearch
+                ? "⏳ Ачаалж байна…"
+                : "⬇️ Илүү хайлтын илэрц ачаалах"}
+            </button>
+          </div>
+        )}
     </div>
   );
 }

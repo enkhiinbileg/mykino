@@ -3994,6 +3994,129 @@ function _mergeRichMetaEntry(
   };
 }
 
+/** Extracts a clean URL from either a direct URL string or a pasted <iframe src="..."> snippet. */
+export function normalizeVideoUrlInput(raw = "") {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/<iframe\b/i.test(s)) {
+    const m = s.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    if (m?.[1]) return m[1].trim();
+  }
+  return s;
+}
+
+/** Returns canonical per-episode metadata key ("s1e1"). */
+export function getEpisodeMetaKey(season, episode) {
+  const s = Number(season);
+  const e = Number(episode);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e <= 0) return "";
+  return `s${s}e${e}`;
+}
+
+/** Returns the saved per-episode custom video URL (if any) for a given season and episode. */
+export function getEpisodeCustomVideoUrl(epTranslations, season, episode) {
+  if (!epTranslations || typeof epTranslations !== "object") return "";
+  const key = getEpisodeMetaKey(season, episode);
+  if (!key) return "";
+  return normalizeVideoUrlInput(epTranslations[key]?.videoUrl || "");
+}
+
+/** Returns true when a specific TV episode has been explicitly hidden from public viewers. */
+export function isEpisodeHidden(epTranslations, season, episode) {
+  if (!epTranslations || typeof epTranslations !== "object") return false;
+  const key = getEpisodeMetaKey(season, episode);
+  if (!key) return false;
+  return epTranslations[key]?.hidden === true;
+}
+
+/** Filters a season's episode list to only publicly visible episodes unless includeHidden is true. */
+export function filterVisibleEpisodes(
+  episodes,
+  epTranslations,
+  season,
+  { includeHidden = false } = {},
+) {
+  const list = Array.isArray(episodes) ? episodes : [];
+  if (includeHidden) return list;
+  return list.filter((ep) => {
+    const epNum = Number(ep?.episode_number ?? ep?.episode);
+    return !isEpisodeHidden(epTranslations, season, epNum);
+  });
+}
+
+/**
+ * Parses bulk-pasted episode video links into a map of `{ s1e1: "https://...", ... }`.
+ * Supports:
+ *  - Explicit season/episode: "S1E2 https://...", "1x02: https://..."
+ *  - Episode number prefix: "1: https://...", "Ep 2 - https://...", "Анги 3 https://..."
+ *  - Plain sequential lines (1 URL or <iframe src="..."> per line -> mapped to episodes in order).
+ */
+export function parseBulkEpisodeVideoLinks(
+  rawText = "",
+  episodes = [],
+  defaultSeason = 1,
+) {
+  const lines = String(rawText || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return {};
+
+  const epNums = Array.isArray(episodes)
+    ? episodes
+        .map((ep) => Number(ep?.episode_number ?? ep?.episode ?? ep))
+        .filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+
+  const result = {};
+  let seqIdx = 0;
+
+  for (const line of lines) {
+    let url = "";
+    let prefix = line;
+
+    if (/<iframe\b/i.test(line)) {
+      url = normalizeVideoUrlInput(line);
+      prefix = line.slice(0, line.search(/<iframe\b/i)).trim();
+    } else {
+      const urlMatch = line.match(/https?:\/\/\S+/i);
+      if (!urlMatch) continue;
+      url = urlMatch[0].replace(/[),;]+$/, "").trim();
+      prefix = line.slice(0, urlMatch.index).trim();
+    }
+    if (!url) continue;
+
+    const seMatch = prefix.match(/s(\d{1,2})\s*e(\d{1,4})/i);
+    if (seMatch) {
+      result[`s${Number(seMatch[1])}e${Number(seMatch[2])}`] = url;
+      continue;
+    }
+
+    const xMatch = prefix.match(/(\d{1,2})\s*x\s*(\d{1,4})/i);
+    if (xMatch) {
+      result[`s${Number(xMatch[1])}e${Number(xMatch[2])}`] = url;
+      continue;
+    }
+
+    const epOnlyMatch = prefix.match(
+      /^(?:ep(?:isode)?|e|анги)?\s*#?\s*(\d{1,4})\s*[:.\-–—|)]*$/i,
+    );
+    if (epOnlyMatch) {
+      const epNum = Number(epOnlyMatch[1]);
+      if (epNum > 0) {
+        result[`s${Number(defaultSeason) || 1}e${epNum}`] = url;
+        continue;
+      }
+    }
+
+    const targetEp = epNums[seqIdx] ?? seqIdx + 1;
+    seqIdx++;
+    result[`s${Number(defaultSeason) || 1}e${targetEp}`] = url;
+  }
+
+  return result;
+}
+
 /** Merges episode translation maps without overwriting valid Cyrillic text with empty or Latin text unless forceOverwrite is set. */
 export function mergeEpisodeTranslationMaps(
   base = {},
@@ -4015,16 +4138,35 @@ export function mergeEpisodeTranslationMaps(
     const prev = out[epKey] || {};
     const prevName = String(prev.name || "").trim();
     const prevOverview = String(prev.overview || "").trim();
+    const prevVideoUrl = normalizeVideoUrlInput(prev.videoUrl || "");
     const nextName = String(val.name ?? "").trim();
     const nextOverview = String(val.overview ?? "").trim();
+    const hasIncomingVideoUrl = val.videoUrl !== undefined;
+    const nextVideoUrl = hasIncomingVideoUrl
+      ? normalizeVideoUrlInput(val.videoUrl || "")
+      : "";
+
+    const hasIncomingHidden = typeof val.hidden === "boolean";
+    const resolvedHidden = hasIncomingHidden
+      ? val.hidden
+      : typeof prev.hidden === "boolean"
+        ? prev.hidden
+        : undefined;
 
     if (forceOverwrite) {
       const entry = {
         name: val.name !== undefined ? nextName : prevName,
         overview: val.overview !== undefined ? nextOverview : prevOverview,
       };
+      const resolvedVideoUrl = hasIncomingVideoUrl ? nextVideoUrl : prevVideoUrl;
+      if (resolvedVideoUrl) {
+        entry.videoUrl = resolvedVideoUrl;
+      }
       if (val.manual !== undefined ? val.manual : prev.manual) {
         entry.manual = Boolean(val.manual !== undefined ? val.manual : prev.manual);
+      }
+      if (typeof resolvedHidden === "boolean") {
+        entry.hidden = resolvedHidden;
       }
       out[epKey] = entry;
       continue;
@@ -4042,13 +4184,21 @@ export function mergeEpisodeTranslationMaps(
         : hasCyrillicText(prevOverview) && !hasCyrillicText(nextOverview)
           ? prevOverview
           : nextOverview || prevOverview;
+    const mergedVideoUrl =
+      (hasIncomingVideoUrl && nextVideoUrl ? nextVideoUrl : "") || prevVideoUrl;
 
     const entry = {
       name: mergedName,
       overview: mergedOverview,
     };
+    if (mergedVideoUrl) {
+      entry.videoUrl = mergedVideoUrl;
+    }
     if (val.manual || prev.manual) {
       entry.manual = Boolean(val.manual || prev.manual);
+    }
+    if (typeof resolvedHidden === "boolean") {
+      entry.hidden = resolvedHidden;
     }
     out[epKey] = entry;
   }
@@ -4262,6 +4412,42 @@ export async function saveEpisodeTranslations(
     );
   }
   return merged;
+}
+
+/** Toggle a single episode's public visibility on the site (persists locally + Supabase). */
+export async function setEpisodeVisibility(tmdbId, season, episode, visible) {
+  const key = getEpisodeMetaKey(season, episode);
+  if (!tmdbId || !key) return getCachedEpisodeTranslations(tmdbId);
+  return saveEpisodeTranslations(
+    tmdbId,
+    { [key]: { hidden: !visible } },
+    { overwrite: true, forceOverwrite: true },
+  );
+}
+
+/**
+ * Bulk-update visibility for multiple episodes in a single atomic save.
+ * Accepts `{ season, episode, visible }[]` (or `{ seasonNumber, episode_number, visible }[]`).
+ */
+export async function setEpisodesVisibilityBatch(tmdbId, entries = []) {
+  if (!tmdbId || !Array.isArray(entries) || entries.length === 0) {
+    return getCachedEpisodeTranslations(tmdbId);
+  }
+  const payload = {};
+  for (const item of entries) {
+    const s = item?.season ?? item?.seasonNumber;
+    const e = item?.episode ?? item?.episode_number;
+    const key = getEpisodeMetaKey(s, e);
+    if (!key) continue;
+    payload[key] = { hidden: !item.visible };
+  }
+  if (Object.keys(payload).length === 0) {
+    return getCachedEpisodeTranslations(tmdbId);
+  }
+  return saveEpisodeTranslations(tmdbId, payload, {
+    overwrite: true,
+    forceOverwrite: true,
+  });
 }
 
 /**

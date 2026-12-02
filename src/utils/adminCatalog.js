@@ -16,11 +16,94 @@ export const ADMIN_CATEGORIES = [
   { id: "movies", label: "Кино" },
   { id: "series", label: "Цуврал" },
   { id: "top10", label: "Шилдэг 10" },
+  { id: "hentai", label: "🔞 Хентай (18+)" },
+  { id: "adult", label: "🔞 18+ Порн видео" },
 ];
 
-function itemToDbRow(entry) {
+export const ADULT_CATEGORY_IDS = new Set(["hentai", "adult"]);
+export const CUSTOM_MANUAL_ID_MIN = 900000000;
+export const HIDDEN_CATEGORY_MARKER = "__hidden__";
+
+let _catalogIsHiddenColumnSupported = null;
+
+export function _resetCatalogSchemaProbeForTests() {
+  _catalogIsHiddenColumnSupported = null;
+}
+
+export function stripHiddenCategoryMarker(categories) {
+  if (!Array.isArray(categories)) return [];
+  return categories.filter((c) => c && c !== HIDDEN_CATEGORY_MARKER);
+}
+
+export function isCatalogItemHidden(item) {
+  if (!item) return false;
+  if (
+    item.isHidden === true ||
+    item.is_hidden === true ||
+    item.isPublished === false
+  ) {
+    return true;
+  }
+  return (
+    Array.isArray(item.categories) &&
+    item.categories.includes(HIDDEN_CATEGORY_MARKER)
+  );
+}
+
+export function isCatalogItemVisibleOnSite(item) {
+  return Boolean(item) && !isCatalogItemHidden(item);
+}
+
+export function getPublicAdminCatalog(catalog = null) {
+  const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
+  return list.filter(isCatalogItemVisibleOnSite);
+}
+
+function isMissingIsHiddenColumnError(error) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const text = `${error.message || ""} ${error.details || ""} ${error.hint || ""}`;
+  if (code === "PGRST204" && /is_hidden/i.test(text)) return true;
+  return /is_hidden/i.test(text) && /(column|schema cache|does not exist)/i.test(text);
+}
+
+export function isHentaiCatalogItem(item) {
+  return Array.isArray(item?.categories) && item.categories.includes("hentai");
+}
+
+export function isAdultCatalogItem(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => ADULT_CATEGORY_IDS.has(c))
+  );
+}
+
+export function isCustomManualItemId(id) {
+  const n = Number(id);
+  return Number.isFinite(n) && n >= CUSTOM_MANUAL_ID_MIN;
+}
+
+export function generateCustomManualItemId() {
+  const base = CUSTOM_MANUAL_ID_MIN + (Date.now() % 900000000);
+  const jitter = Math.floor(Math.random() * 900) + 100;
+  return base * 1000 + jitter;
+}
+
+function itemToDbRow(
+  entry,
+  { useIsHiddenColumn = _catalogIsHiddenColumnSupported !== false } = {},
+) {
   const mediaType = entry.media_type || (entry.first_air_date ? "tv" : "movie");
-  return {
+  const cleanCategories = stripHiddenCategoryMarker(entry.categories);
+  const resolvedCategories =
+    cleanCategories.length > 0 ? cleanCategories : ["featured"];
+  const hidden = isCatalogItemHidden(entry);
+  const dbCategories =
+    !useIsHiddenColumn && hidden
+      ? [...resolvedCategories, HIDDEN_CATEGORY_MARKER]
+      : resolvedCategories;
+
+  const row = {
     item_key: `${mediaType}_${entry.id}`,
     tmdb_id: Number(entry.id),
     media_type: mediaType,
@@ -36,17 +119,51 @@ function itemToDbRow(entry) {
     origin_country: Array.isArray(entry.origin_country)
       ? entry.origin_country
       : [],
-    categories:
-      Array.isArray(entry.categories) && entry.categories.length > 0
-        ? entry.categories
-        : ["featured"],
-    is_hero: Boolean(entry.isHero),
+    categories: dbCategories,
+    is_hero: hidden ? false : Boolean(entry.isHero),
     custom_title: entry.customTitle || "",
     custom_overview: entry.customOverview || "",
     custom_video_url: entry.customVideoUrl || "",
     added_at: Number(entry.addedAt) || Date.now(),
     updated_at: new Date().toISOString(),
   };
+
+  if (useIsHiddenColumn) {
+    row.is_hidden = hidden;
+  }
+
+  return row;
+}
+
+async function upsertCatalogRowsToSupabase(sb, entries) {
+  const list = Array.isArray(entries) ? entries : [entries];
+  if (list.length === 0) return { error: null };
+
+  const tryWithColumn = _catalogIsHiddenColumnSupported !== false;
+  const rows = list.map((entry) =>
+    itemToDbRow(entry, { useIsHiddenColumn: tryWithColumn }),
+  );
+  const { error } = await sb
+    .from("streambert_catalog")
+    .upsert(rows, { onConflict: "item_key" });
+
+  if (!error) {
+    if (tryWithColumn) _catalogIsHiddenColumnSupported = true;
+    return { error: null };
+  }
+
+  if (tryWithColumn && isMissingIsHiddenColumnError(error)) {
+    _catalogIsHiddenColumnSupported = false;
+    const fallbackRows = list.map((entry) =>
+      itemToDbRow(entry, { useIsHiddenColumn: false }),
+    );
+    const retryRes = await sb
+      .from("streambert_catalog")
+      .upsert(fallbackRows, { onConflict: "item_key" });
+    return { error: retryRes.error || null };
+  }
+
+  return { error };
 }
 
 function dbRowToItem(row) {
@@ -55,6 +172,11 @@ function dbRowToItem(row) {
   if (id === 135157 && customTitle === "Сүнсний хувирал") {
     customTitle = "Сүнсний алхими";
   }
+  const rawCategories = Array.isArray(row.categories) ? row.categories : [];
+  const hasHiddenMarker = rawCategories.includes(HIDDEN_CATEGORY_MARKER);
+  const cleanCategories = stripHiddenCategoryMarker(rawCategories);
+  const isHidden = Boolean(row.is_hidden) || hasHiddenMarker;
+
   return {
     id,
     media_type: row.media_type,
@@ -68,11 +190,9 @@ function dbRowToItem(row) {
     release_date: row.release_date || row.first_air_date || "",
     first_air_date: row.first_air_date || row.release_date || "",
     origin_country: Array.isArray(row.origin_country) ? row.origin_country : [],
-    categories:
-      Array.isArray(row.categories) && row.categories.length > 0
-        ? row.categories
-        : ["featured"],
-    isHero: Boolean(row.is_hero),
+    categories: cleanCategories.length > 0 ? cleanCategories : ["featured"],
+    isHero: isHidden ? false : Boolean(row.is_hero),
+    isHidden,
     customTitle,
     customOverview: row.custom_overview || "",
     customVideoUrl: row.custom_video_url || "",
@@ -85,15 +205,39 @@ export function getAdminCatalog() {
   const list = storage.get(ADMIN_CATALOG_KEY);
   if (!Array.isArray(list)) return [];
   return list.map((item) => {
-    if (Number(item?.id) === 135157 && item.customTitle === "Сүнсний хувирал") {
-      return {
-        ...item,
-        customTitle: "Сүнсний алхими",
-        title: "Сүнсний алхими",
-        name: "Сүнсний алхими",
-      };
+    const rawCats = Array.isArray(item?.categories) ? item.categories : null;
+    const hasMarker = rawCats ? rawCats.includes(HIDDEN_CATEGORY_MARKER) : false;
+    const isHidden = isCatalogItemHidden(item);
+    const needsTitleFix =
+      Number(item?.id) === 135157 && item.customTitle === "Сүнсний хувирал";
+
+    if (
+      !hasMarker &&
+      !needsTitleFix &&
+      typeof item?.isHidden === "boolean" &&
+      !(isHidden && item?.isHero)
+    ) {
+      return item;
     }
-    return item;
+
+    const cleanCats = rawCats ? stripHiddenCategoryMarker(rawCats) : undefined;
+    return {
+      ...item,
+      ...(needsTitleFix
+        ? {
+            customTitle: "Сүнсний алхими",
+            title: "Сүнсний алхими",
+            name: "Сүнсний алхими",
+          }
+        : {}),
+      ...(hasMarker
+        ? {
+            categories: cleanCats.length > 0 ? cleanCats : ["featured"],
+          }
+        : {}),
+      isHidden,
+      ...(isHidden ? { isHero: false } : {}),
+    };
   });
 }
 
@@ -111,12 +255,9 @@ export async function pushLocalCatalogToSupabase(localList = null) {
   if (items.length === 0) return { ok: true, count: 0 };
 
   try {
-    const rows = items.map(itemToDbRow);
-    const { error } = await sb
-      .from("streambert_catalog")
-      .upsert(rows, { onConflict: "item_key" });
+    const { error } = await upsertCatalogRowsToSupabase(sb, items);
     if (error) return { ok: false, error: error.message, count: 0 };
-    return { ok: true, count: rows.length };
+    return { ok: true, count: items.length };
   } catch (err) {
     return { ok: false, error: err?.message, count: 0 };
   }
@@ -146,11 +287,21 @@ export async function syncAdminCatalogFromSupabase() {
       return getAdminCatalog();
     }
 
+    if (data.length > 0) {
+      _catalogIsHiddenColumnSupported = Object.prototype.hasOwnProperty.call(
+        data[0],
+        "is_hidden",
+      );
+    }
+
     const localList = getAdminCatalog();
-    // If Supabase table is empty but local has items, seed Supabase with local items
+    // If Supabase table is empty (or all rows hidden by RLS) and local has items,
+    // attempt seeding; non-admins will be rejected by RLS and should reflect the empty remote result.
     if (data.length === 0 && localList.length > 0) {
-      await pushLocalCatalogToSupabase(localList);
-      return localList;
+      const pushed = await pushLocalCatalogToSupabase(localList);
+      if (pushed.ok) return localList;
+      saveAdminCatalog([]);
+      return [];
     }
 
     const localMap = new Map(
@@ -242,14 +393,25 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
     options.backdropPath !== undefined
       ? (options.backdropPath || "").trim() || null
       : tmdbItem.backdrop_path || existingItem?.backdrop_path || null;
+  const rawOptionCategories = stripHiddenCategoryMarker(options.categories);
+  const rawExistingCategories = stripHiddenCategoryMarker(existingItem?.categories);
   const categories =
-    Array.isArray(options.categories) && options.categories.length > 0
-      ? options.categories
-      : Array.isArray(existingItem?.categories) && existingItem.categories.length > 0
-        ? existingItem.categories
+    rawOptionCategories.length > 0
+      ? rawOptionCategories
+      : rawExistingCategories.length > 0
+        ? rawExistingCategories
         : ["featured"];
-  const isHero =
-    options.isHero !== undefined ? !!options.isHero : !!existingItem?.isHero;
+  const isHidden =
+    options.isHidden !== undefined
+      ? Boolean(options.isHidden)
+      : existingItem
+        ? isCatalogItemHidden(existingItem)
+        : isCatalogItemHidden(tmdbItem);
+  const isHero = isHidden
+    ? false
+    : options.isHero !== undefined
+      ? !!options.isHero
+      : !!existingItem?.isHero;
 
   const resolvedOriginalTitle =
     (tmdbItem.originalTitle && !_hasCyrillic(tmdbItem.originalTitle)
@@ -304,6 +466,7 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
         : existingItem?.origin_country || [],
     categories,
     isHero,
+    isHidden,
     customTitle,
     customOverview,
     customVideoUrl,
@@ -362,6 +525,13 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
             finalEntry.customOverview = latestBefore.customOverview;
             finalEntry.overview = latestBefore.customOverview;
           }
+          if (
+            options.isHidden === undefined &&
+            typeof latestBefore.isHidden === "boolean"
+          ) {
+            finalEntry.isHidden = latestBefore.isHidden;
+            if (finalEntry.isHidden) finalEntry.isHero = false;
+          }
           let promoted = false;
           if (String(finalEntry.poster_path || "").startsWith("data:")) {
             const uploadedPoster = await uploadPosterDataUrlToSupabaseStorage(
@@ -402,19 +572,66 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
               ),
             );
           }
-          if (isHero) {
+          if (finalEntry.isHero && !finalEntry.isHidden) {
             await sb
               .from("streambert_catalog")
               .update({ is_hero: false })
               .eq("is_hero", true)
               .neq("item_key", key);
           }
-          await sb
-            .from("streambert_catalog")
-            .upsert(itemToDbRow(finalEntry), { onConflict: "item_key" });
+          await upsertCatalogRowsToSupabase(sb, [finalEntry]);
         } catch {}
       });
     _supabaseUpsertChains.set(key, nextChain);
+  }
+
+  return nextList;
+}
+
+export function setAdminItemSiteVisibility(mediaType, id, visibleOnSite) {
+  const mt = mediaType === "tv" ? "tv" : "movie";
+  const existing = getAdminItem(mt, id);
+  if (!existing) return getAdminCatalog();
+  const isHidden = !visibleOnSite;
+  return addOrUpdateAdminItem(existing, {
+    isHidden,
+    ...(isHidden ? { isHero: false } : {}),
+  });
+}
+
+export function setAdminItemsSiteVisibilityBulk(items = [], visibleOnSite = true) {
+  const targetKeys = new Set(
+    (Array.isArray(items) ? items : [])
+      .map((item) => getCatalogItemKey(item))
+      .filter(Boolean),
+  );
+  if (targetKeys.size === 0) return getAdminCatalog();
+
+  const isHidden = !visibleOnSite;
+  const list = getAdminCatalog();
+  const changed = [];
+  const nextList = list.map((item) => {
+    const key = getCatalogItemKey(item);
+    if (!targetKeys.has(key)) return item;
+    if (Boolean(item.isHidden) === isHidden && !(isHidden && item.isHero)) {
+      return item;
+    }
+    const updated = {
+      ...item,
+      isHidden,
+      isHero: isHidden ? false : Boolean(item.isHero),
+    };
+    changed.push(updated);
+    return updated;
+  });
+
+  if (changed.length === 0) return list;
+
+  saveAdminCatalog(nextList);
+
+  const sb = getSupabase();
+  if (sb) {
+    upsertCatalogRowsToSupabase(sb, changed).catch(() => {});
   }
 
   return nextList;
@@ -457,10 +674,14 @@ export function getCatalogItemKey(item) {
   return `${normalizeCatalogMediaType(item)}_${id}`;
 }
 
-export function buildAdminCatalogMap(catalog = null) {
+export function buildAdminCatalogMap(
+  catalog = null,
+  { includeHidden = false } = {},
+) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
   const map = new Map();
   for (const entry of list) {
+    if (!includeHidden && isCatalogItemHidden(entry)) continue;
     const key = getCatalogItemKey(entry);
     if (key && !map.has(key)) {
       map.set(key, entry);
@@ -469,25 +690,36 @@ export function buildAdminCatalogMap(catalog = null) {
   return map;
 }
 
-export function isItemInAdminCatalog(item, catalog = null) {
+export function isItemInAdminCatalog(
+  item,
+  catalog = null,
+  { includeHidden = false } = {},
+) {
   const key = getCatalogItemKey(item);
   if (!key) return false;
-  if (catalog instanceof Map) return catalog.has(key);
-  return buildAdminCatalogMap(catalog).has(key);
+  if (catalog instanceof Map) {
+    const entry = catalog.get(key);
+    if (!entry) return false;
+    return includeHidden ? true : isCatalogItemVisibleOnSite(entry);
+  }
+  return buildAdminCatalogMap(catalog, { includeHidden }).has(key);
 }
 
 /**
- * Keep only items that exist in the site's admin catalog, optionally merging
- * catalog display overrides (custom title/poster/video) onto each kept item.
+ * Keep only items that exist in the site's admin catalog (and are publicly visible
+ * unless includeHidden is explicitly true), optionally merging catalog display
+ * overrides (custom title/poster/video) onto each kept item.
  */
 export function filterItemsToAdminCatalog(
   items = [],
   catalog = null,
-  { mergeAdminFields = true } = {},
+  { mergeAdminFields = true, includeHidden = false } = {},
 ) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const adminMap =
-    catalog instanceof Map ? catalog : buildAdminCatalogMap(catalog);
+    catalog instanceof Map
+      ? catalog
+      : buildAdminCatalogMap(catalog, { includeHidden });
   if (adminMap.size === 0) return [];
 
   const out = [];
@@ -495,6 +727,7 @@ export function filterItemsToAdminCatalog(
     const key = getCatalogItemKey(item);
     const adminEntry = key ? adminMap.get(key) : null;
     if (!adminEntry) continue;
+    if (!includeHidden && isCatalogItemHidden(adminEntry)) continue;
     if (!mergeAdminFields) {
       out.push(item);
       continue;
@@ -513,6 +746,7 @@ export function filterItemsToAdminCatalog(
       customOverview: adminEntry.customOverview || item.customOverview || "",
       customVideoUrl: adminEntry.customVideoUrl || item.customVideoUrl || "",
       categories: adminEntry.categories || item.categories,
+      isHidden: isCatalogItemHidden(adminEntry),
       _adminAdded: true,
     });
   }
@@ -520,17 +754,34 @@ export function filterItemsToAdminCatalog(
 }
 
 export function guessDefaultAdminCategories(item, mt = null) {
-  if (Array.isArray(item?.categories) && item.categories.length > 0) {
-    return item.categories;
+  const existingCleanCats = stripHiddenCategoryMarker(item?.categories);
+  if (existingCleanCats.length > 0) {
+    return existingCleanCats;
   }
-  const resolvedType = mt || normalizeCatalogMediaType(item);
-  const defaults = ["featured"];
   const countries =
     item?.origin_country ||
     (Array.isArray(item?.production_countries)
       ? item.production_countries.map((c) => c.iso_3166_1)
       : []);
   const lang = item?.original_language || "";
+  const genreIds = Array.isArray(item?.genre_ids)
+    ? item.genre_ids
+    : Array.isArray(item?.genres)
+      ? item.genres.map((g) => (typeof g === "object" ? g?.id : g))
+      : [];
+  const isJapaneseAnime =
+    genreIds.includes(16) && (countries.includes("JP") || lang === "ja");
+  if (item?._presetCategory === "adult") {
+    return ["adult"];
+  }
+  if (item?._presetCategory === "hentai" || (item?.adult === true && isJapaneseAnime)) {
+    return ["hentai"];
+  }
+  if (item?.adult === true) {
+    return ["adult"];
+  }
+  const resolvedType = mt || normalizeCatalogMediaType(item);
+  const defaults = ["featured"];
   if (countries.includes("KR") || lang === "ko") defaults.push("kdrama");
   else if (countries.includes("CN") || lang === "zh") defaults.push("cdrama");
   else if (countries.includes("JP") || lang === "ja") defaults.push("jdrama");
@@ -739,4 +990,34 @@ export function formatYearFilterLabel(yearFilter = "all") {
   if (yearFilter === "2000s") return "2000-аад он";
   if (yearFilter === "older") return "2000 оноос өмнө";
   return `${yearFilter} он`;
+}
+
+export const RATING_FILTER_OPTIONS = [
+  { id: "all", label: "⭐ Бүх үнэлгээ" },
+  { id: "9", label: "⭐ 9.0+" },
+  { id: "8", label: "⭐ 8.0+" },
+  { id: "7", label: "⭐ 7.0+" },
+  { id: "6", label: "⭐ 6.0+" },
+  { id: "5", label: "⭐ 5.0+" },
+];
+
+export function matchesRatingFilter(item, ratingFilter = "all") {
+  if (!ratingFilter || ratingFilter === "all") return true;
+  const minRating = Number(ratingFilter);
+  if (!Number.isFinite(minRating) || minRating <= 0) return true;
+  const score = Number(item?.vote_average);
+  return Number.isFinite(score) && score >= minRating;
+}
+
+export function filterItemsByRating(items = [], ratingFilter = "all") {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  if (!ratingFilter || ratingFilter === "all") return items;
+  return items.filter((item) => matchesRatingFilter(item, ratingFilter));
+}
+
+export function formatRatingFilterLabel(ratingFilter = "all") {
+  if (!ratingFilter || ratingFilter === "all") return "Бүх үнэлгээ";
+  const minRating = Number(ratingFilter);
+  if (!Number.isFinite(minRating) || minRating <= 0) return "Бүх үнэлгээ";
+  return `★ ${minRating}+ үнэлгээтэй`;
 }

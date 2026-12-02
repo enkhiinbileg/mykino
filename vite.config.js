@@ -5,6 +5,10 @@ import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import { evaluateQpayPaymentStatus } from "./src/utils/qpayHelpers.js";
+import {
+  resolveVidnestAnimeHls,
+  proxyVidnestM3u8,
+} from "./api/_shared/vidnestHls.js";
 
 function srtToVtt(srtText) {
   const normalized = (srtText || "")
@@ -866,6 +870,63 @@ function mongolSubtitleServerPlugin() {
               res.end(JSON.stringify({ ok: false, error: err.message }));
             }
           });
+          return;
+        }
+
+        if (
+          req.url &&
+          req.url.startsWith("/api/vidnest/anime") &&
+          req.method === "GET"
+        ) {
+          (async () => {
+            try {
+              const urlObj = new URL(req.url, "http://localhost");
+              const result = await resolveVidnestAnimeHls({
+                anilistId: urlObj.searchParams.get("anilistId"),
+                episode: urlObj.searchParams.get("episode"),
+                dubMode: urlObj.searchParams.get("dubMode") || "sub",
+              });
+              res.statusCode = result.ok ? 200 : 404;
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.end(JSON.stringify(result));
+            } catch (err) {
+              res.statusCode = 500;
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.end(JSON.stringify({ ok: false, error: err.message }));
+            }
+          })();
+          return;
+        }
+
+        if (
+          req.url &&
+          req.url.startsWith("/api/vidnest/m3u8") &&
+          req.method === "GET"
+        ) {
+          (async () => {
+            try {
+              const urlObj = new URL(req.url, "http://localhost");
+              const result = await proxyVidnestM3u8({
+                targetUrl: urlObj.searchParams.get("url"),
+                referer: urlObj.searchParams.get("referer") || "https://megaplay.buzz/",
+              });
+              if (!result.ok) {
+                res.statusCode = result.status || 502;
+                res.end(result.error || "Proxy error");
+                return;
+              }
+              res.statusCode = 200;
+              res.setHeader("Access-Control-Allow-Origin", "*");
+              res.setHeader(
+                "Content-Type",
+                "application/vnd.apple.mpegurl; charset=utf-8",
+              );
+              res.end(result.content);
+            } catch (err) {
+              res.statusCode = 502;
+              res.end(err.message || "Proxy error");
+            }
+          })();
           return;
         }
 

@@ -10,8 +10,14 @@ import {
   hasAnyGeminiKey,
   hasCyrillicText,
   isTranslatedCyrillicValue,
+  normalizeVideoUrlInput,
+  parseBulkEpisodeVideoLinks,
+  isEpisodeHidden,
+  setEpisodeVisibility,
+  setEpisodesVisibilityBatch,
 } from "../utils/aiSubtitleTranslator";
 import { getSubKey, hasMongolSubtitle } from "../utils/mongolSubtitles";
+import R2VideoUploadButton from "./R2VideoUploadButton";
 
 export default function AdminEpisodesEditorTab({
   tmdbId,
@@ -30,12 +36,17 @@ export default function AdminEpisodesEditorTab({
   const [epTranslations, setEpTranslations] = useState(() =>
     getCachedEpisodeTranslations(tmdbId),
   );
-  const [drafts, setDrafts] = useState({}); // { "s1e1": { name, overview } }
+  const [drafts, setDrafts] = useState({}); // { "s1e1": { name, overview, videoUrl } }
   const [seasonNameInput, setSeasonNameInput] = useState("");
-  const [filterMode, setFilterMode] = useState("all"); // "all" | "missing_meta" | "missing_sub"
+  const [filterMode, setFilterMode] = useState("all"); // "all" | "visible" | "hidden" | "missing_video" | "missing_meta" | "missing_sub"
   const [search, setSearch] = useState("");
   const [savingAll, setSavingAll] = useState(false);
   const [savingKey, setSavingKey] = useState(null);
+  const [togglingVisKey, setTogglingVisKey] = useState(null);
+  const [bulkVisBusy, setBulkVisBusy] = useState(false);
+  const [showBulkVideoBox, setShowBulkVideoBox] = useState(false);
+  const [bulkVideoText, setBulkVideoText] = useState("");
+  const [savingBulkVideos, setSavingBulkVideos] = useState(false);
   const [aiBusyKey, setAiBusyKey] = useState(null); // "season" | "season_force" | "all" | "s1e1"
   const [subTick, setSubTick] = useState(0);
 
@@ -129,12 +140,38 @@ export default function AdminEpisodesEditorTab({
     return {
       name: tr.name ?? "",
       overview: tr.overview ?? "",
+      videoUrl: tr.videoUrl ?? "",
     };
   };
 
   const dirtyKeys = useMemo(() => {
     return Object.keys(drafts);
   }, [drafts]);
+
+  const seasonVisibilityStats = useMemo(() => {
+    void subTick;
+    let visible = 0;
+    let hidden = 0;
+    let withSub = 0;
+    let withVideo = 0;
+    for (const ep of rawEpisodes) {
+      const epNum = Number(ep.episode_number ?? ep.episode);
+      if (isEpisodeHidden(epTranslations, effectiveSeasonNum, epNum)) {
+        hidden++;
+      } else {
+        visible++;
+      }
+      if (hasMongolSubtitle(getSubKey("tv", tmdbId, effectiveSeasonNum, epNum))) {
+        withSub++;
+      }
+      const key = `s${effectiveSeasonNum}e${epNum}`;
+      const vUrl = normalizeVideoUrlInput(
+        drafts[key] ? drafts[key].videoUrl : epTranslations[key]?.videoUrl || "",
+      );
+      if (vUrl) withVideo++;
+    }
+    return { visible, hidden, withSub, withVideo };
+  }, [rawEpisodes, effectiveSeasonNum, epTranslations, drafts, tmdbId, subTick]);
 
   const filteredEpisodes = useMemo(() => {
     void subTick;
@@ -148,8 +185,15 @@ export default function AdminEpisodesEditorTab({
       const shownOverview = draft
         ? draft.overview
         : tr.overview || ep.overview || "";
+      const shownVideoUrl = normalizeVideoUrlInput(
+        draft ? draft.videoUrl : tr.videoUrl || "",
+      );
       const hasSub = hasMongolSubtitle(getSubKey("tv", tmdbId, effectiveSeasonNum, epNum));
+      const hiddenEp = isEpisodeHidden(epTranslations, effectiveSeasonNum, epNum);
 
+      if (filterMode === "visible" && hiddenEp) return false;
+      if (filterMode === "hidden" && !hiddenEp) return false;
+      if (filterMode === "missing_video" && shownVideoUrl) return false;
       if (filterMode === "missing_sub" && hasSub) return false;
       if (filterMode === "missing_meta") {
         const hasMnName = isTranslatedCyrillicValue(tr.name);
@@ -158,7 +202,7 @@ export default function AdminEpisodesEditorTab({
         if (hasMnName && !needsOv) return false;
       }
       if (q) {
-        const hay = `${epNum} ${shownName} ${shownOverview} ${ep.name || ""} ${ep.overview || ""}`.toLowerCase();
+        const hay = `${epNum} ${shownName} ${shownOverview} ${shownVideoUrl} ${ep.name || ""} ${ep.overview || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -181,12 +225,88 @@ export default function AdminEpisodesEditorTab({
       const current = prev[key] || {
         name: epTranslations[key]?.name ?? "",
         overview: epTranslations[key]?.overview ?? "",
+        videoUrl: epTranslations[key]?.videoUrl ?? "",
       };
       return {
         ...prev,
         [key]: { ...current, ...patch },
       };
     });
+  };
+
+  const handleToggleEpisodeVisibility = async (ep) => {
+    const epNum = Number(ep.episode_number ?? ep.episode);
+    const key = `s${effectiveSeasonNum}e${epNum}`;
+    const currentlyHidden = isEpisodeHidden(epTranslations, effectiveSeasonNum, epNum);
+    const nextVisible = currentlyHidden;
+    setTogglingVisKey(key);
+    try {
+      const updated = await setEpisodeVisibility(
+        tmdbId,
+        effectiveSeasonNum,
+        epNum,
+        nextVisible,
+      );
+      setEpTranslations(updated);
+      onShowToast?.(
+        nextVisible
+          ? `👁 S${effectiveSeasonNum}E${epNum} сайт дээр ил гарлаа!`
+          : `🙈 S${effectiveSeasonNum}E${epNum} сайтаас нуугдлаа (зөвхөн админ харна)`,
+      );
+    } finally {
+      setTogglingVisKey(null);
+    }
+  };
+
+  const handleBulkSeasonVisibility = async (mode) => {
+    if (bulkVisBusy || rawEpisodes.length === 0) return;
+    setBulkVisBusy(true);
+    try {
+      const entries = rawEpisodes.map((ep) => {
+        const epNum = Number(ep.episode_number ?? ep.episode);
+        const key = `s${effectiveSeasonNum}e${epNum}`;
+        let visible = true;
+        if (mode === "hide_all") {
+          visible = false;
+        } else if (mode === "show_all") {
+          visible = true;
+        } else if (mode === "only_subbed") {
+          visible = hasMongolSubtitle(
+            getSubKey("tv", tmdbId, effectiveSeasonNum, epNum),
+          );
+        } else if (mode === "only_video") {
+          visible = Boolean(
+            normalizeVideoUrlInput(
+              drafts[key] ? drafts[key].videoUrl : epTranslations[key]?.videoUrl || "",
+            ),
+          );
+        }
+        return { season: effectiveSeasonNum, episode: epNum, visible };
+      });
+      const updated = await setEpisodesVisibilityBatch(tmdbId, entries);
+      setEpTranslations(updated);
+      const visibleCount = entries.filter((e) => e.visible).length;
+      const hiddenCount = entries.length - visibleCount;
+      if (mode === "show_all") {
+        onShowToast?.(
+          `👁 ${effectiveSeasonNum}-р бүлгийн бүх ${visibleCount} ангийг ил гаргалаа!`,
+        );
+      } else if (mode === "hide_all") {
+        onShowToast?.(
+          `🙈 ${effectiveSeasonNum}-р бүлгийн бүх ${hiddenCount} ангийг нуулаа!`,
+        );
+      } else if (mode === "only_subbed") {
+        onShowToast?.(
+          `🇲🇳 Хадмалтай ${visibleCount} анги ил, хадмалгүй ${hiddenCount} анги нуугдлаа!`,
+        );
+      } else if (mode === "only_video") {
+        onShowToast?.(
+          `🎬 Видео линк оруулсан ${visibleCount} анги ил, линкгүй ${hiddenCount} анги нуугдлаа!`,
+        );
+      }
+    } finally {
+      setBulkVisBusy(false);
+    }
   };
 
   const handleSaveSingleEpisode = async (ep) => {
@@ -201,6 +321,7 @@ export default function AdminEpisodesEditorTab({
           [key]: {
             name: String(draft.name || "").trim(),
             overview: String(draft.overview || "").trim(),
+            videoUrl: normalizeVideoUrlInput(draft.videoUrl || ""),
             manual: true,
           },
         },
@@ -229,6 +350,7 @@ export default function AdminEpisodesEditorTab({
         payload[k] = {
           name: String(d.name || "").trim(),
           overview: String(d.overview || "").trim(),
+          videoUrl: normalizeVideoUrlInput(d.videoUrl || ""),
           manual: true,
         };
       }
@@ -239,10 +361,49 @@ export default function AdminEpisodesEditorTab({
       setEpTranslations(updated);
       setDrafts({});
       onShowToast?.(
-        `✓ ${Object.keys(payload).length} ангийн нэр & тайлбар хадгалагдлаа!`,
+        `✓ ${Object.keys(payload).length} ангийн мэдээлэл & видео линк хадгалагдлаа!`,
       );
     } finally {
       setSavingAll(false);
+    }
+  };
+
+  const parsedBulkPreview = useMemo(
+    () =>
+      parseBulkEpisodeVideoLinks(bulkVideoText, rawEpisodes, effectiveSeasonNum),
+    [bulkVideoText, rawEpisodes, effectiveSeasonNum],
+  );
+
+  const handleSaveBulkVideoLinks = async () => {
+    const entries = Object.entries(parsedBulkPreview);
+    if (entries.length === 0) {
+      onShowToast?.("⚠️ Хүчинтэй видео линк олдсонгүй.");
+      return;
+    }
+    setSavingBulkVideos(true);
+    try {
+      const payload = {};
+      for (const [k, url] of entries) {
+        payload[k] = {
+          videoUrl: url,
+          manual: true,
+        };
+      }
+      const updated = await saveEpisodeTranslations(tmdbId, payload, {
+        overwrite: true,
+        forceOverwrite: true,
+      });
+      setEpTranslations(updated);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const [k] of entries) delete next[k];
+        return next;
+      });
+      setBulkVideoText("");
+      setShowBulkVideoBox(false);
+      onShowToast?.(`✓ ${entries.length} ангийн видео линк амжилттай хадгалагдлаа!`);
+    } finally {
+      setSavingBulkVideos(false);
     }
   };
 
@@ -405,10 +566,22 @@ export default function AdminEpisodesEditorTab({
               getSubKey("tv", tmdbId, s.seasonNumber, ep.episode_number ?? ep.episode),
             ),
           ).length;
+          const videoCount = eps.filter((ep) => {
+            const epNum = ep.episode_number ?? ep.episode;
+            return Boolean(
+              normalizeVideoUrlInput(
+                epTranslations[`s${s.seasonNumber}e${epNum}`]?.videoUrl || "",
+              ),
+            );
+          }).length;
           const trCount = eps.filter((ep) => {
             const epNum = ep.episode_number ?? ep.episode;
             const tr = epTranslations[`s${s.seasonNumber}e${epNum}`];
             return isTranslatedCyrillicValue(tr?.name);
+          }).length;
+          const hiddenCount = eps.filter((ep) => {
+            const epNum = ep.episode_number ?? ep.episode;
+            return isEpisodeHidden(epTranslations, s.seasonNumber, epNum);
           }).length;
           const sLabel =
             richMeta?.seasons?.[String(s.seasonNumber)] ||
@@ -433,7 +606,8 @@ export default function AdminEpisodesEditorTab({
                 color: active ? "#fff" : "var(--text2)",
               }}
             >
-              {sLabel} • 📝 {trCount}/{eps.length} • 🇲🇳 {subCount}/{eps.length}
+              {sLabel} • 🎬 {videoCount}/{eps.length} • 📝 {trCount}/{eps.length} • 🇲🇳 {subCount}/{eps.length}
+              {hiddenCount > 0 ? ` • 🙈 ${hiddenCount}` : ""}
             </button>
           );
         })}
@@ -533,7 +707,175 @@ export default function AdminEpisodesEditorTab({
               ? "⏳ Бүх бүлгийг орчуулж байна…"
               : "🌐 Бүх бүлгийн ангийг орчуулах"}
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setShowBulkVideoBox((v) => !v)}
+            style={{
+              padding: "6px 12px",
+              fontSize: 12,
+              borderColor: showBulkVideoBox
+                ? "rgba(245, 197, 24, 0.7)"
+                : "rgba(16, 185, 129, 0.55)",
+              color: showBulkVideoBox ? "#fde047" : "#6ee7b7",
+              background: showBulkVideoBox
+                ? "rgba(245, 197, 24, 0.12)"
+                : "rgba(16, 185, 129, 0.1)",
+            }}
+          >
+            🔗 {showBulkVideoBox ? "Бөөнөөр наах хаах" : "Ангиудын видео линк бөөнөөр наах"}
+          </button>
         </div>
+
+        {/* Bulk Episode Visibility Controls */}
+        <div
+          style={{
+            display: "flex",
+            gap: 6,
+            flexWrap: "wrap",
+            alignItems: "center",
+            paddingTop: 8,
+            borderTop: "1px solid var(--border)",
+          }}
+        >
+          <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text2)" }}>
+            👁 Ангийн харагдац ({seasonVisibilityStats.visible} ил · {seasonVisibilityStats.hidden} нуусан):
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={bulkVisBusy || seasonVisibilityStats.hidden === 0}
+            onClick={() => handleBulkSeasonVisibility("show_all")}
+            style={{
+              padding: "4px 10px",
+              fontSize: 11.5,
+              borderColor: "rgba(16, 185, 129, 0.5)",
+              color: "#6ee7b7",
+            }}
+            title="Энэ бүлгийн бүх ангийг сайт дээр ил болгох"
+          >
+            👁 Бүгдийг ил болгох
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={bulkVisBusy || seasonVisibilityStats.visible === 0}
+            onClick={() => handleBulkSeasonVisibility("hide_all")}
+            style={{
+              padding: "4px 10px",
+              fontSize: 11.5,
+              borderColor: "rgba(245, 158, 11, 0.48)",
+              color: "#fbbf24",
+            }}
+            title="Энэ бүлгийн бүх ангийг түр нуух (дараа нь бэлэн болсон ангиа нэг нэгээр ил гаргана)"
+          >
+            🙈 Бүгдийг нуух
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={bulkVisBusy || rawEpisodes.length === 0}
+            onClick={() => handleBulkSeasonVisibility("only_subbed")}
+            style={{
+              padding: "4px 10px",
+              fontSize: 11.5,
+              borderColor: "rgba(99, 202, 183, 0.45)",
+              color: "#99f6e4",
+            }}
+            title="Монгол хадмал орсон ангиудыг ил болгож, хадмалгүй ангиудыг автоматаар нуух"
+          >
+            🇲🇳 Зөвхөн хадмалтайг ил ({seasonVisibilityStats.withSub})
+          </button>
+          {seasonVisibilityStats.withVideo > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={bulkVisBusy}
+              onClick={() => handleBulkSeasonVisibility("only_video")}
+              style={{
+                padding: "4px 10px",
+                fontSize: 11.5,
+                borderColor: "rgba(139, 92, 246, 0.5)",
+                color: "#c4b5fd",
+              }}
+              title="Өөрийн видео линк оруулсан ангиудыг ил болгож, линкгүйг нуух"
+            >
+              🎬 Зөвхөн линктэйг ил ({seasonVisibilityStats.withVideo})
+            </button>
+          )}
+        </div>
+
+        {showBulkVideoBox && (
+          <div
+            style={{
+              padding: "11px 12px",
+              borderRadius: 9,
+              background: "var(--surface)",
+              border: "1px solid rgba(16, 185, 129, 0.4)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.45 }}>
+              <strong>Мөр бүрд 1 ангийн линк</strong> (эсвэл <code>1: https://...</code>,{" "}
+              <code>S1E2 https://...</code>, эсвэл <code>&lt;iframe src=&quot;...&quot;&gt;</code>) наана уу —{" "}
+              <strong>{effectiveSeasonNum}-р бүлгийн</strong> ангиудад дарааллаар нь шууд онооно:
+            </div>
+            <textarea
+              className="apikey-input"
+              rows={5}
+              style={{
+                width: "100%",
+                marginBottom: 0,
+                padding: "8px 10px",
+                fontSize: 12,
+                fontFamily: "monospace",
+                resize: "vertical",
+              }}
+              placeholder={
+                "https://.../episode-1.m3u8\nhttps://.../episode-2.mp4\nэсвэл:\nS1E1 https://.../embed/1\nS1E2 <iframe src=\"https://.../embed/2\"></iframe>"
+              }
+              value={bulkVideoText}
+              onChange={(e) => setBulkVideoText(e.target.value)}
+            />
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: 12, color: "#6ee7b7", fontWeight: 600 }}>
+                {Object.keys(parsedBulkPreview).length > 0
+                  ? `✓ ${Object.keys(parsedBulkPreview).length} ангийн линк танигдлаа (${Object.keys(parsedBulkPreview).slice(0, 6).map((k) => k.toUpperCase()).join(", ")}${Object.keys(parsedBulkPreview).length > 6 ? "…" : ""})`
+                  : "Линкүүдээ дээрх талбарт наана уу"}
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={
+                  savingBulkVideos ||
+                  Object.keys(parsedBulkPreview).length === 0
+                }
+                onClick={handleSaveBulkVideoLinks}
+                style={{
+                  padding: "6px 14px",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  background: "linear-gradient(135deg, #10b981, #059669)",
+                  border: "none",
+                }}
+              >
+                {savingBulkVideos
+                  ? "⏳ Хадгалж байна…"
+                  : `💾 ${Object.keys(parsedBulkPreview).length} ангийн линкийг хадгалах`}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Filter & Bulk Save Bar */}
@@ -556,9 +898,15 @@ export default function AdminEpisodesEditorTab({
           />
           {[
             { id: "all", label: `Бүгд (${rawEpisodes.length})` },
+            { id: "visible", label: `👁 Ил (${seasonVisibilityStats.visible})` },
+            { id: "hidden", label: `🙈 Нуусан (${seasonVisibilityStats.hidden})` },
+            { id: "missing_video", label: "🔗 Видео линкгүй" },
             { id: "missing_meta", label: "📝 Нэр/Тайлбар дутуу" },
             { id: "missing_sub", label: "🇲🇳 Хадмалгүй" },
-          ].map((f) => (
+          ].map((f) => {
+            const active = filterMode === f.id;
+            const isHiddenPill = f.id === "hidden";
+            return (
             <button
               key={f.id}
               type="button"
@@ -569,20 +917,27 @@ export default function AdminEpisodesEditorTab({
                 fontSize: 11.5,
                 fontWeight: 600,
                 cursor: "pointer",
-                border:
-                  filterMode === f.id
-                    ? "1px solid #63cab7"
-                    : "1px solid var(--border)",
-                background:
-                  filterMode === f.id
-                    ? "rgba(99,202,183,0.16)"
-                    : "var(--surface2)",
-                color: filterMode === f.id ? "#6ee7b7" : "var(--text2)",
+                border: active
+                  ? isHiddenPill
+                    ? "1px solid rgba(245, 158, 11, 0.75)"
+                    : "1px solid #63cab7"
+                  : "1px solid var(--border)",
+                background: active
+                  ? isHiddenPill
+                    ? "rgba(245, 158, 11, 0.18)"
+                    : "rgba(99,202,183,0.16)"
+                  : "var(--surface2)",
+                color: active
+                  ? isHiddenPill
+                    ? "#fbbf24"
+                    : "#6ee7b7"
+                  : "var(--text2)",
               }}
             >
               {f.label}
             </button>
-          ))}
+          );
+          })}
         </div>
 
         {dirtyKeys.length > 0 && (
@@ -618,20 +973,29 @@ export default function AdminEpisodesEditorTab({
           const hasSub = hasMongolSubtitle(
             getSubKey("tv", tmdbId, effectiveSeasonNum, epNum),
           );
+          const hasSavedVideo = Boolean(
+            normalizeVideoUrlInput(epTranslations[key]?.videoUrl || ""),
+          );
           const isBusyThis = aiBusyKey === key;
           const isSavingThis = savingKey === key;
+          const isTogglingVis = togglingVisKey === key;
+          const hiddenEp = isEpisodeHidden(epTranslations, effectiveSeasonNum, epNum);
 
           return (
             <div
               key={key}
               ref={isFocused ? focusedRef : null}
               style={{
-                background: "var(--surface2)",
+                background: hiddenEp
+                  ? "rgba(245, 158, 11, 0.05)"
+                  : "var(--surface2)",
                 border: isFocused
                   ? "1.5px solid #63cab7"
-                  : isDirty
-                    ? "1px solid rgba(245, 197, 24, 0.55)"
-                    : "1px solid var(--border)",
+                  : hiddenEp
+                    ? "1px dashed rgba(245, 158, 11, 0.55)"
+                    : isDirty
+                      ? "1px solid rgba(245, 197, 24, 0.55)"
+                      : "1px solid var(--border)",
                 borderRadius: 10,
                 padding: "11px 13px",
                 display: "flex",
@@ -660,6 +1024,7 @@ export default function AdminEpisodesEditorTab({
                         objectFit: "cover",
                         borderRadius: 5,
                         flexShrink: 0,
+                        opacity: hiddenEp ? 0.6 : 1,
                       }}
                     />
                   )}
@@ -680,6 +1045,37 @@ export default function AdminEpisodesEditorTab({
                         }}
                       >
                         S{effectiveSeasonNum}E{epNum}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: "1px 7px",
+                          borderRadius: 999,
+                          background: hiddenEp
+                            ? "rgba(245, 158, 11, 0.2)"
+                            : "rgba(16, 185, 129, 0.16)",
+                          color: hiddenEp ? "#fbbf24" : "#34d399",
+                          border: hiddenEp
+                            ? "1px solid rgba(245, 158, 11, 0.42)"
+                            : "1px solid rgba(16, 185, 129, 0.35)",
+                        }}
+                      >
+                        {hiddenEp ? "🙈 Нуусан" : "👁 Ил"}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: "1px 7px",
+                          borderRadius: 999,
+                          background: hasSavedVideo
+                            ? "rgba(16, 185, 129, 0.2)"
+                            : "rgba(248, 113, 113, 0.14)",
+                          color: hasSavedVideo ? "#6ee7b7" : "#fca5a5",
+                        }}
+                      >
+                        {hasSavedVideo ? "🎬 Линктэй" : "🔗 Линкгүй"}
                       </span>
                       <span
                         style={{
@@ -738,6 +1134,35 @@ export default function AdminEpisodesEditorTab({
                   <button
                     type="button"
                     className="btn btn-secondary"
+                    disabled={isTogglingVis || bulkVisBusy}
+                    onClick={() => handleToggleEpisodeVisibility(ep)}
+                    style={{
+                      padding: "4px 9px",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      borderColor: hiddenEp
+                        ? "rgba(16, 185, 129, 0.6)"
+                        : "rgba(245, 158, 11, 0.45)",
+                      background: hiddenEp
+                        ? "rgba(16, 185, 129, 0.16)"
+                        : "rgba(245, 158, 11, 0.08)",
+                      color: hiddenEp ? "#6ee7b7" : "#fbbf24",
+                    }}
+                    title={
+                      hiddenEp
+                        ? "Энэ ангийг сайт дээр шууд ил болгох"
+                        : "Энэ ангийг энгийн хэрэглэгчдээс нуух"
+                    }
+                  >
+                    {isTogglingVis
+                      ? "⏳"
+                      : hiddenEp
+                        ? "👁 Ил гаргах"
+                        : "🙈 Нуух"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
                     disabled={Boolean(aiBusyKey)}
                     onClick={() => handleAiTranslateSingleEpisode(ep)}
                     style={{ padding: "4px 9px", fontSize: 11.5 }}
@@ -778,6 +1203,76 @@ export default function AdminEpisodesEditorTab({
                     {isSavingThis ? "⏳" : "💾 Хадгалах"}
                   </button>
                 </div>
+              </div>
+
+              {/* Per-Episode Custom Video URL + Direct R2 Upload */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <input
+                  className="apikey-input"
+                  style={{
+                    flex: "1 1 240px",
+                    marginBottom: 0,
+                    padding: "6px 10px",
+                    fontSize: 12,
+                    borderColor: draft.videoUrl
+                      ? "rgba(16, 185, 129, 0.55)"
+                      : undefined,
+                  }}
+                  placeholder={`🎬 S${effectiveSeasonNum}E${epNum} видео линк (.mp4, .m3u8, embed URL эсвэл <iframe src="...">)`}
+                  value={draft.videoUrl || ""}
+                  onChange={(e) =>
+                    updateDraft(ep, {
+                      videoUrl: normalizeVideoUrlInput(e.target.value),
+                    })
+                  }
+                />
+                <R2VideoUploadButton
+                  mediaType="tv"
+                  tmdbId={tmdbId}
+                  season={effectiveSeasonNum}
+                  episode={epNum}
+                  compact={true}
+                  label="☁️ R2 Хуулах"
+                  onToast={onShowToast}
+                  onUploaded={async (publicUrl) => {
+                    const updated = await saveEpisodeTranslations(
+                      tmdbId,
+                      {
+                        [key]: {
+                          name: String(draft.name || "").trim(),
+                          overview: String(draft.overview || "").trim(),
+                          videoUrl: publicUrl,
+                          manual: true,
+                        },
+                      },
+                      { overwrite: true, forceOverwrite: true },
+                    );
+                    setEpTranslations(updated);
+                    setDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[key];
+                      return next;
+                    });
+                  }}
+                />
+                {draft.videoUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => updateDraft(ep, { videoUrl: "" })}
+                    style={{ padding: "5px 8px", fontSize: 12 }}
+                    title="Энэ ангийн видео линкийг арилгах"
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
 
               {/* Editable Title & Overview */}

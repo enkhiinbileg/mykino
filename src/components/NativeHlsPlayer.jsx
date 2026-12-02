@@ -62,6 +62,7 @@ export default function NativeHlsPlayer({
   src,
   poster = "",
   initialPct = 0,
+  suppressNativeSubtitles = true,
   playerWrapRef = null,
   setPlayerFullscreen = null,
   onProgress,
@@ -75,6 +76,12 @@ export default function NativeHlsPlayer({
   const restoredPosRef = useRef(false);
   const hideUiTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const onPlaybackSyncRef = useRef(onPlaybackSync);
+  onPlaybackSyncRef.current = onPlaybackSync;
+  const suppressNativeSubtitlesRef = useRef(suppressNativeSubtitles);
+  suppressNativeSubtitlesRef.current = suppressNativeSubtitles;
 
   const [paused, setPaused] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -107,27 +114,70 @@ export default function NativeHlsPlayer({
     setLevels([]);
     setCurrentLevel(-1);
 
-    const isHlsSource = /\.m3u8(?:$|[?#])/i.test(src);
+    const isHlsSource =
+      /\.m3u8(?:$|[?#])/i.test(src) || src.includes("/api/vidnest/m3u8");
+
+    const disableVideoTextTracks = () => {
+      if (!suppressNativeSubtitlesRef.current) return;
+      try {
+        const tracks = video.textTracks;
+        if (tracks) {
+          for (let i = 0; i < tracks.length; i++) {
+            if (tracks[i].mode !== "disabled") {
+              tracks[i].mode = "disabled";
+            }
+          }
+        }
+      } catch {}
+    };
+
+    disableVideoTextTracks();
+    const textTracks = video.textTracks;
+    textTracks?.addEventListener?.("addtrack", disableVideoTextTracks);
+    textTracks?.addEventListener?.("change", disableVideoTextTracks);
 
     if (isHlsSource && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 60,
+        ...(suppressNativeSubtitlesRef.current
+          ? {
+              enableWebVTT: false,
+              enableIMSC1: false,
+              enableCEA708Captions: false,
+              renderTextTracksNatively: false,
+            }
+          : {}),
       });
       hlsRef.current = hls;
       hls.loadSource(src);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+        if (suppressNativeSubtitlesRef.current) {
+          hls.subtitleDisplay = false;
+          hls.subtitleTrack = -1;
+          disableVideoTextTracks();
+        }
         const list = (data?.levels || []).map((lvl, idx) => ({
           idx,
           label: lvl.height ? `${lvl.height}p` : `Түвшин ${idx + 1}`,
         }));
         setLevels(list);
-        onReady?.();
+        onReadyRef.current?.();
         video.play().catch(() => {});
       });
+
+      if (Hls.Events.SUBTITLE_TRACKS_UPDATED) {
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+          if (suppressNativeSubtitlesRef.current) {
+            hls.subtitleDisplay = false;
+            hls.subtitleTrack = -1;
+            disableVideoTextTracks();
+          }
+        });
+      }
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data?.fatal) {
@@ -137,12 +187,14 @@ export default function NativeHlsPlayer({
             hls.recoverMediaError();
           } else {
             setStreamError("Видео урсгалыг ачааллаж чадсангүй.");
-            onReady?.();
+            onReadyRef.current?.();
           }
         }
       });
 
       return () => {
+        textTracks?.removeEventListener?.("addtrack", disableVideoTextTracks);
+        textTracks?.removeEventListener?.("change", disableVideoTextTracks);
         hls.destroy();
         hlsRef.current = null;
       };
@@ -150,22 +202,45 @@ export default function NativeHlsPlayer({
 
     video.src = src;
     const onLoadedMeta = () => {
-      onReady?.();
+      disableVideoTextTracks();
+      onReadyRef.current?.();
       video.play().catch(() => {});
     };
     const onError = () => {
       setStreamError("Видео файлыг тоглуулах боломжгүй байна.");
-      onReady?.();
+      onReadyRef.current?.();
     };
     video.addEventListener("loadedmetadata", onLoadedMeta);
     video.addEventListener("error", onError);
     return () => {
+      textTracks?.removeEventListener?.("addtrack", disableVideoTextTracks);
+      textTracks?.removeEventListener?.("change", disableVideoTextTracks);
       video.removeEventListener("loadedmetadata", onLoadedMeta);
       video.removeEventListener("error", onError);
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, onReady]);
+  }, [src]);
+
+  // Apply native subtitle suppression dynamically without tearing down the active video stream
+  useEffect(() => {
+    if (!suppressNativeSubtitles) return;
+    const video = videoRef.current;
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.subtitleDisplay = false;
+        hlsRef.current.subtitleTrack = -1;
+      } catch {}
+    }
+    try {
+      const tracks = video?.textTracks;
+      if (tracks) {
+        for (let i = 0; i < tracks.length; i++) {
+          if (tracks[i].mode !== "disabled") tracks[i].mode = "disabled";
+        }
+      }
+    } catch {}
+  }, [suppressNativeSubtitles]);
 
   useEffect(() => {
     return () => {
@@ -173,24 +248,42 @@ export default function NativeHlsPlayer({
     };
   }, []);
 
+  const controlsVisibleRef = useRef(true);
+  controlsVisibleRef.current = uiVisible || paused;
+
   const syncOverlay = useCallback(
-    (v) => {
+    (v, nextControlsVisible = controlsVisibleRef.current) => {
       if (!v) return;
-      onPlaybackSync?.({
+      onPlaybackSyncRef.current?.({
         active: true,
+        isNativeVideo: true,
         currentTime: v.currentTime || 0,
         duration: v.duration || 0,
         paused: v.paused,
+        controlsVisible: Boolean(nextControlsVisible),
       });
     },
-    [onPlaybackSync],
+    [],
   );
 
   useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !src) return;
+    syncOverlay(v, uiVisible || paused);
+  }, [src, uiVisible, paused, syncOverlay]);
+
+  useEffect(() => {
     return () => {
-      onPlaybackSync?.({ active: false, currentTime: 0, duration: 0, paused: true });
+      onPlaybackSyncRef.current?.({
+        active: false,
+        isNativeVideo: false,
+        currentTime: 0,
+        duration: 0,
+        paused: true,
+        controlsVisible: true,
+      });
     };
-  }, [onPlaybackSync]);
+  }, []);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -276,7 +369,7 @@ export default function NativeHlsPlayer({
         className="native-hls-video"
         poster={poster || undefined}
         playsInline
-        preload="metadata"
+        preload="auto"
         onClick={handleSurfaceClick}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;

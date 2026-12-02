@@ -77,7 +77,7 @@ import {
 } from "./utils/updates";
 
 function AppShell() {
-  const { user, isAdmin, passwordRecoveryPending, clearPasswordRecovery } = useAuth();
+  const { user, isAdmin, authLoading, passwordRecoveryPending, clearPasswordRecovery } = useAuth();
   const initialRoute = useMemo(() => getCurrentRouteFromLocation(), []);
   // apiKey loaded async from secure storage (OS keychain) or default web key
   const [apiKey, setApiKey] = useState(() => getApiKey());
@@ -147,6 +147,28 @@ function AppShell() {
     () => buildAdminCatalogMap(adminCatalog),
     [adminCatalog],
   );
+
+  const allAdminCatalogMap = useMemo(
+    () => buildAdminCatalogMap(adminCatalog, { includeHidden: true }),
+    [adminCatalog],
+  );
+
+  const prevAuthRoleKeyRef = useRef(null);
+  useEffect(() => {
+    if (authLoading) return;
+    const roleKey = `${user?.id || "anon"}:${isAdmin ? "admin" : "user"}`;
+    if (prevAuthRoleKeyRef.current === null) {
+      prevAuthRoleKeyRef.current = roleKey;
+      if (isAdmin) {
+        syncAdminCatalogFromSupabase();
+      }
+      return;
+    }
+    if (prevAuthRoleKeyRef.current !== roleKey) {
+      prevAuthRoleKeyRef.current = roleKey;
+      syncAdminCatalogFromSupabase();
+    }
+  }, [authLoading, isAdmin, user?.id]);
 
   // ── Player accent + subtitle lang ─────────────────────────────────────────
   // Computed once here and passed as a prop to MoviePage / TVPage so neither
@@ -776,10 +798,10 @@ function AppShell() {
 
   // ── URL Routing hydration, popstate listener & dynamic title ─────────────
   useEffect(() => {
-    if (!apiKeyLoaded) return;
+    if (!apiKeyLoaded || authLoading) return;
     if (routeHydratedRef.current) return;
     let cancelled = false;
-    fetchMediaItemForRoute(initialRoute, apiKey)
+    fetchMediaItemForRoute(initialRoute, apiKey, { allowHidden: isAdmin })
       .then((item) => {
         if (cancelled) return;
         routeHydratedRef.current = true;
@@ -795,7 +817,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [apiKeyLoaded, apiKey, initialRoute]);
+  }, [apiKeyLoaded, authLoading, apiKey, initialRoute, isAdmin]);
 
   useEffect(() => {
     const onPopOrHash = async () => {
@@ -803,7 +825,9 @@ function AppShell() {
       popstateActiveRef.current = true;
       setShowSearch(false);
       if (route.page === "movie" || route.page === "tv") {
-        const item = await fetchMediaItemForRoute(route, apiKey);
+        const item = await fetchMediaItemForRoute(route, apiKey, {
+          allowHidden: isAdmin,
+        });
         if (item) {
           setSelected(item);
           setPage(route.page);
@@ -823,7 +847,7 @@ function AppShell() {
       window.removeEventListener("popstate", onPopOrHash);
       window.removeEventListener("hashchange", onPopOrHash);
     };
-  }, [apiKey]);
+  }, [apiKey, isAdmin]);
 
   useEffect(() => {
     if (!apiKeyLoaded || !routeHydratedRef.current) return;
@@ -960,9 +984,15 @@ function AppShell() {
     (item) => {
       if (!item?.id) return;
       const key = getCatalogItemKey(item);
-      const catalogMatch = key ? adminCatalogMap.get(key) : null;
+      const lookupMap = isAdmin ? allAdminCatalogMap : adminCatalogMap;
+      const catalogMatch = key ? lookupMap.get(key) : null;
       if (!catalogMatch) {
-        showToast("Энэ кино сайтад нэмэгдээгүй байна");
+        const isHiddenOnSite = key ? allAdminCatalogMap.has(key) : false;
+        showToast(
+          isHiddenOnSite
+            ? "Энэ кино одоогоор сайтад нээлттэй биш байна"
+            : "Энэ кино сайтад нэмэгдээгүй байна",
+        );
         return;
       }
       const nextItem = {
@@ -986,7 +1016,7 @@ function AppShell() {
       };
       navigate(nextItem.media_type === "tv" ? "tv" : "movie", nextItem);
     },
-    [navigate, adminCatalogMap, showToast, getMediaType],
+    [navigate, isAdmin, adminCatalogMap, allAdminCatalogMap, showToast, getMediaType],
   );
 
   const saveApiKey = useCallback((key) => {
@@ -1214,14 +1244,18 @@ function AppShell() {
   const handleNavigateAiJob = useCallback(
     async (jobInfo) => {
       if (!jobInfo?.tmdbId) return;
+      const mt = jobInfo.mediaType === "tv" ? "tv" : "movie";
       const route = {
-        page: jobInfo.mediaType === "tv" ? "tv" : "movie",
+        page: mt,
+        mediaType: mt,
         id: Number(jobInfo.tmdbId),
         season: jobInfo.season ?? null,
         episode: jobInfo.episode ?? null,
       };
       try {
-        const mediaItem = await fetchMediaItemForRoute(route, apiKey);
+        const mediaItem = await fetchMediaItemForRoute(route, apiKey, {
+          allowHidden: isAdmin,
+        });
         if (mediaItem) {
           navigate(route.page, {
             ...mediaItem,
@@ -1231,7 +1265,7 @@ function AppShell() {
         }
       } catch {}
     },
-    [apiKey, navigate],
+    [apiKey, isAdmin, navigate],
   );
 
   // Stable handler
@@ -1330,7 +1364,9 @@ function AppShell() {
                 apiKey={apiKey}
                 activeCategory={activeCategory}
                 onSelectCategory={setActiveCategory}
-                onOpenAdmin={isAdmin ? () => navigate("admin") : null}
+                onOpenAdmin={
+                  isAdmin ? (opts) => navigate("admin", opts || null) : null
+                }
               />
             )}
             {page === "movie" && selected && (
@@ -1397,7 +1433,11 @@ function AppShell() {
               />
             )}
             {page === "admin" && (
-              <AdminPage apiKey={apiKey} onSelect={handleSelectResult} />
+              <AdminPage
+                apiKey={apiKey}
+                onSelect={handleSelectResult}
+                initialPreset={selected?.initialPreset || null}
+              />
             )}
             {page === "settings" && (
               <SettingsPage

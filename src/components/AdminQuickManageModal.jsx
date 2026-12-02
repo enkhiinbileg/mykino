@@ -5,6 +5,7 @@ import {
   getAdminItem,
   addOrUpdateAdminItem,
   removeAdminItem,
+  isCatalogItemHidden,
   guessDefaultAdminCategories,
   parseSrtEpisodeFilename,
 } from "../utils/adminCatalog";
@@ -14,7 +15,7 @@ import {
   getSubKey,
   getMongolSubsManifest,
 } from "../utils/mongolSubtitles";
-import { secureStorage, STORAGE_KEYS } from "../utils/storage";
+import { storage, secureStorage, STORAGE_KEYS } from "../utils/storage";
 import { localizePosterWithGemini } from "../utils/aiPosterLocalizer";
 import { AdminSrtUploadButton } from "./MongolSubtitleOverlay";
 import AiSubtitleBatchPanel from "./AiSubtitleBatchPanel";
@@ -23,6 +24,7 @@ import AdminSrtEditorPanel from "./AdminSrtEditorPanel";
 import AdminEpisodesEditorTab from "./AdminEpisodesEditorTab";
 import AdminCastEditorTab from "./AdminCastEditorTab";
 import GeminiKeyManagerPanel from "./GeminiKeyManagerPanel";
+import R2VideoUploadButton from "./R2VideoUploadButton";
 import { AiElapsedTimerBadge } from "./AiJobProgressDetails";
 import { useElapsedMs } from "../utils/useElapsedMs";
 import {
@@ -45,6 +47,7 @@ import {
   hasAnyGeminiKey,
   hasCyrillicText,
   isTranslatedCyrillicValue,
+  normalizeVideoUrlInput,
 } from "../utils/aiSubtitleTranslator";
 
 export { guessDefaultAdminCategories };
@@ -90,7 +93,14 @@ export default function AdminQuickManageModal({
       ? existing.categories
       : guessDefaultAdminCategories(item, mt),
   );
-  const [isHero, setIsHero] = useState(() => Boolean(existing?.isHero));
+  const [isHidden, setIsHidden] = useState(() =>
+    existing
+      ? isCatalogItemHidden(existing)
+      : storage.get("adminPublishImmediatelyOnAdd") === false,
+  );
+  const [isHero, setIsHero] = useState(
+    () => !isCatalogItemHidden(existing) && Boolean(existing?.isHero),
+  );
   const [customTitle, setCustomTitle] = useState(
     () => existing?.customTitle || cachedMeta?.title || richMeta?.title || "",
   );
@@ -358,12 +368,17 @@ export default function AdminQuickManageModal({
   };
 
   const persistCurrentItem = (overrides = {}) => {
+    const resolvedHidden =
+      overrides.isHidden !== undefined ? Boolean(overrides.isHidden) : isHidden;
     addOrUpdateAdminItem(baseItem, {
       categories: selectedCategories,
-      isHero,
+      isHero: resolvedHidden ? false : isHero,
+      isHidden: resolvedHidden,
       customTitle: overrides.customTitle ?? customTitle,
       customOverview: overrides.customOverview ?? customOverview,
-      customVideoUrl: overrides.customVideoUrl ?? customVideoUrl,
+      customVideoUrl: normalizeVideoUrlInput(
+        overrides.customVideoUrl ?? customVideoUrl,
+      ),
       posterPath: overrides.posterPath ?? customPosterPath,
       backdropPath: overrides.backdropPath ?? customBackdropPath,
     });
@@ -812,11 +827,21 @@ export default function AdminQuickManageModal({
                   <span>•</span>
                   <span
                     style={{
-                      color: existing ? "#48c774" : "#f5c518",
+                      color: existing
+                        ? isHidden
+                          ? "#fbbf24"
+                          : "#48c774"
+                        : "#f5c518",
                       fontWeight: 700,
                     }}
                   >
-                    {existing ? "✓ Сайтад орсон" : "Шинээр нэмэх"}
+                    {existing
+                      ? isHidden
+                        ? "🙈 Сайтаас нуусан (Ноорог)"
+                        : "👁 Сайтад ил"
+                      : isHidden
+                        ? "🙈 Шинээр нэмэх (Нуусан)"
+                        : "Шинээр нэмэх"}
                   </span>
                   <span
                     style={{
@@ -1310,13 +1335,68 @@ export default function AdminQuickManageModal({
                 </div>
               </div>
 
+              {/* Site Visibility Toggle */}
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: "var(--text)",
+                  background: isHidden
+                    ? "rgba(245, 158, 11, 0.12)"
+                    : "rgba(16, 185, 129, 0.1)",
+                  padding: "11px 14px",
+                  borderRadius: 9,
+                  border: isHidden
+                    ? "1px solid rgba(245, 158, 11, 0.45)"
+                    : "1px solid rgba(16, 185, 129, 0.4)",
+                }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={!isHidden}
+                    onChange={(e) => {
+                      const visible = e.target.checked;
+                      setIsHidden(!visible);
+                      if (!visible) setIsHero(false);
+                    }}
+                    style={{ width: 16, height: 16, accentColor: "#10b981" }}
+                  />
+                  <span>
+                    {isHidden
+                      ? "🙈 Сайтаас нуусан — зөвхөн Админ самбарт харагдана"
+                      : "👁 Сайт дээр шууд харуулах — бүх үзэгчдэд нээлттэй"}
+                  </span>
+                </span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: isHidden
+                      ? "rgba(245, 158, 11, 0.22)"
+                      : "rgba(16, 185, 129, 0.22)",
+                    color: isHidden ? "#fbbf24" : "#6ee7b7",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {isHidden ? "НУУСАН" : "ИЛ"}
+                </span>
+              </label>
+
               {/* Pin to Hero Banner */}
               <label
                 style={{
                   display: "flex",
                   alignItems: "center",
                   gap: 10,
-                  cursor: "pointer",
+                  cursor: isHidden ? "not-allowed" : "pointer",
                   fontSize: 13,
                   fontWeight: 600,
                   color: "var(--text)",
@@ -1324,15 +1404,27 @@ export default function AdminQuickManageModal({
                   padding: "10px 14px",
                   borderRadius: 8,
                   border: "1px solid var(--border)",
+                  opacity: isHidden ? 0.55 : 1,
                 }}
+                title={
+                  isHidden
+                    ? "Баннер дээр тавихын тулд эхлээд сайтад харуулдаг болгоно уу"
+                    : undefined
+                }
               >
                 <input
                   type="checkbox"
-                  checked={isHero}
+                  checked={isHero && !isHidden}
+                  disabled={isHidden}
                   onChange={(e) => setIsHero(e.target.checked)}
                   style={{ width: 16, height: 16, accentColor: "var(--red)" }}
                 />
                 🔥 Нүүр хуудасны том Баннер (Hero Banner) дээр онцлох
+                {isHidden && (
+                  <span style={{ fontSize: 11, color: "var(--text3)", fontWeight: 500 }}>
+                    (эхлээд сайтад харуулдаг болгоно уу)
+                  </span>
+                )}
               </label>
 
               {/* Custom Video Stream URL */}
@@ -1346,15 +1438,60 @@ export default function AdminQuickManageModal({
                     marginBottom: 5,
                   }}
                 >
-                  Тусгай Видео Embed / MP4 / M3U8 Линк (Заавал биш)
+                  Тусгай Видео Embed / MP4 / M3U8 Линк (Заавал биш — &lt;iframe&gt; шууд нааж болно)
                 </label>
-                <input
-                  className="apikey-input"
-                  style={{ width: "100%", marginBottom: 0 }}
-                  placeholder="https://... (Хоосон орхивол VidRift/VidSrc автоматаар тоглуулна)"
-                  value={customVideoUrl}
-                  onChange={(e) => setCustomVideoUrl(e.target.value)}
-                />
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    className="apikey-input"
+                    style={{ flex: "1 1 260px", marginBottom: 0 }}
+                    placeholder="https://... эсвэл <iframe src=&quot;https://...&quot;></iframe>"
+                    value={customVideoUrl}
+                    onChange={(e) =>
+                      setCustomVideoUrl(normalizeVideoUrlInput(e.target.value))
+                    }
+                  />
+                  <R2VideoUploadButton
+                    mediaType={mt}
+                    tmdbId={item?.id}
+                    label="☁️ R2 руу хуулах"
+                    onToast={notify}
+                    onUploaded={(publicUrl) => {
+                      setCustomVideoUrl(publicUrl);
+                      persistCurrentItem({ customVideoUrl: publicUrl });
+                    }}
+                  />
+                </div>
+                {mt === "tv" && (
+                  <div
+                    style={{
+                      marginTop: 7,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      fontSize: 11.5,
+                      color: "var(--text3)",
+                    }}
+                  >
+                    <span>
+                      Олон ангитай цувралд анги бүрээр (S1E1, S1E2…) тусдаа видео линк оруулж болно:
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setActiveTab("episodes")}
+                      style={{
+                        padding: "4px 10px",
+                        fontSize: 11.5,
+                        borderColor: "rgba(16, 185, 129, 0.55)",
+                        color: "#6ee7b7",
+                      }}
+                    >
+                      🎬 Анги тус бүрийн линк оруулах →
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1808,7 +1945,9 @@ export default function AdminQuickManageModal({
               ? "⏳ Хадгалж байна…"
               : existing
                 ? "✓ Бүх өөрчлөлтийг хадгалах"
-                : "➕ Вэбсайтад нэмэх & Хадгалах"}
+                : isHidden
+                  ? "🙈 Ноорог (Нуусан) хэлбэрээр хадгалах"
+                  : "➕ Вэбсайтад нэмэх & Хадгалах"}
           </button>
         </div>
       </div>

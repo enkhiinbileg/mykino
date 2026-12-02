@@ -11,12 +11,18 @@ import {
  */
 export default function AdminQuickStrip({
   mediaType = "movie",
+  inCatalog = false,
+  isHidden = false,
+  onToggleVisibility = null,
   hasMnTitle = false,
   hasMnOverview = false,
   hasMnSub = false,
   subCount = 0,
   epTotal = 0,
   epMetaTranslated = 0,
+  epVideoCount = 0,
+  hiddenEpCount = 0,
+  hasCustomVideo = false,
   castTranslatedCount = 0,
   castTotalCount = 0,
   hasCustomImages = false,
@@ -64,6 +70,21 @@ export default function AdminQuickStrip({
     >
       <span className="admin-quick-strip-label">👑 Админ шуурхай:</span>
 
+      {inCatalog && onToggleVisibility && (
+        <button
+          type="button"
+          className={`admin-quick-pill ${isHidden ? "admin-quick-pill--warn" : "admin-quick-pill--ok"}`}
+          onClick={() => onToggleVisibility(!isHidden)}
+          title={
+            isHidden
+              ? "Энэ бүтээл одоогоор сайтаас нуугдсан байна — дарж сайт дээр шууд харуулах"
+              : "Энэ бүтээл сайт дээр харагдаж байна — дарж сайтаас түр нуух"
+          }
+        >
+          {isHidden ? "🙈 Нуусан (Сайтад гаргах)" : "👁 Сайтад ил"}
+        </button>
+      )}
+
       <button
         type="button"
         className={`admin-quick-pill ${metaDone ? "admin-quick-pill--ok" : "admin-quick-pill--warn"}`}
@@ -76,11 +97,43 @@ export default function AdminQuickStrip({
       {isTv && (
         <button
           type="button"
+          className={`admin-quick-pill ${epTotal > 0 && epVideoCount >= epTotal ? "admin-quick-pill--ok" : epVideoCount > 0 ? "" : "admin-quick-pill--warn"}`}
+          onClick={() => onOpenTab?.("episodes")}
+          title="Анги тус бүрийн (S1E1, S1E2…) өөрийн видео линк оруулах / засах"
+        >
+          🎬 Видео линк{epTotal > 0 ? ` (${epVideoCount}/${epTotal})` : ""}
+        </button>
+      )}
+      {!isTv && (
+        <button
+          type="button"
+          className={`admin-quick-pill ${hasCustomVideo ? "admin-quick-pill--ok" : ""}`}
+          onClick={() => onOpenTab?.("general")}
+          title="Энэ кинонд өөрийн видео линк (.mp4 / .m3u8 / embed) оруулах"
+        >
+          🎬 Видео линк{hasCustomVideo ? " ✓" : ""}
+        </button>
+      )}
+
+      {isTv && (
+        <button
+          type="button"
           className={`admin-quick-pill ${epOk ? "admin-quick-pill--ok" : "admin-quick-pill--warn"}`}
           onClick={() => onOpenTab?.("episodes")}
-          title="Бүлгийн нэр болон анги тус бүрийн Монгол нэр, тайлбар засах / AI орчуулах"
+          title="Бүлгийн нэр болон анги тус бүрийн Монгол нэр, тайлбар, харагдац засах"
         >
           📺 Бүлэг & анги{epTotal > 0 ? ` (${epMetaTranslated}/${epTotal})` : ""}
+        </button>
+      )}
+
+      {isTv && hiddenEpCount > 0 && (
+        <button
+          type="button"
+          className="admin-quick-pill admin-quick-pill--warn"
+          onClick={() => onOpenTab?.("episodes")}
+          title="Энэ бүлэгт нуусан ангиуд байна — дарж анги ангиар нь удирдах"
+        >
+          🙈 Нуусан анги ({hiddenEpCount})
         </button>
       )}
 

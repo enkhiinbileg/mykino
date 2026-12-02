@@ -630,15 +630,19 @@ export async function loadMongolSubtitleText(key) {
     return cachedLocal;
   }
 
-  // Fetch directly from Supabase if configured
+  // Fetch directly from Supabase if configured (bounded timeout so paused/slow DB never blocks static SRT)
   const sb = getSupabase();
   if (sb) {
     try {
-      const { data, error } = await sb
-        .from("streambert_subtitles")
-        .select("srt_content, file_name, title, srt_url, updated_at")
-        .eq("sub_key", key)
-        .maybeSingle();
+      const { data, error } = await _racePromiseTimeout(
+        sb
+          .from("streambert_subtitles")
+          .select("srt_content, file_name, title, srt_url, updated_at")
+          .eq("sub_key", key)
+          .maybeSingle(),
+        4_000,
+        { data: null, error: new Error("Supabase timeout") },
+      );
 
       if (!error && data?.srt_content && data.srt_content.includes("-->")) {
         const remoteUpdatedAt = Number(data.updated_at) || 0;
@@ -1079,4 +1083,243 @@ export function parseIframePlayerMessage(rawData) {
     currentTime,
     paused,
   };
+}
+
+const NATIVE_LANG_KEYWORDS = {
+  ko: ["korean", "한국어", "kor", "ko"],
+  ja: ["japanese", "日本語", "jpn", "ja", "sub", "subbed"],
+  zh: ["chinese", "mandarin", "cantonese", "中文", "zho", "chi", "zh", "cn"],
+  cn: ["chinese", "mandarin", "cantonese", "中文", "zho", "chi", "zh", "cn"],
+  en: ["english", "eng", "en"],
+  tr: ["turkish", "türkçe", "turkce", "tur", "tr"],
+  th: ["thai", "ไทย", "tha", "th"],
+  es: ["spanish", "español", "espanol", "spa", "es"],
+  fr: ["french", "français", "francais", "fra", "fr"],
+  de: ["german", "deutsch", "deu", "ger", "de"],
+  ru: ["russian", "русский", "rus", "ru"],
+  hi: ["hindi", "हिन्दी", "hin", "hi"],
+  it: ["italian", "italiano", "ita", "it"],
+  pt: ["portuguese", "português", "portugues", "por", "pt"],
+  vi: ["vietnamese", "tiếng việt", "vie", "vi"],
+  id: ["indonesian", "bahasa", "ind", "id"],
+  pl: ["polish", "polski", "pol", "pl"],
+};
+
+function labelMatchesKeyword(label, keyword) {
+  const cleanLabel = String(label || "").toLowerCase();
+  const cleanKey = String(keyword || "").toLowerCase().trim();
+  if (!cleanLabel || !cleanKey) return false;
+  const escaped = cleanKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, "i");
+  return re.test(cleanLabel);
+}
+
+function getLanguageKeywords(originalLang) {
+  const code = String(originalLang || "").toLowerCase().trim().split("-")[0];
+  if (!code) return [];
+  const list = [...(NATIVE_LANG_KEYWORDS[code] || [code])];
+  try {
+    if (typeof Intl !== "undefined" && Intl.DisplayNames) {
+      const displayName = new Intl.DisplayNames(["en"], {
+        type: "language",
+        fallback: "none",
+      }).of(code);
+      if (displayName) {
+        const lower = displayName.toLowerCase();
+        if (!list.includes(lower)) list.push(lower);
+      }
+    }
+  } catch {}
+  return list;
+}
+
+/**
+ * Inspects a `vidrift:state` payload and returns a `vidrift:set` command if
+ * VidRift has auto-selected an English/foreign dub server, source, or audio
+ * track instead of the title's original/native language.
+ */
+export function resolveVidriftNativeAudioCommand(
+  stateData,
+  {
+    originalLang = "",
+    dubMode = "sub",
+    serverCorrected = false,
+    sourceCorrected = false,
+    audioCorrected = false,
+  } = {},
+) {
+  if (!stateData || typeof stateData !== "object" || dubMode === "dub") {
+    return null;
+  }
+
+  const langKeywords = getLanguageKeywords(originalLang);
+  const matchesNative = (label) => {
+    if (!label) return false;
+    if (labelMatchesKeyword(label, "original")) return true;
+    return langKeywords.some((kw) => labelMatchesKeyword(label, kw));
+  };
+
+  // 1. If VidRift landed on the "animedub" (English Dub) server, switch to Orion or Anime (Sub)
+  const currentServer = String(stateData.server || "").toLowerCase();
+  if (!serverCorrected && currentServer === "animedub") {
+    const servers = Array.isArray(stateData.servers) ? stateData.servers : [];
+    const usable = servers.filter(
+      (s) =>
+        s &&
+        String(s.value || "").toLowerCase() !== "animedub" &&
+        String(s.state || "").toLowerCase() !== "failed",
+    );
+    const preferredServer =
+      usable.find((s) => String(s.value || "").toLowerCase() === "orion") ||
+      usable.find((s) => String(s.value || "").toLowerCase() === "anime") ||
+      usable[0];
+    if (preferredServer?.value) {
+      return {
+        kind: "server",
+        command: { type: "vidrift:set", server: String(preferredServer.value) },
+      };
+    }
+  }
+
+  // 2. If VidRift's active provider has multiple sources (e.g. Orion · Original vs Orion · English),
+  // select the Original / native source instead of a remembered foreign dub.
+  const sources = Array.isArray(stateData.sources) ? stateData.sources : [];
+  if (!sourceCorrected && sources.length > 1 && stateData.source !== undefined) {
+    const currentSrcStr = String(stateData.source);
+    const activeSource = sources.find((s) => String(s?.value) === currentSrcStr);
+    const activeIsNative = activeSource && matchesNative(activeSource.label);
+    if (!activeIsNative) {
+      const nativeSource =
+        sources.find((s) => labelMatchesKeyword(s?.label, "original")) ||
+        sources.find((s) => matchesNative(s?.label));
+      if (nativeSource && String(nativeSource.value) !== currentSrcStr) {
+        return {
+          kind: "source",
+          command: { type: "vidrift:set", source: String(nativeSource.value) },
+        };
+      }
+    }
+  }
+
+  // 3. If the stream exposes multiple audio tracks (e.g. Korean/Japanese/Original vs English/Hindi),
+  // select the native/original audio track.
+  const audios = Array.isArray(stateData.audios) ? stateData.audios : [];
+  if (!audioCorrected && audios.length > 1 && stateData.audio !== undefined) {
+    const currentAudioStr = String(stateData.audio);
+    const activeAudio = audios.find((a) => String(a?.value) === currentAudioStr);
+    const activeIsNative = activeAudio && matchesNative(activeAudio.label);
+    if (!activeIsNative) {
+      const inStreamNative =
+        audios.find(
+          (a) =>
+            !String(a?.label || "").includes("·") &&
+            (labelMatchesKeyword(a?.label, "original") || matchesNative(a?.label)),
+        ) ||
+        audios.find((a) => labelMatchesKeyword(a?.label, "original")) ||
+        audios.find((a) => matchesNative(a?.label));
+      if (inStreamNative && String(inStreamNative.value) !== currentAudioStr) {
+        return {
+          kind: "audio",
+          command: { type: "vidrift:set", audio: String(inStreamNative.value) },
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+const SUBTITLE_OFF_TOKENS = new Set([
+  "off",
+  "none",
+  "disabled",
+  "disable",
+  "false",
+  "-1",
+  "",
+]);
+
+function isSubtitleOffValue(rawValue, offValue = "off") {
+  if (rawValue === null || rawValue === undefined || rawValue === false) {
+    return true;
+  }
+  const normalized = String(rawValue).trim().toLowerCase();
+  if (SUBTITLE_OFF_TOKENS.has(normalized)) return true;
+  if (offValue && normalized === String(offValue).trim().toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Inspects a `vidrift:state` payload to determine whether VidRift's built-in
+ * subtitle track is currently active and returns the exact `vidrift:set`
+ * command needed to disable it (or confirms that it is already off).
+ */
+export function evaluateVidriftSubtitleState(stateData) {
+  if (!stateData || typeof stateData !== "object") {
+    return { confirmedOff: false, command: null };
+  }
+
+  const subtitlesList = Array.isArray(stateData.subtitles)
+    ? stateData.subtitles
+    : [];
+
+  const offOption = subtitlesList.find((item) => {
+    if (!item || typeof item !== "object") return false;
+    const val = String(item.value ?? item.id ?? "").trim().toLowerCase();
+    const label = String(item.label ?? item.name ?? "").trim().toLowerCase();
+    return (
+      val === "off" ||
+      val === "-1" ||
+      val === "none" ||
+      /^(off|none|disabled|унтраах)$/i.test(label)
+    );
+  });
+  const offValue =
+    offOption && (offOption.value !== undefined || offOption.id !== undefined)
+      ? String(offOption.value ?? offOption.id)
+      : "off";
+
+  const hasSubtitleProp = Object.prototype.hasOwnProperty.call(
+    stateData,
+    "subtitle",
+  );
+  if (hasSubtitleProp) {
+    const raw = stateData.subtitle;
+    const extracted =
+      raw && typeof raw === "object"
+        ? (raw.value ?? raw.id ?? raw.lang ?? raw.code ?? raw.label)
+        : raw;
+    if (!isSubtitleOffValue(extracted, offValue)) {
+      return {
+        confirmedOff: false,
+        command: { type: "vidrift:set", subtitle: offValue },
+      };
+    }
+  }
+
+  // Fallback: detect active/selected entry inside `subtitles` array even when top-level `subtitle` is absent
+  const activeEntry = subtitlesList.find(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      (item.active === true || item.selected === true),
+  );
+  if (activeEntry) {
+    const activeVal = activeEntry.value ?? activeEntry.id ?? activeEntry.label;
+    if (!isSubtitleOffValue(activeVal, offValue)) {
+      return {
+        confirmedOff: false,
+        command: { type: "vidrift:set", subtitle: offValue },
+      };
+    }
+    return { confirmedOff: true, command: null };
+  }
+
+  if (hasSubtitleProp) {
+    return { confirmedOff: true, command: null };
+  }
+
+  return { confirmedOff: false, command: null };
 }

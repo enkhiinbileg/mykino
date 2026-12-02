@@ -21,6 +21,8 @@ import {
   parseSrtToCues,
   parseIframePlayerMessage,
   parseClockInput,
+  evaluateVidriftSubtitleState,
+  resolveVidriftNativeAudioCommand,
 } from "../src/utils/mongolSubtitles.js";
 import MongolSubtitleOverlay from "../src/components/MongolSubtitleOverlay.jsx";
 import { EpisodeCard } from "../src/pages/TVPage.jsx";
@@ -892,11 +894,407 @@ describe("parseClockInput & MongolSubtitleOverlay fallback sync UI", () => {
         "https://embed.vidrift.net",
       );
       expect(container.textContent).toContain("Хатан хааны тангараг");
+
+      // Also verify that when VidRift reports an English dub source/audio on a Korean/Japanese title,
+      // MongolSubtitleOverlay automatically sends vidrift:set to restore Original/native audio.
+      postSpy.mockClear();
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: {
+              type: "vidrift:state",
+              paused: false,
+              currentTime: 595,
+              duration: 2981,
+              server: "orion",
+              source: "2",
+              sources: [
+                { value: "0", label: "Orion · Original" },
+                { value: "1", label: "Orion · Hindi" },
+                { value: "2", label: "Orion · English" },
+              ],
+              audio: "2",
+              audios: [
+                { value: "0", label: "Original" },
+                { value: "1", label: "Hindi" },
+                { value: "2", label: "English" },
+              ],
+              subtitle: "off",
+            },
+          }),
+        );
+      });
+
+      expect(postSpy).toHaveBeenCalledWith(
+        { type: "vidrift:set", source: "0" },
+        "https://embed.vidrift.net",
+      );
     } finally {
       await act(async () => {
         root.unmount();
       });
       container.remove();
+    }
+  });
+
+  it("resolves VidRift native audio commands across server, source, and audio lists", () => {
+    // 1. Anime Dub server -> switches to Orion (or Anime Sub)
+    expect(
+      resolveVidriftNativeAudioCommand(
+        {
+          server: "animedub",
+          servers: [
+            { value: "anime", label: "Anime", state: "failed" },
+            { value: "animedub", label: "Anime Dub", state: "ready" },
+            { value: "orion", label: "Orion", state: "" },
+          ],
+        },
+        { originalLang: "ja", dubMode: "sub" },
+      ),
+    ).toEqual({
+      kind: "server",
+      command: { type: "vidrift:set", server: "orion" },
+    });
+
+    // 2. Orion · English source -> switches to Orion · Original
+    expect(
+      resolveVidriftNativeAudioCommand(
+        {
+          server: "orion",
+          source: "2",
+          sources: [
+            { value: "0", label: "Orion · Original" },
+            { value: "1", label: "Orion · Hindi" },
+            { value: "2", label: "Orion · English" },
+          ],
+        },
+        { originalLang: "ko", dubMode: "sub" },
+      ),
+    ).toEqual({
+      kind: "source",
+      command: { type: "vidrift:set", source: "0" },
+    });
+
+    // 3. Multi-audio HLS stream on English -> switches to Korean native track
+    expect(
+      resolveVidriftNativeAudioCommand(
+        {
+          server: "bigbang",
+          source: "0",
+          sources: [{ value: "0", label: "BigBang 1" }],
+          audio: "1",
+          audios: [
+            { value: "0", label: "Korean" },
+            { value: "1", label: "English · Orion" },
+          ],
+        },
+        { originalLang: "ko", dubMode: "sub" },
+      ),
+    ).toEqual({
+      kind: "audio",
+      command: { type: "vidrift:set", audio: "0" },
+    });
+
+    // 4. Already on native track -> returns null
+    expect(
+      resolveVidriftNativeAudioCommand(
+        {
+          server: "orion",
+          source: "0",
+          sources: [
+            { value: "0", label: "Orion · Original" },
+            { value: "2", label: "Orion · English" },
+          ],
+          audio: "0",
+          audios: [
+            { value: "0", label: "Original" },
+            { value: "2", label: "English" },
+          ],
+        },
+        { originalLang: "ja", dubMode: "sub" },
+      ),
+    ).toBeNull();
+  });
+
+  it("evaluates VidRift subtitle states across string, numeric, object, and list formats", () => {
+    expect(evaluateVidriftSubtitleState({ subtitle: "en" })).toEqual({
+      confirmedOff: false,
+      command: { type: "vidrift:set", subtitle: "off" },
+    });
+    expect(evaluateVidriftSubtitleState({ subtitle: 0 })).toEqual({
+      confirmedOff: false,
+      command: { type: "vidrift:set", subtitle: "off" },
+    });
+    expect(
+      evaluateVidriftSubtitleState({
+        subtitle: { value: "en", label: "English" },
+      }),
+    ).toEqual({
+      confirmedOff: false,
+      command: { type: "vidrift:set", subtitle: "off" },
+    });
+    expect(
+      evaluateVidriftSubtitleState({
+        subtitle: "0",
+        subtitles: [
+          { value: "-1", label: "Off" },
+          { value: "0", label: "English" },
+        ],
+      }),
+    ).toEqual({
+      confirmedOff: false,
+      command: { type: "vidrift:set", subtitle: "-1" },
+    });
+    expect(
+      evaluateVidriftSubtitleState({
+        subtitles: [
+          { value: "off", label: "Off", active: false },
+          { value: "en", label: "English", active: true },
+        ],
+      }),
+    ).toEqual({
+      confirmedOff: false,
+      command: { type: "vidrift:set", subtitle: "off" },
+    });
+    expect(evaluateVidriftSubtitleState({ subtitle: "off" })).toEqual({
+      confirmedOff: true,
+      command: null,
+    });
+    expect(evaluateVidriftSubtitleState({ subtitle: "-1" })).toEqual({
+      confirmedOff: true,
+      command: null,
+    });
+    expect(evaluateVidriftSubtitleState({ paused: false })).toEqual({
+      confirmedOff: false,
+      command: null,
+    });
+  });
+
+  it("keeps suppressing VidRift subtitles until confirmed off and warns on non-controllable embeds", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const subKey = "tv_999002_s1e1";
+    localStorage.setItem(
+      `mongolSrt_${subKey}`,
+      "1\n00:05:05,000 --> 00:05:09,000\nХааны ордон, цэнгээний гудамж хоёр ер нь нэг их ялгаагүй юм.\n",
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const postSpy = vi.fn();
+    const fakeIframeRef = { current: { contentWindow: { postMessage: postSpy } } };
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            iframeRef: fakeIframeRef,
+            playerSource: "vidrift",
+            sourceLabel: "Vidrift",
+            supportsAutoSync: true,
+            supportsNativeSubControl: true,
+            originalLang: "ja",
+            dubMode: "sub",
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      // Poll retries subtitle: off until vidrift:state explicitly confirms off
+      postSpy.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1600);
+      });
+      expect(postSpy).toHaveBeenCalledWith(
+        { type: "vidrift:set", subtitle: "off" },
+        "https://embed.vidrift.net",
+      );
+
+      // Numeric active subtitle track triggers immediate disable
+      postSpy.mockClear();
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: {
+              type: "vidrift:state",
+              paused: false,
+              currentTime: 306,
+              duration: 1440,
+              subtitle: 0,
+            },
+          }),
+        );
+      });
+      expect(postSpy).toHaveBeenCalledWith(
+        { type: "vidrift:set", subtitle: "off" },
+        "https://embed.vidrift.net",
+      );
+      expect(container.textContent).toContain(
+        "Хааны ордон, цэнгээний гудамж хоёр ер нь нэг их ялгаагүй юм.",
+      );
+
+      // Non-controllable browser iframe (e.g. Vidnest) surfaces 1-click Vidrift switch notice
+      const onSwitch = vi.fn();
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            iframeRef: fakeIframeRef,
+            playerSource: "vidnest",
+            sourceLabel: "Vidnest",
+            supportsAutoSync: true,
+            supportsNativeSubControl: false,
+            syncTargetLabel: "Vidrift",
+            onSwitchToSyncSource: onSwitch,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(container.textContent).toContain("давхар хадмал");
+      const cta = container.querySelector(".mn-sub-sync-cta");
+      expect(cta).toBeTruthy();
+      await act(async () => {
+        cta.click();
+      });
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      localStorage.removeItem(`mongolSrt_${subKey}`);
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps subtitles lifted above the seekbar while player controls are visible and lowers them only when controls hide", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const subKey = "tv_999003_s1e1";
+    localStorage.setItem(
+      `mongolSrt_${subKey}`,
+      "1\n00:00:01,000 --> 00:00:15,000\n- Эрхэм дээдсээ.\n- Юу болоо вэ, Лаура?\n",
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const fakeIframeRef = { current: { contentWindow: { postMessage: vi.fn() } } };
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            iframeRef: fakeIframeRef,
+            playerSource: "vidrift",
+            sourceLabel: "Vidrift",
+            supportsAutoSync: true,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      // Start playback via VidRift state; controls UI state is still unknown -> stays lifted above seekbar
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: {
+              type: "vidrift:state",
+              paused: false,
+              currentTime: 5,
+              duration: 1200,
+              subtitle: "off",
+            },
+          }),
+        );
+      });
+
+      let subBox = container.querySelector(".mn-sub-container");
+      expect(subBox).toBeTruthy();
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(false);
+
+      // VidRift hides controls -> subtitle glides down to cinema position
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { type: "vidrift:ui-hidden" } }),
+        );
+      });
+      subBox = container.querySelector(".mn-sub-container");
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(true);
+
+      // VidRift shows controls again (e.g. hovering seekbar) -> subtitle lifts back above seekbar
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { type: "vidrift:ui-visible" } }),
+        );
+      });
+      subBox = container.querySelector(".mn-sub-container");
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(false);
+
+      // Even after ui-hidden, pausing keeps subtitles lifted above the seekbar
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { type: "vidrift:ui-hidden" } }),
+        );
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { type: "vidrift:paused", currentTime: 6 } }),
+        );
+      });
+      subBox = container.querySelector(".mn-sub-container");
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(false);
+
+      // Native HLS player controls visibility also toggles --controls-hidden and --native
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            nativePlayback: {
+              active: true,
+              isNativeVideo: true,
+              currentTime: 5,
+              duration: 1200,
+              paused: false,
+              controlsVisible: false,
+            },
+          }),
+        );
+      });
+      subBox = container.querySelector(".mn-sub-container");
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(true);
+      expect(subBox.classList.contains("mn-sub-container--native")).toBe(true);
+
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            nativePlayback: {
+              active: true,
+              isNativeVideo: true,
+              currentTime: 5,
+              duration: 1200,
+              paused: false,
+              controlsVisible: true,
+            },
+          }),
+        );
+      });
+      subBox = container.querySelector(".mn-sub-container");
+      expect(subBox.classList.contains("mn-sub-container--controls-hidden")).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      localStorage.removeItem(`mongolSrt_${subKey}`);
+      vi.useRealTimers();
     }
   });
 });

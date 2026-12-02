@@ -916,6 +916,142 @@ function register(getMainWindow, { writeSecretMigration }) {
       return null;
     }
   });
+
+  // ── Query live playback state (including paused) across all webview frames ──
+  // Drives frame-level MongolSubtitleOverlay sync inside Electron <webview>.
+  ipcMain.handle("query-video-playback", async (_, webContentsId) => {
+    try {
+      const { webContents } = require("electron");
+      const wc = webContents.fromId(webContentsId);
+      if (!wc || wc.isDestroyed()) return null;
+
+      const allFrames = [];
+      const collect = (frame) => {
+        allFrames.push(frame);
+        for (const child of frame.frames || []) collect(child);
+      };
+      collect(wc.mainFrame);
+
+      const JS = `
+        (() => {
+          const P = window.meinecloudPlayer;
+          if (P && typeof P.getCurrentTime === 'function') {
+            try {
+              const t = P.getCurrentTime();
+              const d = P.getDuration();
+              const paused = P.getPaused();
+              if (typeof t === 'number' && typeof d === 'number' && d > 0 && d !== Infinity) {
+                return { currentTime: t, duration: d, paused: Boolean(paused) };
+              }
+            } catch {}
+          }
+          const videos = Array.from(document.querySelectorAll('video'));
+          const v = videos.find((el) => el && el.duration > 0 && el.duration !== Infinity) || videos[0];
+          if (!v || !(v.duration > 0) || v.duration === Infinity) return null;
+          return {
+            currentTime: v.currentTime || 0,
+            duration: v.duration,
+            paused: Boolean(v.paused),
+          };
+        })()
+      `;
+
+      for (const frame of allFrames) {
+        try {
+          const result = await frame.executeJavaScript(JS);
+          if (result && result.duration > 0) return result;
+        } catch {}
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  // ── Suppress native player subtitles across all frames of an Electron webview ──
+  // Prevents duplicate English/foreign subtitles beneath MongolSubtitleOverlay.
+  ipcMain.handle(
+    "set-webview-native-subtitles",
+    async (_, { webContentsId, suppress } = {}) => {
+      try {
+        const { webContents } = require("electron");
+        const wc = webContents.fromId(webContentsId);
+        if (!wc || wc.isDestroyed()) return false;
+
+        const allFrames = [];
+        const collect = (frame) => {
+          allFrames.push(frame);
+          for (const child of frame.frames || []) collect(child);
+        };
+        collect(wc.mainFrame);
+
+        const flag = Boolean(suppress);
+        const JS = `
+          (() => {
+            const suppress = ${flag ? "true" : "false"};
+            const STYLE_ID = '__streambert-suppress-native-subs';
+            window.__streambertSuppressNativeSubs = suppress;
+            const existing = document.getElementById(STYLE_ID);
+            if (suppress) {
+              if (!existing) {
+                const st = document.createElement('style');
+                st.id = STYLE_ID;
+                st.textContent = [
+                  'video::cue, video::-webkit-media-text-track-display, video::-webkit-media-text-track-container {',
+                  '  opacity: 0 !important; visibility: hidden !important; display: none !important;',
+                  '  color: transparent !important; background: transparent !important; text-shadow: none !important;',
+                  '}',
+                  '.jw-captions, .plyr__captions, .vjs-text-track-display, .art-subtitle, .art-subtitles,',
+                  '.shaka-text-container, .mejs__captions-layer, .vidstack-captions, [data-part="captions"],',
+                  '[class*="vds-captions"], [class*="subtitle-display"], [class*="caption-window"] {',
+                  '  display: none !important; opacity: 0 !important; visibility: hidden !important;',
+                  '}',
+                ].join('\\n');
+                (document.head || document.documentElement).appendChild(st);
+              }
+              const disableVideo = (v) => {
+                if (!v || !v.textTracks) return;
+                const run = () => {
+                  if (!window.__streambertSuppressNativeSubs) return;
+                  try {
+                    for (let i = 0; i < v.textTracks.length; i++) {
+                      if (v.textTracks[i].mode !== 'disabled') {
+                        v.textTracks[i].mode = 'disabled';
+                      }
+                    }
+                  } catch {}
+                };
+                run();
+                if (!v.__streambertSubGuarded) {
+                  v.__streambertSubGuarded = true;
+                  try {
+                    v.textTracks.addEventListener('addtrack', run);
+                    v.textTracks.addEventListener('change', run);
+                  } catch {}
+                }
+              };
+              document.querySelectorAll('video').forEach(disableVideo);
+              try {
+                window.postMessage({ type: 'vidrift:set', subtitle: 'off' }, '*');
+              } catch {}
+            } else if (existing) {
+              existing.remove();
+            }
+            return true;
+          })()
+        `;
+
+        for (const frame of allFrames) {
+          try {
+            await frame.executeJavaScript(JS);
+          } catch {}
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  );
 }
 
 // ── Central audio-device-change recovery (macOS HDMI/TV fix) ─────────────────

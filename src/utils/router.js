@@ -1,5 +1,6 @@
 import {
   getAdminItem,
+  isCatalogItemHidden,
   ensureAdminCatalogSynced,
   hasCompletedInitialCatalogSync,
 } from "./adminCatalog";
@@ -144,16 +145,23 @@ export function syncBrowserUrl(routeOpts, { replace = false } = {}) {
   }
 }
 
-export async function fetchMediaItemForRoute(route) {
+export async function fetchMediaItemForRoute(route, secondArg = null, options = {}) {
   if (!route?.id || (route.mediaType !== "movie" && route.mediaType !== "tv")) {
     return null;
   }
+  const opts =
+    secondArg && typeof secondArg === "object" ? secondArg : options || {};
+  const allowHidden = Boolean(opts.allowHidden);
+
   let adminMatch = getAdminItem(route.mediaType, route.id);
   if (!adminMatch && !hasCompletedInitialCatalogSync() && isSupabaseReady()) {
     await ensureAdminCatalogSynced();
     adminMatch = getAdminItem(route.mediaType, route.id);
   }
   if (!adminMatch) {
+    return null;
+  }
+  if (!allowHidden && isCatalogItemHidden(adminMatch)) {
     return null;
   }
 

@@ -5,11 +5,16 @@ import {
   ADMIN_CATEGORIES,
   addOrUpdateAdminItem,
   removeAdminItem,
+  isCatalogItemHidden,
+  setAdminItemSiteVisibility,
+  setAdminItemsSiteVisibilityBulk,
   guessDefaultAdminCategories,
   getAdminItemCompleteness,
   getCatalogItemKey,
   getAvailableYearBuckets,
   matchesYearFilter,
+  matchesRatingFilter,
+  RATING_FILTER_OPTIONS,
 } from "../utils/adminCatalog";
 import { getMongolSubsManifest } from "../utils/mongolSubtitles";
 import { AdminSrtUploadButton } from "./MongolSubtitleOverlay";
@@ -34,7 +39,8 @@ export default function AdminCatalogTab({
   const [catalogQuery, setCatalogQuery] = useState("");
   const [filterCat, setFilterCat] = useState("all");
   const [yearFilter, setYearFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "no_sub" | "no_mn_meta" | "no_poster" | "no_video"
+  const [ratingFilter, setRatingFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "visible" | "hidden" | "no_sub" | "no_mn_meta" | "no_poster" | "no_video"
   const [sortBy, setSortBy] = useState("recent"); // "recent" | "title" | "rating"
 
   const yearBuckets = useMemo(
@@ -111,17 +117,21 @@ export default function AdminCatalogTab({
   }, [catalog, subManifest, metaTick]);
 
   const statusCounts = useMemo(() => {
+    let visibleCount = 0;
+    let hiddenCount = 0;
     let noSub = 0;
     let noMeta = 0;
     let noPoster = 0;
     let noVideo = 0;
-    for (const { status } of enrichedCatalog) {
+    for (const { item, status } of enrichedCatalog) {
+      if (isCatalogItemHidden(item)) hiddenCount++;
+      else visibleCount++;
       if (!status.hasMnSub) noSub++;
       if (!status.hasMnTitle || !status.hasMnOverview) noMeta++;
       if (!status.hasLocalizedPoster) noPoster++;
       if (!status.hasCustomVideo) noVideo++;
     }
-    return { noSub, noMeta, noPoster, noVideo };
+    return { visibleCount, hiddenCount, noSub, noMeta, noPoster, noVideo };
   }, [enrichedCatalog]);
 
   const filteredEntries = useMemo(() => {
@@ -131,6 +141,9 @@ export default function AdminCatalogTab({
         return false;
       }
       if (!matchesYearFilter(item, yearFilter)) return false;
+      if (!matchesRatingFilter(item, ratingFilter)) return false;
+      if (statusFilter === "visible" && isCatalogItemHidden(item)) return false;
+      if (statusFilter === "hidden" && !isCatalogItemHidden(item)) return false;
       if (statusFilter === "no_sub" && status.hasMnSub) return false;
       if (
         statusFilter === "no_mn_meta" &&
@@ -173,14 +186,44 @@ export default function AdminCatalogTab({
       );
     }
     return filtered;
-  }, [enrichedCatalog, catalogQuery, filterCat, yearFilter, statusFilter, sortBy]);
+  }, [enrichedCatalog, catalogQuery, filterCat, yearFilter, ratingFilter, statusFilter, sortBy]);
 
   const handleDelete = (item) => {
     removeAdminItem(item.media_type, item.id);
     onToast?.("Сайтын жагсаалтаас хасагдлаа");
   };
 
+  const handleToggleSiteVisibility = (item) => {
+    const currentlyHidden = isCatalogItemHidden(item);
+    const nextVisible = currentlyHidden;
+    const mt = item.media_type === "tv" ? "tv" : "movie";
+    const label = item.customTitle || item.title || item.name || `#${item.id}`;
+    setAdminItemSiteVisibility(mt, item.id, nextVisible);
+    onToast?.(
+      nextVisible
+        ? `👁 «${label}» сайт дээр шууд харагддаг боллоо!`
+        : `🙈 «${label}» сайтаас нуугдлаа (зөвхөн админ харна)`,
+    );
+  };
+
+  const handlePublishAllFilteredHidden = () => {
+    const hiddenTargets = filteredEntries
+      .map((e) => e.item)
+      .filter((item) => isCatalogItemHidden(item));
+    if (hiddenTargets.length === 0) return;
+    setAdminItemsSiteVisibilityBulk(hiddenTargets, true);
+    onToast?.(
+      `👁 ${hiddenTargets.length} кино/цуврал сайт дээр шууд харагддаг боллоо!`,
+    );
+  };
+
   const handleSetHeroQuick = (item) => {
+    if (isCatalogItemHidden(item) && !item.isHero) {
+      onToast?.(
+        "⚠️ Сайтаас нуусан киног баннер болгох боломжгүй — эхлээд «Сайтад гаргах» дээр дарна уу",
+      );
+      return;
+    }
     addOrUpdateAdminItem(item, {
       categories: item.categories || ["featured"],
       isHero: !item.isHero,
@@ -320,8 +363,36 @@ export default function AdminCatalogTab({
             gap: 12,
           }}
         >
-          <div style={{ fontSize: 17, fontWeight: 700 }}>
-            🎬 Сайтад нэмсэн каталог ({filteredEntries.length}/{catalog.length})
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>
+              🎬 Сайтад нэмсэн каталог ({filteredEntries.length}/{catalog.length})
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700 }}>
+              <span
+                style={{
+                  background: "rgba(16, 185, 129, 0.14)",
+                  color: "#34d399",
+                  border: "1px solid rgba(16, 185, 129, 0.3)",
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                }}
+              >
+                👁 {statusCounts.visibleCount} ил
+              </span>
+              {statusCounts.hiddenCount > 0 && (
+                <span
+                  style={{
+                    background: "rgba(245, 158, 11, 0.16)",
+                    color: "#fbbf24",
+                    border: "1px solid rgba(245, 158, 11, 0.35)",
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                  }}
+                >
+                  🙈 {statusCounts.hiddenCount} нуусан
+                </span>
+              )}
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -422,6 +493,20 @@ export default function AdminCatalogTab({
           </select>
 
           <select
+            aria-label="Үнэлгээгээр шүүх"
+            className="apikey-input"
+            style={{ width: 165, marginBottom: 0, padding: "9px 12px", fontSize: 13 }}
+            value={ratingFilter}
+            onChange={(e) => setRatingFilter(e.target.value)}
+          >
+            {RATING_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
             className="apikey-input"
             style={{ width: 185, marginBottom: 0, padding: "9px 12px", fontSize: 13 }}
             value={sortBy}
@@ -473,19 +558,22 @@ export default function AdminCatalogTab({
           ))}
         </div>
 
-        {/* Completeness / Missing Info Filter Pills */}
+        {/* Completeness / Visibility Filter Pills */}
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           <span style={{ fontSize: 11.5, color: "var(--text3)", marginRight: 2 }}>
             Төлөвөөр шүүх:
           </span>
           {[
             { id: "all", label: "Бүгд" },
+            { id: "visible", label: `👁 Сайтад ил (${statusCounts.visibleCount})` },
+            { id: "hidden", label: `🙈 Нуусан (${statusCounts.hiddenCount})` },
             { id: "no_sub", label: `🇲🇳 Хадмалгүй (${statusCounts.noSub})` },
             { id: "no_mn_meta", label: `📝 Орчуулаагүй (${statusCounts.noMeta})` },
             { id: "no_poster", label: `🖼️ Постер солиогүй (${statusCounts.noPoster})` },
             { id: "no_video", label: `🔗 Видео линкгүй (${statusCounts.noVideo})` },
           ].map((st) => {
             const active = statusFilter === st.id;
+            const isHiddenPill = st.id === "hidden";
             return (
               <button
                 key={st.id}
@@ -498,18 +586,44 @@ export default function AdminCatalogTab({
                   fontWeight: 600,
                   cursor: "pointer",
                   border: active
-                    ? "1px solid rgba(99, 202, 183, 0.7)"
+                    ? isHiddenPill
+                      ? "1px solid rgba(245, 158, 11, 0.75)"
+                      : "1px solid rgba(99, 202, 183, 0.7)"
                     : "1px solid var(--border)",
                   background: active
-                    ? "rgba(99, 202, 183, 0.16)"
+                    ? isHiddenPill
+                      ? "rgba(245, 158, 11, 0.18)"
+                      : "rgba(99, 202, 183, 0.16)"
                     : "var(--surface2)",
-                  color: active ? "#6ee7b7" : "var(--text2)",
+                  color: active
+                    ? isHiddenPill
+                      ? "#fbbf24"
+                      : "#6ee7b7"
+                    : "var(--text2)",
                 }}
               >
                 {st.label}
               </button>
             );
           })}
+          {statusFilter === "hidden" && filteredEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handlePublishAllFilteredHidden}
+              style={{
+                marginLeft: "auto",
+                padding: "4px 11px",
+                fontSize: 11.5,
+                fontWeight: 700,
+                borderColor: "rgba(16, 185, 129, 0.55)",
+                background: "rgba(16, 185, 129, 0.14)",
+                color: "#6ee7b7",
+              }}
+            >
+              👁 Бүгдийг сайтад гаргах ({filteredEntries.length})
+            </button>
+          )}
         </div>
       </div>
 
@@ -613,6 +727,7 @@ export default function AdminCatalogTab({
               ""
             ).slice(0, 4);
             const itemKey = getCatalogItemKey(item);
+            const hiddenOnSite = isCatalogItemHidden(item);
 
             return (
               <div
@@ -620,10 +735,14 @@ export default function AdminCatalogTab({
                 style={{
                   display: "flex",
                   gap: 14,
-                  background: "var(--surface)",
-                  border: item.isHero
-                    ? "1px solid var(--red)"
-                    : "1px solid var(--border)",
+                  background: hiddenOnSite
+                    ? "rgba(245, 158, 11, 0.045)"
+                    : "var(--surface)",
+                  border: hiddenOnSite
+                    ? "1px dashed rgba(245, 158, 11, 0.55)"
+                    : item.isHero
+                      ? "1px solid var(--red)"
+                      : "1px solid var(--border)",
                   borderRadius: 12,
                   padding: 14,
                   position: "relative",
@@ -641,6 +760,7 @@ export default function AdminCatalogTab({
                       borderRadius: 8,
                       cursor: "pointer",
                       flexShrink: 0,
+                      opacity: hiddenOnSite ? 0.68 : 1,
                     }}
                   />
                 ) : (
@@ -655,6 +775,7 @@ export default function AdminCatalogTab({
                       justifyContent: "center",
                       fontSize: 24,
                       flexShrink: 0,
+                      opacity: hiddenOnSite ? 0.68 : 1,
                     }}
                   >
                     🎬
@@ -681,7 +802,24 @@ export default function AdminCatalogTab({
                         marginBottom: 5,
                       }}
                     >
-                      {item.isHero && (
+                      <span
+                        style={{
+                          background: hiddenOnSite
+                            ? "rgba(245, 158, 11, 0.2)"
+                            : "rgba(16, 185, 129, 0.16)",
+                          color: hiddenOnSite ? "#fbbf24" : "#34d399",
+                          border: hiddenOnSite
+                            ? "1px solid rgba(245, 158, 11, 0.42)"
+                            : "1px solid rgba(16, 185, 129, 0.35)",
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                        }}
+                      >
+                        {hiddenOnSite ? "🙈 Нуусан" : "👁 Сайтад ил"}
+                      </span>
+                      {item.isHero && !hiddenOnSite && (
                         <span
                           style={{
                             background: "var(--red)",
@@ -845,6 +983,30 @@ export default function AdminCatalogTab({
                     >
                       ⚙️ Засах & Хадмал
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => handleToggleSiteVisibility(item)}
+                      style={{
+                        padding: "5px 9px",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        borderColor: hiddenOnSite
+                          ? "rgba(16, 185, 129, 0.6)"
+                          : "rgba(245, 158, 11, 0.45)",
+                        background: hiddenOnSite
+                          ? "rgba(16, 185, 129, 0.16)"
+                          : "rgba(245, 158, 11, 0.08)",
+                        color: hiddenOnSite ? "#6ee7b7" : "#fbbf24",
+                      }}
+                      title={
+                        hiddenOnSite
+                          ? "Энэ киног сайт дээр шууд харагддаг болгох"
+                          : "Энэ киног сайтаас түр нуух (хэрэглэгчдэд харагдахгүй)"
+                      }
+                    >
+                      {hiddenOnSite ? "👁 Сайтад гаргах" : "🙈 Сайтаас нуух"}
+                    </button>
                     {mt === "movie" && (
                       <AdminSrtUploadButton
                         subKey={`movie_${item.id}`}
@@ -873,10 +1035,18 @@ export default function AdminCatalogTab({
                       type="button"
                       className="btn btn-ghost"
                       onClick={() => handleSetHeroQuick(item)}
-                      style={{ padding: "5px 9px", fontSize: 11.5 }}
-                      title="Нүүр хуудасны том баннер дээр тавих"
+                      style={{
+                        padding: "5px 9px",
+                        fontSize: 11.5,
+                        opacity: hiddenOnSite ? 0.55 : 1,
+                      }}
+                      title={
+                        hiddenOnSite
+                          ? "Баннер болгохын тулд эхлээд сайтад гаргана уу"
+                          : "Нүүр хуудасны том баннер дээр тавих"
+                      }
                     >
-                      {item.isHero ? "Баннераас буулгах" : "🔥 Баннер"}
+                      {item.isHero && !hiddenOnSite ? "Баннераас буулгах" : "🔥 Баннер"}
                     </button>
                     <button
                       type="button"

@@ -143,6 +143,7 @@ create table if not exists public.streambert_catalog (
   origin_country text[] not null default '{}',
   categories text[] not null default '{featured}',
   is_hero boolean not null default false,
+  is_hidden boolean not null default false,
   custom_title text not null default '',
   custom_overview text not null default '',
   custom_video_url text not null default '',
@@ -160,6 +161,7 @@ alter table public.streambert_catalog
   add column if not exists origin_country text[] not null default '{}',
   add column if not exists categories text[] not null default '{featured}',
   add column if not exists is_hero boolean not null default false,
+  add column if not exists is_hidden boolean not null default false,
   add column if not exists custom_title text not null default '',
   add column if not exists custom_overview text not null default '',
   add column if not exists custom_video_url text not null default '',
@@ -167,14 +169,31 @@ alter table public.streambert_catalog
   add column if not exists updated_at timestamptz not null default now();
 
 create index if not exists idx_streambert_catalog_added on public.streambert_catalog (added_at desc);
+create index if not exists idx_streambert_catalog_public_added
+  on public.streambert_catalog (added_at desc)
+  where is_hidden = false;
 
 alter table public.streambert_catalog enable row level security;
 
 drop policy if exists "catalog_public_select" on public.streambert_catalog;
-create policy "catalog_public_select"
+drop policy if exists "catalog_anon_select" on public.streambert_catalog;
+drop policy if exists "catalog_auth_select" on public.streambert_catalog;
+
+create policy "catalog_anon_select"
   on public.streambert_catalog for select
-  to anon, authenticated
-  using (true);
+  to anon
+  using (
+    is_hidden = false
+    and not ('__hidden__' = any(categories))
+  );
+
+create policy "catalog_auth_select"
+  on public.streambert_catalog for select
+  to authenticated
+  using (
+    (is_hidden = false and not ('__hidden__' = any(categories)))
+    or (select private.is_streambert_admin())
+  );
 
 drop policy if exists "catalog_admin_write" on public.streambert_catalog;
 create policy "catalog_admin_write"

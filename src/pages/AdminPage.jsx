@@ -85,9 +85,15 @@ function getUserVipStatus(u) {
   };
 }
 
-export default function AdminPage({ apiKey, onSelect }) {
+export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
   const { user, isAdmin, refreshProfile } = useAuth();
   const [activeAdminTab, setActiveAdminTab] = useState("add"); // "add" | "catalog" | "users" | "system"
+
+  useEffect(() => {
+    if (initialPreset) {
+      setActiveAdminTab("add");
+    }
+  }, [initialPreset]);
   const [catalog, setCatalog] = useState(() => getAdminCatalog());
   const [editingItem, setEditingItem] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
@@ -151,6 +157,9 @@ export default function AdminPage({ apiKey, onSelect }) {
   useEffect(() => {
     if (!isAdmin) return;
     if (isSupabaseReady()) {
+      syncAdminCatalogFromSupabase().then((list) => {
+        if (Array.isArray(list)) setCatalog(list);
+      });
       testSupabaseConnection().then(setSbStatus);
     } else {
       setSbStatus({ ok: false, error: "Тохируулаагүй" });
@@ -571,6 +580,7 @@ export default function AdminPage({ apiKey, onSelect }) {
         <AdminAddTab
           apiKey={apiKey}
           catalog={catalog}
+          initialPreset={initialPreset}
           onOpenModal={setEditingItem}
           onToast={showToast}
         />

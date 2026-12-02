@@ -32,6 +32,7 @@ import {
   getNextNonAsyncSource,
   sourceIsForeignDub,
   sourceSupportsPostMessageSync,
+  sourceSupportsNativeSubControl,
   getPlayerSourceLabel,
   saveManualPlayerSource,
 } from "../utils/api";
@@ -100,12 +101,17 @@ import {
   addOrUpdateAdminItem,
   getAdminCatalog,
   filterItemsToAdminCatalog,
+  isAdultCatalogItem,
+  isCustomManualItemId,
+  isCatalogItemHidden,
+  setAdminItemSiteVisibility,
 } from "../utils/adminCatalog";
 import {
   getCachedMediaMetadata,
   getCachedEpisodeTranslations,
   fetchEpisodeTranslations,
   getCachedRichMediaMeta,
+  normalizeVideoUrlInput,
   ensureMediaMetadataTranslated,
   enqueueMediaAutoTranslateJob,
   startAiSubtitleJob,
@@ -159,7 +165,8 @@ export default function MoviePage({
   const [trailerKey, setTrailerKey] = useState(null);
   const [showTrailer, setShowTrailer] = useState(false);
   const [showCast, setShowCast] = useState(false);
-  const credits = useCredits("movie", item.id, apiKey);
+  const isManualCustomItem = isCustomManualItemId(item.id);
+  const credits = useCredits("movie", isManualCustomItem ? null : item.id, apiKey);
 
   const [m3u8Url, setM3u8Url] = useState(null);
   const [interceptedSubs, setInterceptedSubs] = useState([]);
@@ -232,6 +239,10 @@ export default function MoviePage({
       );
       if (animeUrl) return animeUrl;
     }
+    const suppressNativeSubtitles = hasMongolSubtitle({
+      mediaType: "movie",
+      tmdbId: item.id,
+    });
     return getSourceUrl(
       playerSource,
       "movie",
@@ -241,11 +252,13 @@ export default function MoviePage({
       {},
       playerAccentColor,
       playerSubLang,
+      { suppressNativeSubtitles },
     );
   }, [
     isAnime,
     playerSource,
     anilistData,
+    item.id,
     dubMode,
     srcId.id,
     playerAccentColor,
@@ -312,6 +325,7 @@ export default function MoviePage({
   const [aiStatusMsg, setAiStatusMsg] = useState(null);
   const [useCustomStream, setUseCustomStream] = useState(true);
   const [nativePlayback, setNativePlayback] = useState(null);
+  const [mnSubEnabled, setMnSubEnabled] = useState(true);
   useEffect(() => {
     let active = true;
     setUseCustomStream(true);
@@ -371,9 +385,18 @@ export default function MoviePage({
     };
   }, [item.id]);
 
-  const customVideoUrl = (adminOverride?.customVideoUrl || "").trim();
+  const customVideoUrl = normalizeVideoUrlInput(
+    adminOverride?.customVideoUrl || "",
+  );
   const usingCustomVideo = useCustomStream && Boolean(customVideoUrl);
   const usingNativeHls = usingCustomVideo && isDirectVideoUrl(customVideoUrl);
+
+  useEffect(() => {
+    if (customVideoUrl) {
+      setUseCustomStream(true);
+      setResolveError(null);
+    }
+  }, [customVideoUrl]);
 
   const syncPreferredSource =
     isElectron && isAnime
@@ -460,6 +483,10 @@ export default function MoviePage({
   const seekBackCooldownRef = useRef(0);
 
   useEffect(() => {
+    if (isManualCustomItem) {
+      setDetails(item);
+      return;
+    }
     let mounted = true;
     tmdbFetch(`/movie/${item.id}`, apiKey)
       .then((d) => {
@@ -471,9 +498,17 @@ export default function MoviePage({
     return () => {
       mounted = false;
     };
-  }, [item.id, apiKey]);
+  }, [item.id, apiKey, isManualCustomItem]);
 
   useEffect(() => {
+    if (isManualCustomItem) {
+      setRating(
+        isAdultCatalogItem(adminOverride || item)
+          ? { cert: "18+", minAge: 18 }
+          : { cert: null, minAge: null },
+      );
+      return;
+    }
     let mounted = true;
     fetchMovieRating(item.id, apiKey, ratingCountry).then((r) => {
       if (mounted) setRating(r);
@@ -481,9 +516,13 @@ export default function MoviePage({
     return () => {
       mounted = false;
     };
-  }, [item.id, apiKey, ratingCountry]);
+  }, [item.id, apiKey, ratingCountry, isManualCustomItem, adminOverride]);
 
   useEffect(() => {
+    if (isManualCustomItem) {
+      setTrailerKey(null);
+      return;
+    }
     let mounted = true;
     tmdbFetch(`/movie/${item.id}/videos`, apiKey)
       .then((data) => {
@@ -498,7 +537,7 @@ export default function MoviePage({
     return () => {
       mounted = false;
     };
-  }, [item.id, apiKey]);
+  }, [item.id, apiKey, isManualCustomItem]);
 
   // Fetch movie collection (sequels/prequels)
   useEffect(() => {
@@ -629,11 +668,15 @@ export default function MoviePage({
         if (res?.ok && res.url) {
           clearFailoverSource(epKey);
           if (res.isDirectMp4 !== undefined) {
+            const suppressNativeSub = hasMongolSubtitle({
+              mediaType: "movie",
+              tmdbId: item.id,
+            });
             window.electron
               .setPlayerVideo({
                 url: res.url,
                 referer: res.referer || "https://hianime.at/",
-                subtitle: res.subtitle || null,
+                subtitle: suppressNativeSub ? null : res.subtitle || null,
                 startTime,
               })
               .then((r) => {
@@ -957,6 +1000,79 @@ export default function MoviePage({
     setPlaying(true);
     onHistory({ ...d, media_type: "movie" });
   }, [isVip, onOpenVip, d, onHistory]);
+
+  // Electron <webview>: suppress built-in embed/HTML5 subtitles & sync live playback time
+  // to MongolSubtitleOverlay across all nested frames.
+  useEffect(() => {
+    if (!isElectron || !playing || usingNativeHls || pipOpen) return;
+    const wv = webviewRef.current;
+    if (!wv) return;
+    const shouldSuppress = Boolean(hasMnSub && mnSubEnabled);
+
+    let cancelled = false;
+    const applySubSuppression = () => {
+      if (cancelled || !window.electron?.setWebviewNativeSubtitles) return;
+      try {
+        const wcId = wv.getWebContentsId?.();
+        if (wcId != null) {
+          window.electron
+            .setWebviewNativeSubtitles(wcId, shouldSuppress)
+            .catch(() => {});
+        }
+      } catch {}
+    };
+
+    applySubSuppression();
+    wv.addEventListener?.("dom-ready", applySubSuppression);
+    wv.addEventListener?.("did-frame-finish-load", applySubSuppression);
+    const suppressTimer = shouldSuppress
+      ? setInterval(applySubSuppression, 2000)
+      : null;
+
+    let syncTimer = null;
+    if (hasMnSub && window.electron?.queryVideoPlayback) {
+      let inflight = false;
+      syncTimer = setInterval(async () => {
+        if (cancelled || inflight) return;
+        inflight = true;
+        try {
+          const wcId = wv.getWebContentsId?.();
+          if (wcId != null) {
+            const state = await window.electron.queryVideoPlayback(wcId);
+            if (!cancelled && state && state.duration > 0) {
+              setNativePlayback({
+                active: true,
+                currentTime: state.currentTime || 0,
+                duration: state.duration,
+                paused: Boolean(state.paused),
+              });
+            }
+          }
+        } catch {
+        } finally {
+          inflight = false;
+        }
+      }, 250);
+    }
+
+    return () => {
+      cancelled = true;
+      wv.removeEventListener?.("dom-ready", applySubSuppression);
+      wv.removeEventListener?.("did-frame-finish-load", applySubSuppression);
+      if (suppressTimer) clearInterval(suppressTimer);
+      if (syncTimer) clearInterval(syncTimer);
+      setNativePlayback(null);
+    };
+  }, [
+    isElectron,
+    playing,
+    usingNativeHls,
+    pipOpen,
+    hasMnSub,
+    mnSubEnabled,
+    playerSource,
+    item.id,
+  ]);
 
   // Intercept fullscreen requests from embedded Electron <webview> players
   // so .player-wrap--fullscreen keeps Mongolian subtitles above the guest frame.
@@ -1543,6 +1659,17 @@ export default function MoviePage({
             {isAdmin && (
               <AdminQuickStrip
                 mediaType="movie"
+                inCatalog={Boolean(adminOverride)}
+                isHidden={isCatalogItemHidden(adminOverride)}
+                onToggleVisibility={(nextHidden) => {
+                  setAdminItemSiteVisibility("movie", item.id, !nextHidden);
+                  setAdminOverride(getAdminItem("movie", item.id));
+                  setAiStatusMsg(
+                    nextHidden
+                      ? "🙈 Энэ кино сайтаас нуугдлаа (зөвхөн админ харна)"
+                      : "👁 Энэ кино сайт дээр шууд харагддаг боллоо!",
+                  );
+                }}
                 hasMnTitle={Boolean(
                   (adminOverride?.customTitle || "").trim() ||
                     isTranslatedCyrillicValue(cachedMeta?.title) ||
@@ -1554,6 +1681,7 @@ export default function MoviePage({
                     hasCyrillicText(richMeta?.overview),
                 )}
                 hasMnSub={hasMnSub}
+                hasCustomVideo={Boolean(customVideoUrl)}
                 castTranslatedCount={castAdminStats.translated}
                 castTotalCount={castAdminStats.total}
                 hasCustomImages={Boolean(
@@ -1561,6 +1689,46 @@ export default function MoviePage({
                 )}
                 onOpenTab={openAdminStudio}
               />
+            )}
+            {isAdmin && adminOverride && isCatalogItemHidden(adminOverride) && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "9px 13px",
+                  borderRadius: 9,
+                  background: "rgba(245, 158, 11, 0.14)",
+                  border: "1px solid rgba(245, 158, 11, 0.45)",
+                  color: "#fde68a",
+                  fontSize: 12.5,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  maxWidth: 680,
+                }}
+              >
+                <span>
+                  🙈 <b>Нуусан (Ноорог):</b> Энэ кино одоогоор энгийн хэрэглэгчдэд сайт дээр харагдахгүй байна.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{
+                    padding: "4px 11px",
+                    fontSize: 11.5,
+                    background: "linear-gradient(135deg, #10b981, #059669)",
+                    border: "none",
+                  }}
+                  onClick={() => {
+                    setAdminItemSiteVisibility("movie", item.id, true);
+                    setAdminOverride(getAdminItem("movie", item.id));
+                    setAiStatusMsg("👁 Энэ кино сайт дээр шууд харагддаг боллоо!");
+                  }}
+                >
+                  👁 Сайтад гаргах
+                </button>
+              </div>
             )}
             {isAdmin && (
               <AiInlineJobStatusCard
@@ -1658,7 +1826,8 @@ export default function MoviePage({
       )}
 
       {isVip && playing && !restricted && !isUnreleased && (
-        <div className="section">
+        <div className="section player-section">
+          <div className="player-shell">
           <WebAdBlockBanner
             isElectron={isElectron}
             usingNativeHls={usingNativeHls}
@@ -1809,9 +1978,11 @@ export default function MoviePage({
             )}
             {usingNativeHls ? (
               <NativeHlsPlayer
+                key={customVideoUrl}
                 src={customVideoUrl}
                 poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
                 initialPct={pct}
+                suppressNativeSubtitles={hasMnSub && mnSubEnabled}
                 playerWrapRef={playerWrapRef}
                 setPlayerFullscreen={setPlayerFullscreen}
                 onProgress={(nextPct) => saveProgressRef.current?.(progressKey, nextPct)}
@@ -1857,7 +2028,7 @@ export default function MoviePage({
             ) : (
               <iframe
                 ref={webviewRef}
-                key={`${playerSource}-${usingCustomVideo ? "custom" : "src"}`}
+                key={`${playerSource}-${usingCustomVideo ? `custom-${customVideoUrl}` : "src"}`}
                 src={
                   pipOpen
                     ? "about:blank"
@@ -1911,7 +2082,23 @@ export default function MoviePage({
               supportsAutoSync={
                 !isElectron && sourceSupportsPostMessageSync(playerSource)
               }
+              supportsNativeSubControl={
+                isElectron ||
+                usingNativeHls ||
+                sourceSupportsNativeSubControl(playerSource)
+              }
               syncTargetLabel={getPlayerSourceLabel(syncPreferredSource)}
+              onSubEnabledChange={setMnSubEnabled}
+              originalLang={
+                details?.original_language ||
+                item?.original_language ||
+                (isAnime ? "ja" : "")
+              }
+              dubMode={
+                isAsync || (isAnime && sourceSupportsAnime(playerSource))
+                  ? dubMode
+                  : "sub"
+              }
               onSwitchToSyncSource={
                 playerSource !== syncPreferredSource
                   ? () =>
@@ -1976,6 +2163,23 @@ export default function MoviePage({
 
           {/* Controls: hover overlay on desktop, docked touch bar below video on mobile */}
           <div className="player-overlay-group">
+            {isAdmin && (
+              <button
+                className="player-overlay-btn"
+                onClick={() => openAdminStudio("general")}
+                title="Энэ кинонд өөрийн видео линк оруулах / засах"
+                style={
+                  customVideoUrl
+                    ? {
+                        borderColor: "rgba(16, 185, 129, 0.7)",
+                        color: "#6ee7b7",
+                      }
+                    : undefined
+                }
+              >
+                🎬 {customVideoUrl ? "Линк ✓" : "Линк оруулах"}
+              </button>
+            )}
             <button
               ref={sourceRef}
               className="player-overlay-btn"
@@ -1987,8 +2191,10 @@ export default function MoviePage({
               title="Change source"
             >
               <SourceIcon />
-              {PLAYER_SOURCES.find((s) => s.id === playerSource)?.label ??
-                "Source"}
+              {usingCustomVideo
+                ? "🎬 Өөрийн линк"
+                : (PLAYER_SOURCES.find((s) => s.id === playerSource)?.label ??
+                  "Source")}
             </button>
             {/* Sub/Dub toggle: HiAnime, and anime-capable sources (Vidnest) on anime titles */}
             {(sourceIsAsync(playerSource) ||
@@ -2068,12 +2274,28 @@ export default function MoviePage({
               style={{ top: menuPos.top, left: menuPos.left }}
               onClick={(e) => e.stopPropagation()}
             >
+              {customVideoUrl && (
+                <button
+                  className={
+                    "source-dropdown__item" +
+                    (usingCustomVideo ? " source-dropdown__item--active" : "")
+                  }
+                  onClick={() => {
+                    setShowSourceMenu(false);
+                    setUseCustomStream(true);
+                    setResolveError(null);
+                  }}
+                >
+                  <span>🎬 Өөрийн видео линк</span>
+                  <span className="source-dropdown__tag">CUSTOM</span>
+                </button>
+              )}
               {getAvailablePlayerSources(isElectron).map((src) => (
                 <button
                   key={src.id}
                   className={
                     "source-dropdown__item" +
-                    (playerSource === src.id
+                    (!usingCustomVideo && playerSource === src.id
                       ? " source-dropdown__item--active"
                       : "")
                   }
@@ -2137,6 +2359,7 @@ export default function MoviePage({
                 {p}%
               </button>
             ))}
+          </div>
           </div>
         </div>
       )}

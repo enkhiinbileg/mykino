@@ -15,10 +15,22 @@ import {
   fetchMediaItemForRoute,
 } from "../src/utils/router.js";
 import {
+  ADMIN_CATEGORIES,
+  HIDDEN_CATEGORY_MARKER,
+  getAdminCatalog,
+  getPublicAdminCatalog,
   saveAdminCatalog,
   addOrUpdateAdminItem,
+  setAdminItemSiteVisibility,
+  setAdminItemsSiteVisibilityBulk,
   getAdminItem,
+  buildAdminCatalogMap,
+  isCatalogItemHidden,
   isItemInAdminCatalog,
+  isAdultCatalogItem,
+  isHentaiCatalogItem,
+  isCustomManualItemId,
+  generateCustomManualItemId,
   filterItemsToAdminCatalog,
   guessDefaultAdminCategories,
   parseTmdbLookupInput,
@@ -30,7 +42,14 @@ import {
   matchesYearFilter,
   filterItemsByYear,
   formatYearFilterLabel,
+  matchesRatingFilter,
+  filterItemsByRating,
+  formatRatingFilterLabel,
+  pushLocalCatalogToSupabase,
+  syncAdminCatalogFromSupabase,
+  _resetCatalogSchemaProbeForTests,
 } from "../src/utils/adminCatalog.js";
+import { getSupabase } from "../src/utils/supabase.js";
 import { mergeUserDataSnapshots } from "../src/utils/cloudSync.js";
 import {
   fetchAnilistData,
@@ -44,14 +63,24 @@ import {
   saveManualPlayerSource,
   sourceIsAnimeCapable,
   sourceIsForeignDub,
+  sourceSupportsNativeSubControl,
   sourceSupportsPostMessageSync,
   FOREIGN_DUB_OPT_IN_KEY,
   MANUAL_PLAYER_SOURCE_KEY,
   NON_ANIME_DEFAULT_SOURCE,
 } from "../src/utils/api.js";
 import { isDirectVideoUrl } from "../src/components/NativeHlsPlayer.jsx";
+import {
+  buildR2VideoObjectKey,
+  formatBytes,
+  inferVideoContentType,
+} from "../src/utils/r2MediaUpload.js";
 import { buildHybridSearchResults } from "../src/components/SearchModal.jsx";
-import { buildDiscoverEndpointWithYear } from "../src/components/AdminAddTab.jsx";
+import {
+  buildDiscoverEndpointWithYear,
+  DISCOVER_PRESETS,
+} from "../src/components/AdminAddTab.jsx";
+import { NAV_CATEGORIES } from "../src/components/Sidebar.jsx";
 import {
   resolveActualGeminiModel,
   resolveBatchExecutionConfig,
@@ -88,6 +117,15 @@ import {
   getRichMetaKey,
   saveRichMediaMeta,
   getCachedRichMediaMeta,
+  normalizeVideoUrlInput,
+  getEpisodeCustomVideoUrl,
+  isEpisodeHidden,
+  filterVisibleEpisodes,
+  setEpisodeVisibility,
+  setEpisodesVisibilityBatch,
+  getCachedEpisodeTranslations,
+  saveEpisodeTranslations,
+  parseBulkEpisodeVideoLinks,
 } from "../src/utils/aiSubtitleTranslator.js";
 import { storage, STORAGE_KEYS } from "../src/utils/storage.js";
 import React from "react";
@@ -268,10 +306,39 @@ describe("player source helpers across browser & Electron", () => {
     // VidRift embed URL does not pass invalid literal title=true
     const vidriftUrl = getSourceUrl("vidrift", "tv", "279246", 1, 1);
     expect(vidriftUrl).not.toContain("title=true");
+    // Suppressing native subtitles hides VidRift subtitle menu & omits embed langParam
+    const vidriftSubHidden = new URL(
+      getSourceUrl("vidrift", "tv", "220542", 1, 1, {}, null, null, {
+        suppressNativeSubtitles: true,
+      }),
+    );
+    expect(vidriftSubHidden.searchParams.get("hide")).toContain("subtitles");
+    const vidriftSubVisible = new URL(
+      getSourceUrl("vidrift", "tv", "220542", 1, 1, {}, null, null, {
+        suppressNativeSubtitles: false,
+      }),
+    );
+    expect(vidriftSubVisible.searchParams.get("hide")).not.toContain("subtitles");
+    const vidfastSuppressed = new URL(
+      getSourceUrl("vidfast", "tv", "220542", 1, 1, {}, null, "en", {
+        suppressNativeSubtitles: true,
+      }),
+    );
+    expect(vidfastSuppressed.searchParams.has("sub")).toBe(false);
+    const vidsrcSuppressed = new URL(
+      getSourceUrl("vidsrc", "tv", "220542", 1, 1, {}, null, "en", {
+        suppressNativeSubtitles: true,
+      }),
+    );
+    expect(vidsrcSuppressed.searchParams.has("ds_lang")).toBe(false);
+
     expect(sourceIsForeignDub("devideosrc")).toBe(true);
     expect(sourceIsForeignDub("vidrift")).toBe(false);
     expect(sourceSupportsPostMessageSync("vidrift")).toBe(true);
     expect(sourceSupportsPostMessageSync("devideosrc")).toBe(false);
+    expect(sourceSupportsNativeSubControl("vidrift")).toBe(true);
+    expect(sourceSupportsNativeSubControl("vidnest")).toBe(false);
+    expect(sourceSupportsNativeSubControl("vidfast")).toBe(false);
 
     // Vidrift is anime-capable so anime titles (e.g. tv/313346) stay on Vidrift in browser mode
     expect(sourceIsAnimeCapable("vidrift")).toBe(true);
@@ -457,6 +524,259 @@ describe("site-added catalog visibility guards", () => {
       id: 550,
     });
     expect(blocked).toBeNull();
+  });
+
+  it("controls whether catalog items show directly on the public site while allowing admin preview and preserving state across updates", async () => {
+    saveAdminCatalog([]);
+    addOrUpdateAdminItem(
+      {
+        id: 80101,
+        media_type: "tv",
+        name: "Draft Drama",
+        first_air_date: "2026-01-10",
+      },
+      {
+        categories: ["featured", "kdrama"],
+        isHero: true,
+        isHidden: true,
+        customTitle: "Нуусан драма",
+      },
+    );
+    addOrUpdateAdminItem(
+      {
+        id: 80102,
+        media_type: "movie",
+        title: "Public Movie",
+        release_date: "2026-02-01",
+      },
+      {
+        categories: ["featured", "movies"],
+        isHero: true,
+        isHidden: false,
+        customTitle: "Ил кино",
+      },
+    );
+
+    const hiddenItem = getAdminItem("tv", 80101);
+    expect(isCatalogItemHidden(hiddenItem)).toBe(true);
+    expect(hiddenItem?.isHero).toBe(false); // hidden item cannot remain hero
+
+    // Public helpers exclude hidden items by default
+    const publicList = getPublicAdminCatalog();
+    expect(publicList.map((x) => x.id)).toEqual([80102]);
+    expect(isItemInAdminCatalog({ id: 80101, media_type: "tv" })).toBe(false);
+    expect(
+      isItemInAdminCatalog({ id: 80101, media_type: "tv" }, null, {
+        includeHidden: true,
+      }),
+    ).toBe(true);
+    expect(
+      buildAdminCatalogMap(null, { includeHidden: false }).has("tv_80101"),
+    ).toBe(false);
+    expect(
+      buildAdminCatalogMap(null, { includeHidden: true }).has("tv_80101"),
+    ).toBe(true);
+
+    // Filter & search exclude hidden items
+    expect(
+      filterItemsToAdminCatalog([
+        { id: 80101, media_type: "tv" },
+        { id: 80102, media_type: "movie" },
+      ]).map((x) => x.id),
+    ).toEqual([80102]);
+    expect(buildHybridSearchResults("драма", [], getAdminCatalog())).toEqual([]);
+    expect(
+      buildHybridSearchResults("кино", [], getAdminCatalog()).map((x) => x.id),
+    ).toEqual([80102]);
+
+    // Direct route blocks non-admins on hidden items, allows admins
+    const blockedHidden = await fetchMediaItemForRoute({
+      page: "tv",
+      mediaType: "tv",
+      id: 80101,
+    });
+    expect(blockedHidden).toBeNull();
+    const adminPreview = await fetchMediaItemForRoute(
+      { page: "tv", mediaType: "tv", id: 80101, season: 1, episode: 2 },
+      null,
+      { allowHidden: true },
+    );
+    expect(adminPreview?.id).toBe(80101);
+    expect(adminPreview?._initialEpisode).toBe(2);
+
+    // Background metadata/poster updates without explicit isHidden preserve hidden status
+    addOrUpdateAdminItem(hiddenItem, {
+      customOverview: "AI орчуулсан тайлбар",
+    });
+    expect(isCatalogItemHidden(getAdminItem("tv", 80101))).toBe(true);
+
+    // Toggling visibility makes it immediately live on site; hiding clears hero
+    setAdminItemSiteVisibility("tv", 80101, true);
+    expect(isCatalogItemHidden(getAdminItem("tv", 80101))).toBe(false);
+    expect(getPublicAdminCatalog().map((x) => x.id)).toContain(80101);
+
+    setAdminItemSiteVisibility("movie", 80102, false);
+    expect(isCatalogItemHidden(getAdminItem("movie", 80102))).toBe(true);
+    expect(getAdminItem("movie", 80102)?.isHero).toBe(false);
+
+    // Bulk publish restores hidden items cleanly
+    setAdminItemsSiteVisibilityBulk([{ id: 80102, media_type: "movie" }], true);
+    expect(isCatalogItemHidden(getAdminItem("movie", 80102))).toBe(false);
+  });
+
+  it("falls back to hidden category marker when Supabase schema lacks is_hidden column and decodes cleanly on sync", async () => {
+    _resetCatalogSchemaProbeForTests();
+    saveAdminCatalog([]);
+
+    const upsertCalls = [];
+    const mockSupabase = {
+      from: vi.fn(() => ({
+        upsert: vi.fn(async (rows) => {
+          upsertCalls.push(rows);
+          if (rows.some((r) => Object.prototype.hasOwnProperty.call(r, "is_hidden"))) {
+            return {
+              error: {
+                code: "PGRST204",
+                message:
+                  "Could not find the 'is_hidden' column of 'streambert_catalog' in the schema cache",
+              },
+            };
+          }
+          return { error: null };
+        }),
+        select: vi.fn(() => ({
+          order: vi.fn(async () => ({
+            data: [
+              {
+                item_key: "tv_90101",
+                tmdb_id: 90101,
+                media_type: "tv",
+                title: "Fallback Hidden Drama",
+                name: "Fallback Hidden Drama",
+                categories: ["featured", "kdrama", HIDDEN_CATEGORY_MARKER],
+                is_hero: true,
+                added_at: 1700000000000,
+              },
+            ],
+            error: null,
+          })),
+        })),
+      })),
+    };
+
+    vi.mocked(getSupabase).mockReturnValue(mockSupabase);
+    try {
+      const pushRes = await pushLocalCatalogToSupabase([
+        {
+          id: 90101,
+          media_type: "tv",
+          title: "Fallback Hidden Drama",
+          categories: ["featured", "kdrama"],
+          isHidden: true,
+          isHero: true,
+        },
+      ]);
+
+      expect(pushRes.ok).toBe(true);
+      expect(upsertCalls).toHaveLength(2);
+      expect(upsertCalls[0][0].is_hidden).toBe(true);
+      expect(upsertCalls[1][0]).not.toHaveProperty("is_hidden");
+      expect(upsertCalls[1][0].categories).toContain(HIDDEN_CATEGORY_MARKER);
+      expect(upsertCalls[1][0].is_hero).toBe(false);
+
+      const synced = await syncAdminCatalogFromSupabase();
+      expect(synced).toHaveLength(1);
+      expect(synced[0].isHidden).toBe(true);
+      expect(synced[0].isHero).toBe(false);
+      expect(synced[0].categories).toEqual(["featured", "kdrama"]);
+      expect(synced[0].categories).not.toContain(HIDDEN_CATEGORY_MARKER);
+    } finally {
+      vi.mocked(getSupabase).mockReturnValue(null);
+      _resetCatalogSchemaProbeForTests();
+    }
+  });
+
+  it("hides and reveals individual TV episodes, supports batch updates, and preserves hidden state across metadata edits", async () => {
+    const showId = 994411;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, translations: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const episodes = [
+      { episode_number: 1, name: "Episode 1" },
+      { episode_number: 2, name: "Episode 2" },
+      { episode_number: 3, name: "Episode 3" },
+    ];
+
+    // Seed metadata + video link for ep 2
+    await saveEpisodeTranslations(
+      showId,
+      {
+        s1e2: {
+          name: "Хоёрдугаар анги",
+          overview: "Тайлбар",
+          videoUrl: "https://cdn.example.com/s1e2.m3u8",
+          manual: true,
+        },
+      },
+      { overwrite: true, forceOverwrite: true },
+    );
+
+    // Hide ep 2 while preserving its name & videoUrl
+    await setEpisodeVisibility(showId, 1, 2, false);
+    const afterHide = getCachedEpisodeTranslations(showId);
+    expect(isEpisodeHidden(afterHide, 1, 1)).toBe(false);
+    expect(isEpisodeHidden(afterHide, 1, 2)).toBe(true);
+    expect(afterHide.s1e2.name).toBe("Хоёрдугаар анги");
+    expect(afterHide.s1e2.videoUrl).toBe("https://cdn.example.com/s1e2.m3u8");
+
+    // Public list excludes hidden ep 2; admin list (includeHidden) keeps all
+    expect(
+      filterVisibleEpisodes(episodes, afterHide, 1).map((e) => e.episode_number),
+    ).toEqual([1, 3]);
+    expect(
+      filterVisibleEpisodes(episodes, afterHide, 1, { includeHidden: true }).map(
+        (e) => e.episode_number,
+      ),
+    ).toEqual([1, 2, 3]);
+
+    // Subsequent AI translation / manual edit without `hidden` preserves hidden: true
+    const afterAiMerge = mergeEpisodeTranslationMaps(afterHide, {
+      s1e2: { name: "Шинэчилсэн нэр", overview: "Шинэ тайлбар" },
+    });
+    expect(isEpisodeHidden(afterAiMerge, 1, 2)).toBe(true);
+
+    const afterManualEdit = mergeEpisodeTranslationMaps(
+      afterHide,
+      { s1e2: { name: "Гар нэр", videoUrl: "https://cdn.example.com/new.m3u8", manual: true } },
+      { overwrite: true, forceOverwrite: true },
+    );
+    expect(isEpisodeHidden(afterManualEdit, 1, 2)).toBe(true);
+
+    // Explicit remote un-hide (hidden: false) overrides stale local hidden: true
+    const afterRemoteUnhide = mergeEpisodeTranslationMaps(afterHide, {
+      s1e2: { hidden: false },
+    });
+    expect(isEpisodeHidden(afterRemoteUnhide, 1, 2)).toBe(false);
+
+    // Batch update: show only ep 1, hide ep 2 & 3 in one save
+    const afterBatch = await setEpisodesVisibilityBatch(showId, [
+      { season: 1, episode: 1, visible: true },
+      { season: 1, episode: 2, visible: false },
+      { season: 1, episode: 3, visible: false },
+    ]);
+    expect(
+      filterVisibleEpisodes(episodes, afterBatch, 1).map((e) => e.episode_number),
+    ).toEqual([1]);
+
+    // Re-reveal ep 2 individually
+    const afterReveal = await setEpisodeVisibility(showId, 1, 2, true);
+    expect(
+      filterVisibleEpisodes(episodes, afterReveal, 1).map((e) => e.episode_number),
+    ).toEqual([1, 2]);
   });
 
   it("parses TMDB URLs/IDs, SRT episode filenames, categories, and catalog completeness", () => {
@@ -675,6 +995,181 @@ describe("release year filtering helpers", () => {
     );
     expect(buildDiscoverEndpointWithYear(kdrama, "older")).toBe(
       "/discover/tv?with_origin_country=KR&sort_by=popularity.desc&first_air_date.lte=1999-12-31",
+    );
+  });
+
+  it("exposes dedicated hentai category, TMDB adult discover presets, and isolated default categorization", () => {
+    expect(NAV_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
+    expect(ADMIN_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
+    expect(parseRoutePath("/category/hentai")).toEqual({
+      page: "home",
+      category: "hentai",
+    });
+    expect(routeToPath({ page: "home", category: "hentai" })).toBe(
+      "/category/hentai",
+    );
+
+    const hentaiAll = DISCOVER_PRESETS.find((p) => p.id === "hentai_all");
+    const hentaiTv = DISCOVER_PRESETS.find((p) => p.id === "hentai_tv");
+    const hentaiMovie = DISCOVER_PRESETS.find((p) => p.id === "hentai_movie");
+    expect(hentaiAll?.combinedSources).toEqual(["hentai_tv", "hentai_movie"]);
+    expect(hentaiTv?.endpoint).toContain("include_adult=true");
+    expect(hentaiTv?.endpoint).toContain("with_keywords=198385");
+    expect(hentaiMovie?.endpoint).toContain("include_adult=true");
+    expect(hentaiMovie?.endpoint).toContain("with_keywords=198385");
+    expect(buildDiscoverEndpointWithYear(hentaiTv, "2024")).toBe(
+      "/discover/tv?include_adult=true&with_keywords=198385&sort_by=popularity.desc&first_air_date_year=2024",
+    );
+    expect(
+      buildDiscoverEndpointWithYear(hentaiTv, "all", {
+        sortBy: "top_rated",
+        includeEcchi: true,
+      }),
+    ).toBe(
+      "/discover/tv?include_adult=true&with_genres=16&with_keywords=198385|195669&sort_by=vote_average.desc&vote_count.gte=15",
+    );
+    expect(
+      buildDiscoverEndpointWithYear(hentaiMovie, "2024", {
+        sortBy: "newest",
+        includeEcchi: true,
+      }),
+    ).toBe(
+      "/discover/movie?include_adult=true&with_genres=16&with_original_language=ja&with_keywords=198385|195669|161919&sort_by=primary_release_date.desc&primary_release_year=2024",
+    );
+    expect(
+      buildDiscoverEndpointWithYear(hentaiTv, "2020s", {
+        minRating: "8",
+      }),
+    ).toBe(
+      "/discover/tv?include_adult=true&with_keywords=198385&sort_by=popularity.desc&vote_average.gte=8&first_air_date.gte=2020-01-01&first_air_date.lte=2029-12-31",
+    );
+
+    expect(
+      normalizeVideoUrlInput(
+        '<iframe src="https://cdn.example.com/embed/123" frameborder="0"></iframe>',
+      ),
+    ).toBe("https://cdn.example.com/embed/123");
+    expect(normalizeVideoUrlInput("  https://cdn.example.com/ep1.m3u8  ")).toBe(
+      "https://cdn.example.com/ep1.m3u8",
+    );
+
+    const bulkParsed = parseBulkEpisodeVideoLinks(
+      [
+        "https://cdn.example.com/ep1.m3u8",
+        '2: <iframe src="https://cdn.example.com/embed/ep2"></iframe>',
+        "S2E5 https://cdn.example.com/s2e5.mp4",
+      ].join("\n"),
+      [{ episode_number: 1 }, { episode_number: 2 }],
+      1,
+    );
+    expect(bulkParsed).toEqual({
+      s1e1: "https://cdn.example.com/ep1.m3u8",
+      s1e2: "https://cdn.example.com/embed/ep2",
+      s2e5: "https://cdn.example.com/s2e5.mp4",
+    });
+
+    const withVideo = mergeEpisodeTranslationMaps(
+      { s1e1: { name: "Эхний анги", overview: "Тайлбар", videoUrl: "https://cdn.example.com/ep1.m3u8" } },
+      { s1e1: { name: "Шинэ нэр", overview: "Шинэ тайлбар" } },
+      { overwrite: true },
+    );
+    expect(getEpisodeCustomVideoUrl(withVideo, 1, 1)).toBe(
+      "https://cdn.example.com/ep1.m3u8",
+    );
+    const clearedVideo = mergeEpisodeTranslationMaps(
+      withVideo,
+      { s1e1: { videoUrl: "" } },
+      { forceOverwrite: true },
+    );
+    expect(getEpisodeCustomVideoUrl(clearedVideo, 1, 1)).toBe("");
+    expect(
+      buildDiscoverEndpointWithYear(
+        { id: "trending_movie", endpoint: "/trending/movie/week", mediaType: "movie" },
+        "all",
+        { minRating: "7" },
+      ),
+    ).toBe("/discover/movie?sort_by=popularity.desc&vote_average.gte=7");
+
+    const ratedSamples = [
+      { id: 1, title: "A", release_date: "2025-02-01", vote_average: 8.6 },
+      { id: 2, title: "B", release_date: "2025-03-01", vote_average: 6.4 },
+      { id: 3, title: "C", release_date: "2018-06-01", vote_average: 9.1 },
+    ];
+    expect(matchesRatingFilter(ratedSamples[0], "8")).toBe(true);
+    expect(matchesRatingFilter(ratedSamples[1], "8")).toBe(false);
+    expect(filterItemsByRating(ratedSamples, "7").map((i) => i.id)).toEqual([
+      1, 3,
+    ]);
+    expect(formatRatingFilterLabel("8")).toBe("★ 8+ үнэлгээтэй");
+    expect(
+      buildHybridSearchResults("", [], ratedSamples, "2025", "8").map(
+        (i) => i.id,
+      ),
+    ).toEqual([1]);
+
+    expect(
+      guessDefaultAdminCategories(
+        { id: 9001, _presetCategory: "hentai", original_language: "ja" },
+        "tv",
+      ),
+    ).toEqual(["hentai"]);
+    expect(
+      guessDefaultAdminCategories(
+        {
+          id: 9002,
+          adult: true,
+          genre_ids: [16],
+          original_language: "ja",
+        },
+        "movie",
+      ),
+    ).toEqual(["hentai"]);
+    expect(isHentaiCatalogItem({ categories: ["hentai"] })).toBe(true);
+    expect(isHentaiCatalogItem({ categories: ["featured", "jdrama"] })).toBe(
+      false,
+    );
+    expect(NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
+    expect(ADMIN_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
+    expect(parseRoutePath("/category/adult")).toEqual({
+      page: "home",
+      category: "adult",
+    });
+    const adultMovies = DISCOVER_PRESETS.find((p) => p.id === "adult_movies");
+    expect(adultMovies?.endpoint).toContain("include_adult=true");
+    expect(
+      guessDefaultAdminCategories({ id: 9003, _presetCategory: "adult" }, "movie"),
+    ).toEqual(["adult"]);
+    expect(
+      guessDefaultAdminCategories({ id: 9004, adult: true, original_language: "en" }, "movie"),
+    ).toEqual(["adult"]);
+    expect(isAdultCatalogItem({ categories: ["adult"] })).toBe(true);
+    expect(isAdultCatalogItem({ categories: ["hentai"] })).toBe(true);
+    expect(isAdultCatalogItem({ categories: ["movies"] })).toBe(false);
+    const manualId = generateCustomManualItemId();
+    expect(isCustomManualItemId(manualId)).toBe(true);
+    expect(isCustomManualItemId(550)).toBe(false);
+
+    expect(
+      buildR2VideoObjectKey({
+        mediaType: "tv",
+        tmdbId: 335778,
+        season: 1,
+        episode: 2,
+        filename: "My Episode #2.MP4",
+        timestamp: 1700000000000,
+      }),
+    ).toBe("tv/335778/s1e2_1700000000000_my_episode_2.mp4");
+    expect(
+      buildR2VideoObjectKey({
+        mediaType: "movie",
+        tmdbId: null,
+        filename: "Test Clip.webm",
+        timestamp: 1700000000000,
+      }),
+    ).toBe("uploads/1700000000000_test_clip.webm");
+    expect(formatBytes(157286400)).toBe("150.0 MB");
+    expect(inferVideoContentType({ name: "stream.m3u8" })).toBe(
+      "application/vnd.apple.mpegurl",
     );
   });
 });

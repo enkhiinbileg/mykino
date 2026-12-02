@@ -549,13 +549,17 @@ function rewritePlaylist(text, playlistUrl) {
 }
 
 function buildPlayerHtml(videoUrl, startTime, subtitleUrl, nonce) {
+  const suppressNativeSubs = !subtitleUrl;
   const track = subtitleUrl
     ? `<track kind="subtitles" src="${escapeHtmlAttr(proxied(subtitleUrl))}" srclang="en" label="Subtitles" default>`
     : "";
   const start = Number.isFinite(Number(startTime)) ? Number(startTime) : 0;
+  const cueHideCss = suppressNativeSubs
+    ? "video::cue{opacity:0!important;visibility:hidden!important;color:transparent!important;background:transparent!important}"
+    : "";
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}</style>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}${cueHideCss}</style>
 </head><body>
 <video id="v" controls playsinline autoplay>${track}</video>
 <script nonce="${nonce}" src="/hls.js?t=${_serverToken}"></script>
@@ -563,10 +567,14 @@ function buildPlayerHtml(videoUrl, startTime, subtitleUrl, nonce) {
   const video=document.getElementById('v');
   const src=${jsonForScript(proxied(videoUrl))};
   const startTime=${start};
+  const suppressNativeSubs=${suppressNativeSubs ? "true" : "false"};
+  const disableTracks=()=>{if(!suppressNativeSubs)return;try{const tt=video.textTracks;if(tt){for(let i=0;i<tt.length;i++){if(tt[i].mode!=='disabled')tt[i].mode='disabled';}}}catch{}};
+  if(suppressNativeSubs&&video.textTracks){video.textTracks.addEventListener('addtrack',disableTracks);video.textTracks.addEventListener('change',disableTracks);}
   if(window.Hls&&Hls.isSupported()){
-    const hls=new Hls({autoStartLoad:false});
+    const hls=new Hls(suppressNativeSubs?{autoStartLoad:false,enableWebVTT:false,enableIMSC1:false,enableCEA708Captions:false,renderTextTracksNatively:false}:{autoStartLoad:false});
     hls.loadSource(src);hls.attachMedia(video);
     hls.on(Hls.Events.MANIFEST_PARSED,()=>{
+      if(suppressNativeSubs){hls.subtitleDisplay=false;hls.subtitleTrack=-1;disableTracks();}
       // start on the best quality (like ani-cli); ABR may still adapt downwards
       hls.startLevel=hls.levels.length-1;
       hls.startLoad(startTime>0?startTime:-1);
@@ -574,7 +582,7 @@ function buildPlayerHtml(videoUrl, startTime, subtitleUrl, nonce) {
     });
   }else if(video.canPlayType('application/vnd.apple.mpegurl')){
     video.src=src;
-    if(startTime>0)video.addEventListener('loadedmetadata',()=>{video.currentTime=startTime;},{once:true});
+    if(startTime>0)video.addEventListener('loadedmetadata',()=>{disableTracks();video.currentTime=startTime;},{once:true});
   }
 </script>
 </body></html>`;

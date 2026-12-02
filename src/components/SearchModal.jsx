@@ -1,13 +1,16 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { tmdbFetch, imgUrl } from "../utils/api";
 import {
-  getAdminCatalog,
+  getPublicAdminCatalog,
   buildAdminCatalogMap,
   normalizeCatalogMediaType,
   getAvailableYearBuckets,
   matchesYearFilter,
+  matchesRatingFilter,
   getItemReleaseYear,
   formatYearFilterLabel,
+  formatRatingFilterLabel,
+  RATING_FILTER_OPTIONS,
 } from "../utils/adminCatalog";
 import { hasMongolSubtitle } from "../utils/mongolSubtitles";
 import {
@@ -25,11 +28,13 @@ export function buildHybridSearchResults(
   tmdbResults = [],
   catalog = null,
   yearFilter = "all",
+  ratingFilter = "all",
 ) {
   const q = String(query || "").trim().toLowerCase();
   const hasYearFilter = Boolean(yearFilter && yearFilter !== "all");
-  if (!q && !hasYearFilter) return [];
-  const adminList = Array.isArray(catalog) ? catalog : getAdminCatalog();
+  const hasRatingFilter = Boolean(ratingFilter && ratingFilter !== "all");
+  if (!q && !hasYearFilter && !hasRatingFilter) return [];
+  const adminList = getPublicAdminCatalog(Array.isArray(catalog) ? catalog : null);
   if (adminList.length === 0) return [];
 
   const adminMap = buildAdminCatalogMap(adminList);
@@ -37,6 +42,9 @@ export function buildHybridSearchResults(
   const localMatches = q
     ? adminList.filter((item) => {
         if (hasYearFilter && !matchesYearFilter(item, yearFilter)) return false;
+        if (hasRatingFilter && !matchesRatingFilter(item, ratingFilter)) {
+          return false;
+        }
         const yearStr = getItemReleaseYear(item);
         const cached = getCachedMediaMetadata(
           normalizeCatalogMediaType(item),
@@ -54,7 +62,11 @@ export function buildHybridSearchResults(
           .map((s) => String(s).toLowerCase());
         return fields.some((f) => f.includes(q));
       })
-    : adminList.filter((item) => matchesYearFilter(item, yearFilter));
+    : adminList.filter(
+        (item) =>
+          (!hasYearFilter || matchesYearFilter(item, yearFilter)) &&
+          (!hasRatingFilter || matchesRatingFilter(item, ratingFilter)),
+      );
 
   const seen = new Set();
   const merged = [];
@@ -66,6 +78,9 @@ export function buildHybridSearchResults(
     const catalogEntry = adminMap.get(key);
     if (!catalogEntry || seen.has(key)) return;
     if (hasYearFilter && !matchesYearFilter(catalogEntry, yearFilter)) return;
+    if (hasRatingFilter && !matchesRatingFilter(catalogEntry, ratingFilter)) {
+      return;
+    }
     seen.add(key);
     merged.push({ ...catalogEntry, media_type: mt });
   };
@@ -96,6 +111,7 @@ function saveHistory(history) {
 export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
   const [query, setQuery] = useState("");
   const [yearFilter, setYearFilter] = useState("all");
+  const [ratingFilter, setRatingFilter] = useState("all");
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState(loadHistory);
@@ -104,7 +120,7 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
 
   const yearBuckets = useMemo(() => {
     void catalogTick;
-    return getAvailableYearBuckets(getAdminCatalog());
+    return getAvailableYearBuckets(getPublicAdminCatalog());
   }, [catalogTick]);
 
   useEffect(() => {
@@ -120,13 +136,19 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
   }, []);
 
   useEffect(() => {
-    if (!query.trim() && yearFilter === "all") {
+    if (!query.trim() && yearFilter === "all" && ratingFilter === "all") {
       setResults([]);
       setLoading(false);
       return;
     }
     let mounted = true;
-    const immediateLocal = buildHybridSearchResults(query, [], null, yearFilter);
+    const immediateLocal = buildHybridSearchResults(
+      query,
+      [],
+      null,
+      yearFilter,
+      ratingFilter,
+    );
     setResults(immediateLocal);
 
     if (!query.trim() || offline || !apiKey) {
@@ -143,12 +165,20 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
         );
         if (mounted) {
           setResults(
-            buildHybridSearchResults(query, data.results || [], null, yearFilter),
+            buildHybridSearchResults(
+              query,
+              data.results || [],
+              null,
+              yearFilter,
+              ratingFilter,
+            ),
           );
         }
       } catch {
         if (mounted) {
-          setResults(buildHybridSearchResults(query, [], null, yearFilter));
+          setResults(
+            buildHybridSearchResults(query, [], null, yearFilter, ratingFilter),
+          );
         }
       }
       if (mounted) setLoading(false);
@@ -157,7 +187,7 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
       mounted = false;
       clearTimeout(timer);
     };
-  }, [query, yearFilter, apiKey, offline, catalogTick]);
+  }, [query, yearFilter, ratingFilter, apiKey, offline, catalogTick]);
 
   const addToHistory = useCallback((term) => {
     const trimmed = term.trim();
@@ -210,7 +240,8 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
     if (e.key === "Enter" && query.trim()) addToHistory(query);
   };
 
-  const showHistory = !query && yearFilter === "all" && history.length > 0;
+  const showHistory =
+    !query && yearFilter === "all" && ratingFilter === "all" && history.length > 0;
 
   return (
     <div
@@ -252,12 +283,26 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
               ))}
             </select>
           )}
-          {query || yearFilter !== "all" ? (
+          <select
+            aria-label="Үнэлгээгээр шүүх"
+            className={`kat-year-select${ratingFilter !== "all" ? " active" : ""}`}
+            style={{ flexShrink: 0 }}
+            value={ratingFilter}
+            onChange={(e) => setRatingFilter(e.target.value)}
+          >
+            {RATING_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {query || yearFilter !== "all" || ratingFilter !== "all" ? (
             <button
               className="btn btn-ghost btn-icon"
               onClick={() => {
                 setQuery("");
                 setYearFilter("all");
+                setRatingFilter("all");
               }}
               title="Шүүлтүүр арилгах"
             >
@@ -294,13 +339,37 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
             </div>
           )}
 
-          {!loading && (query || yearFilter !== "all") && results.length === 0 && (
-            <div className="search-empty">
-              {query
-                ? `"${query}"${yearFilter !== "all" ? ` (${formatYearFilterLabel(yearFilter)})` : ""} хайлтаар илэрц олдсонгүй`
-                : `${formatYearFilterLabel(yearFilter)}-д нэмэгдсэн кино олдсонгүй`}
-            </div>
-          )}
+          {!loading &&
+            (query || yearFilter !== "all" || ratingFilter !== "all") &&
+            results.length === 0 && (
+              <div className="search-empty">
+                {query
+                  ? `"${query}"${
+                      yearFilter !== "all" || ratingFilter !== "all"
+                        ? ` (${[
+                            yearFilter !== "all"
+                              ? formatYearFilterLabel(yearFilter)
+                              : null,
+                            ratingFilter !== "all"
+                              ? formatRatingFilterLabel(ratingFilter)
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(", ")})`
+                        : ""
+                    } хайлтаар илэрц олдсонгүй`
+                  : `${[
+                      yearFilter !== "all"
+                        ? formatYearFilterLabel(yearFilter)
+                        : null,
+                      ratingFilter !== "all"
+                        ? formatRatingFilterLabel(ratingFilter)
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")} кино олдсонгүй`}
+              </div>
+            )}
 
           {!loading &&
             results.map((r) => (

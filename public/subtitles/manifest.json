@@ -110,5 +110,61 @@
     "updatedAt": 1794809579481,
     "srtUrl": "/subtitles/tv_313346_s1e6.srt",
     "vttUrl": "/subtitles/tv_313346_s1e6.vtt"
+  },
+  "tv_335778_s1e1": {
+    "key": "tv_335778_s1e1",
+    "fileName": "mongol_hadmal.srt",
+    "title": "Хөрш айлын нууц S1E1",
+    "updatedAt": 1796201375124,
+    "srtUrl": "/subtitles/tv_335778_s1e1.srt",
+    "vttUrl": "/subtitles/tv_335778_s1e1.vtt"
+  },
+  "tv_299611_s1e1": {
+    "key": "tv_299611_s1e1",
+    "fileName": "Natsu_Zuma.mn.srt",
+    "title": "Зуны эхнэр S1E1",
+    "updatedAt": 1796203726996,
+    "srtUrl": "/subtitles/tv_299611_s1e1.srt",
+    "vttUrl": "/subtitles/tv_299611_s1e1.vtt"
+  },
+  "tv_299611_s1e2": {
+    "key": "tv_299611_s1e2",
+    "fileName": "Natsu_Zuma_Episode_2.mn.srt",
+    "title": "Зуны эхнэр S1E2",
+    "updatedAt": 1796207275013,
+    "srtUrl": "/subtitles/tv_299611_s1e2.srt",
+    "vttUrl": "/subtitles/tv_299611_s1e2.vtt"
+  },
+  "tv_323604_s1e1": {
+    "key": "tv_323604_s1e1",
+    "fileName": "Sare_Tsuma_wa_Ubawaretai_Episode_1.mn.srt",
+    "title": "Хууртагдсан эхнэр булаалгахыг хүснэ S1E1",
+    "updatedAt": 1796208042148,
+    "srtUrl": "/subtitles/tv_323604_s1e1.srt",
+    "vttUrl": "/subtitles/tv_323604_s1e1.vtt"
+  },
+  "tv_337197_s1e1": {
+    "key": "tv_337197_s1e1",
+    "fileName": "Oushun_Jogakuen_no_Danyuu_Episode_1.mn.srt",
+    "title": "Ошүн охидын сургуулийн жүжигчин S1E1",
+    "updatedAt": 1796209915441,
+    "srtUrl": "/subtitles/tv_337197_s1e1.srt",
+    "vttUrl": "/subtitles/tv_337197_s1e1.vtt"
+  },
+  "tv_337197_s1e2": {
+    "key": "tv_337197_s1e2",
+    "fileName": "Oushun_Jogakuen_no_Danyuu_Episode_2.mn.srt",
+    "title": "Ошүн охидын сургуулийн жүжигчин S1E2",
+    "updatedAt": 1796210378453,
+    "srtUrl": "/subtitles/tv_337197_s1e2.srt",
+    "vttUrl": "/subtitles/tv_337197_s1e2.vtt"
+  },
+  "tv_332532_s1e1": {
+    "key": "tv_332532_s1e1",
+    "fileName": "Episode_01.mn.srt",
+    "title": "Аканэ хүнд байдалд S1E1",
+    "updatedAt": 1796210944617,
+    "srtUrl": "/subtitles/tv_332532_s1e1.srt",
+    "vttUrl": "/subtitles/tv_332532_s1e1.vtt"
   }
 }

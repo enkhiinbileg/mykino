@@ -19,6 +19,8 @@ export const NAV_CATEGORIES = [
   { id: "movies", label: "Кино" },
   { id: "series", label: "Цуврал" },
   { id: "top10", label: "Шилдэг 10" },
+  { id: "hentai", label: "Хентай" },
+  { id: "adult", label: "18+ Порн" },
 ];
 
 export default function Sidebar({

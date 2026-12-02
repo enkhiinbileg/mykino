@@ -119,6 +119,13 @@ contextBridge.exposeInMainWorld("electron", {
   clearAppCache: () => ipcRenderer.invoke("clear-app-cache"),
   queryVideoProgress: (webContentsId) =>
     ipcRenderer.invoke("query-video-progress", webContentsId),
+  queryVideoPlayback: (webContentsId) =>
+    ipcRenderer.invoke("query-video-playback", webContentsId),
+  setWebviewNativeSubtitles: (webContentsId, suppress) =>
+    ipcRenderer.invoke("set-webview-native-subtitles", {
+      webContentsId,
+      suppress,
+    }),
   clearWatchData: () => ipcRenderer.invoke("clear-watch-data"),
   deleteAllDownloads: () => ipcRenderer.invoke("delete-all-downloads"),
   resetApp: () => ipcRenderer.invoke("reset-app"),

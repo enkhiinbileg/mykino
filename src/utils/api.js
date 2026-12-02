@@ -229,12 +229,14 @@ export const PLAYER_SOURCES = [
     note: "Multi Lang, Anime ✓", // Has Anime sub/dub and multi language support but not with anilistId
     supportsProgress: true,
     supportsPostMessageSync: true,
+    supportsNativeSubControl: true,
     animeCapable: true,
     colorParam: "brandColor",
-    langParam: "sub",
+    langParam: null,
     params: {
       hide: "next,episodes,cast",
       fs: "parent",
+      pref: "orion",
     },
     movieUrl: (id) => `https://embed.vidrift.net/embed/movie/${id}`,
     tvUrl: (id, season, ep) =>
@@ -339,6 +341,7 @@ export const getSourceUrl = (
   // Optional: accent hex (with or without #) and subtitle ISO lang code
   accentColor = null,
   subtitleLang = null,
+  { suppressNativeSubtitles } = {},
 ) => {
   const src =
     PLAYER_SOURCES.find((s) => s.id === sourceId) ?? PLAYER_SOURCES[0];
@@ -358,13 +361,36 @@ export const getSourceUrl = (
     url.searchParams.set(key, value);
   });
 
+  // Determine whether a Mongolian overlay subtitle is active for this title/episode
+  const shouldSuppressNativeSubs =
+    typeof suppressNativeSubtitles === "boolean"
+      ? suppressNativeSubtitles
+      : Boolean(
+          getMongolSubtitleEntry(
+            getSubKey(type === "movie" ? "movie" : "tv", id, season, ep),
+          ),
+        );
+
+  if (shouldSuppressNativeSubs && src.id === "vidrift") {
+    const existingHide = (url.searchParams.get("hide") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existingHide.includes("subtitles")) {
+      existingHide.push("subtitles");
+      url.searchParams.set("hide", existingHide.join(","));
+    }
+  }
+
   // Inject accent color into the player if the source supports it
   if (accentColor && src.colorParam) {
     const hex = accentColor.replace(/^#/, "");
     url.searchParams.set(src.colorParam, src.colorWithHash ? `#${hex}` : hex);
   }
 
-  const effectiveSubLang = subtitleLang || "mn";
+  // Skip embed auto-subtitle lang param when Mongolian overlay subtitle is active
+  // so third-party iframes (Vidfast / VidSrc) don't auto-enable duplicate captions.
+  const effectiveSubLang = shouldSuppressNativeSubs ? null : subtitleLang || "mn";
   if (effectiveSubLang && src.langParam) {
     url.searchParams.set(src.langParam, effectiveSubLang);
   }
@@ -503,7 +529,7 @@ export const sourceIsAsync = (sourceId) =>
 export const sourceSupportsAnime = (sourceId) =>
   PLAYER_SOURCES.find((s) => s.id === sourceId)?.supportsAnime ?? false;
 
-// Source is usable for anime: anime-only (tagged) or anime-capable
+// Source is usable for anime: anime-only (tagged) or anime-capable (Vidrift / Vidnest)
 export const sourceIsAnimeCapable = (sourceId) => {
   const src = PLAYER_SOURCES.find((s) => s.id === sourceId);
   return !!(src && (src.tag || src.supportsAnime || src.animeCapable));
@@ -545,6 +571,10 @@ export const sourceIsForeignDub = (sourceId) =>
 /** Check whether a browser iframe player reliably emits postMessage playback sync events. */
 export const sourceSupportsPostMessageSync = (sourceId) =>
   Boolean(PLAYER_SOURCES.find((s) => s.id === sourceId)?.supportsPostMessageSync);
+
+/** Check whether a browser iframe player supports programmatically turning off built-in subtitles. */
+export const sourceSupportsNativeSubControl = (sourceId) =>
+  Boolean(PLAYER_SOURCES.find((s) => s.id === sourceId)?.supportsNativeSubControl);
 
 /** Return a human-readable label for a player source ID. */
 export const getPlayerSourceLabel = (sourceId) =>

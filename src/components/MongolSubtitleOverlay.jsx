@@ -8,6 +8,8 @@ import {
   parseSrtToCues,
   parseIframePlayerMessage,
   parseClockInput,
+  evaluateVidriftSubtitleState,
+  resolveVidriftNativeAudioCommand,
 } from "../utils/mongolSubtitles";
 import { idbGet, MEDIA_STORES } from "../utils/mediaStorage";
 import { storage } from "../utils/storage";
@@ -151,8 +153,12 @@ export default function MongolSubtitleOverlay({
   sourceLabel = "",
   isForeignDub = false,
   supportsAutoSync = true,
+  supportsNativeSubControl = true,
   syncTargetLabel = "Vidrift",
   onSwitchToSyncSource = null,
+  originalLang = "",
+  dubMode = "sub",
+  onSubEnabledChange = null,
 }) {
   const [cues, setCues] = useState([]);
   const [sourceCues, setSourceCues] = useState([]);
@@ -179,13 +185,25 @@ export default function MongolSubtitleOverlay({
   const [showPauseCard, setShowPauseCard] = useState(false);
   const [offsetSec, setOffsetSec] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(false);
+  const [iframeUiState, setIframeUiState] = useState("unknown");
 
   const baseTimeRef = useRef(0);
   const basePerfRef = useRef(performance.now());
   const isPausedRef = useRef(true);
   const hasPlaybackStartedRef = useRef(false);
   const hasAutoSyncRef = useRef(false);
-  const disabledNativeSubRef = useRef(false);
+  const nativeSubConfirmedOffRef = useRef(false);
+  const lastSubSuppressAtRef = useRef(0);
+  const postSwitchSubTimerRef = useRef(null);
+  const nativeAudioEnforcedRef = useRef({
+    server: false,
+    source: false,
+    audio: false,
+  });
+  const originalLangRef = useRef(originalLang);
+  originalLangRef.current = originalLang;
+  const dubModeRef = useRef(dubMode);
+  dubModeRef.current = dubMode;
   const hideTimerRef = useRef(null);
   const playerWrapRefLatest = useRef(playerWrapRef);
   playerWrapRefLatest.current = playerWrapRef;
@@ -193,6 +211,12 @@ export default function MongolSubtitleOverlay({
   iframeRefLatest.current = iframeRef;
   const setPlayerFsRef = useRef(setPlayerFullscreen);
   setPlayerFsRef.current = setPlayerFullscreen;
+  const onSubEnabledChangeRef = useRef(onSubEnabledChange);
+  onSubEnabledChangeRef.current = onSubEnabledChange;
+
+  useEffect(() => {
+    onSubEnabledChangeRef.current?.(subEnabled);
+  }, [subEnabled]);
 
   // Load cues whenever subKey or uploaded subtitle changes
   useEffect(() => {
@@ -248,13 +272,24 @@ export default function MongolSubtitleOverlay({
       isPausedRef.current = true;
       hasPlaybackStartedRef.current = false;
       hasAutoSyncRef.current = false;
-      disabledNativeSubRef.current = false;
+      nativeSubConfirmedOffRef.current = false;
+      lastSubSuppressAtRef.current = 0;
+      if (postSwitchSubTimerRef.current) {
+        clearTimeout(postSwitchSubTimerRef.current);
+        postSwitchSubTimerRef.current = null;
+      }
+      nativeAudioEnforcedRef.current = {
+        server: false,
+        source: false,
+        audio: false,
+      };
       setCurrentTime(0);
       setIsPaused(true);
       setHasPlaybackStarted(false);
       setHasAutoSync(false);
       setSyncTimedOut(false);
       setShowPauseCard(false);
+      setIframeUiState("unknown");
     }
   }, [subKey, playerSource, webviewLoading]);
 
@@ -277,6 +312,8 @@ export default function MongolSubtitleOverlay({
   cuesLenRef.current = cues.length;
   const subEnabledRef = useRef(subEnabled);
   subEnabledRef.current = subEnabled;
+  const shouldSuppressNativeSubRef = useRef(false);
+  shouldSuppressNativeSubRef.current = (hasSub || cues.length > 0) && subEnabled;
   const showPauseCardRef = useRef(false);
   showPauseCardRef.current =
     showPauseCard &&
@@ -370,19 +407,24 @@ export default function MongolSubtitleOverlay({
     };
   }, []);
 
-  // Subscribe to iframe player state (VidRift & standard players)
+  const postDisableVidriftSubtitle = (win, offValue = "off") => {
+    if (!win) return;
+    try {
+      win.postMessage(
+        { type: "vidrift:set", subtitle: offValue },
+        "https://embed.vidrift.net",
+      );
+      win.postMessage({ type: "vidrift:set", subtitle: offValue }, "*");
+    } catch {}
+  };
+
+  // Subscribe to iframe player state (VidRift & standard players) and keep built-in subtitles off
   useEffect(() => {
     if (webviewLoading || nativePlayback?.active) return;
 
-    const disableVidriftNativeSubtitle = (win) => {
-      try {
-        win.postMessage(
-          { type: "vidrift:set", subtitle: "off" },
-          "https://embed.vidrift.net",
-        );
-        win.postMessage({ type: "vidrift:set", subtitle: "off" }, "*");
-      } catch {}
-    };
+    if (shouldSuppressNativeSubRef.current) {
+      nativeSubConfirmedOffRef.current = false;
+    }
 
     const subscribePlayer = () => {
       const win = iframeRef?.current?.contentWindow;
@@ -398,9 +440,9 @@ export default function MongolSubtitleOverlay({
           },
           "https://embed.vidrift.net",
         );
-        if (cues.length > 0 && subEnabled && !disabledNativeSubRef.current) {
-          disableVidriftNativeSubtitle(win);
-          disabledNativeSubRef.current = true;
+        if (shouldSuppressNativeSubRef.current && !nativeSubConfirmedOffRef.current) {
+          lastSubSuppressAtRef.current = Date.now();
+          postDisableVidriftSubtitle(win, "off");
         }
       } catch {}
     };
@@ -409,14 +451,24 @@ export default function MongolSubtitleOverlay({
     let attempts = 0;
     const poll = setInterval(() => {
       attempts += 1;
-      if (hasAutoSyncRef.current || attempts >= 10) {
+      const doneSync = hasAutoSyncRef.current;
+      const doneSub =
+        !shouldSuppressNativeSubRef.current || nativeSubConfirmedOffRef.current;
+      if ((doneSync && doneSub) || attempts >= 15) {
         clearInterval(poll);
         return;
       }
       subscribePlayer();
-    }, 2000);
+    }, 1500);
     return () => clearInterval(poll);
-  }, [webviewLoading, nativePlayback?.active, cues.length, iframeRef, subEnabled]);
+  }, [
+    webviewLoading,
+    nativePlayback?.active,
+    hasSub,
+    cues.length,
+    iframeRef,
+    subEnabled,
+  ]);
 
   // Surface a sync warning / recovery control if the active iframe emits no playback events
   useEffect(() => {
@@ -468,9 +520,13 @@ export default function MongolSubtitleOverlay({
       }
 
       if (evtName === "vidrift:ui-visible") {
+        if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
         setControlsVisible(true);
+        setIframeUiState("visible");
       } else if (evtName === "vidrift:ui-hidden") {
+        if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
         setControlsVisible(false);
+        setIframeUiState("hidden");
       }
 
       if (dur !== null) {
@@ -483,23 +539,100 @@ export default function MongolSubtitleOverlay({
         setSyncTimedOut(false);
       }
 
-      // If VidRift keeps/enables built-in subtitles (e.g. via saved pref) while MN overlay is on, turn them off
-      if (
-        evtName === "vidrift:state" &&
-        typeof data?.subtitle === "string" &&
-        data.subtitle !== "off" &&
-        cuesLenRef.current > 0 &&
-        subEnabledRef.current
-      ) {
+      // Enforce Mongolian overlay subtitle preference and original/native audio track on VidRift
+      if (evtName === "vidrift:state") {
         const win = iframeRefLatest.current?.current?.contentWindow;
+        if (win && shouldSuppressNativeSubRef.current) {
+          const subEval = evaluateVidriftSubtitleState(data);
+          if (subEval.command) {
+            nativeSubConfirmedOffRef.current = false;
+            lastSubSuppressAtRef.current = Date.now();
+            postDisableVidriftSubtitle(win, subEval.command.subtitle);
+          } else if (subEval.confirmedOff) {
+            nativeSubConfirmedOffRef.current = true;
+          }
+        }
+
         if (win) {
-          try {
-            win.postMessage(
-              { type: "vidrift:set", subtitle: "off" },
-              "https://embed.vidrift.net",
-            );
-            win.postMessage({ type: "vidrift:set", subtitle: "off" }, "*");
-          } catch {}
+          const action = resolveVidriftNativeAudioCommand(data, {
+            originalLang: originalLangRef.current,
+            dubMode: dubModeRef.current,
+            serverCorrected: nativeAudioEnforcedRef.current.server,
+            sourceCorrected: nativeAudioEnforcedRef.current.source,
+            audioCorrected: nativeAudioEnforcedRef.current.audio,
+          });
+          if (action?.command) {
+            if (action.kind === "server") {
+              nativeAudioEnforcedRef.current.server = true;
+              nativeAudioEnforcedRef.current.source = false;
+              nativeAudioEnforcedRef.current.audio = false;
+            } else if (action.kind === "source") {
+              nativeAudioEnforcedRef.current.source = true;
+              nativeAudioEnforcedRef.current.audio = false;
+            } else if (action.kind === "audio") {
+              nativeAudioEnforcedRef.current.audio = true;
+            }
+            try {
+              win.postMessage(action.command, "https://embed.vidrift.net");
+              win.postMessage(action.command, "*");
+            } catch {}
+            // Switching server/source reloads tracks and may re-enable English subtitles
+            if (
+              (action.kind === "server" || action.kind === "source") &&
+              shouldSuppressNativeSubRef.current
+            ) {
+              nativeSubConfirmedOffRef.current = false;
+              if (postSwitchSubTimerRef.current) {
+                clearTimeout(postSwitchSubTimerRef.current);
+              }
+              postSwitchSubTimerRef.current = setTimeout(() => {
+                postSwitchSubTimerRef.current = null;
+                const latestWin = iframeRefLatest.current?.current?.contentWindow;
+                if (
+                  latestWin &&
+                  shouldSuppressNativeSubRef.current &&
+                  !nativeSubConfirmedOffRef.current
+                ) {
+                  lastSubSuppressAtRef.current = Date.now();
+                  postDisableVidriftSubtitle(latestWin, "off");
+                  try {
+                    latestWin.postMessage(
+                      { type: "vidrift:get-state" },
+                      "https://embed.vidrift.net",
+                    );
+                    latestWin.postMessage({ type: "vidrift:get-state" }, "*");
+                  } catch {}
+                }
+              }, 1500);
+            }
+          } else {
+            if (Array.isArray(data?.sources) && data.sources.length > 1) {
+              nativeAudioEnforcedRef.current.source = true;
+            }
+            if (Array.isArray(data?.audios) && data.audios.length > 1) {
+              nativeAudioEnforcedRef.current.audio = true;
+            }
+          }
+        }
+      } else if (
+        (evtName === "vidrift:progress" || evtName === "vidrift:unpaused") &&
+        shouldSuppressNativeSubRef.current &&
+        !nativeSubConfirmedOffRef.current
+      ) {
+        const now = Date.now();
+        if (now - lastSubSuppressAtRef.current >= 2000) {
+          const win = iframeRefLatest.current?.current?.contentWindow;
+          if (win) {
+            lastSubSuppressAtRef.current = now;
+            postDisableVidriftSubtitle(win, "off");
+            try {
+              win.postMessage(
+                { type: "vidrift:get-state" },
+                "https://embed.vidrift.net",
+              );
+              win.postMessage({ type: "vidrift:get-state" }, "*");
+            } catch {}
+          }
         }
       }
 
@@ -520,17 +653,43 @@ export default function MongolSubtitleOverlay({
       }
 
       if (nextPaused === false) {
+        const isFirstPlay = !hasPlaybackStartedRef.current;
         hasPlaybackStartedRef.current = true;
         setHasPlaybackStarted(true);
+        // Re-assert subtitle off once playback actually begins in case provider loaded tracks lazily
+        if (isFirstPlay && shouldSuppressNativeSubRef.current) {
+          const win = iframeRefLatest.current?.current?.contentWindow;
+          if (win) {
+            nativeSubConfirmedOffRef.current = false;
+            lastSubSuppressAtRef.current = Date.now();
+            postDisableVidriftSubtitle(win, "off");
+            try {
+              win.postMessage(
+                { type: "vidrift:get-state" },
+                "https://embed.vidrift.net",
+              );
+              win.postMessage({ type: "vidrift:get-state" }, "*");
+            } catch {}
+          }
+        }
       }
       if (nextPaused !== null) {
         isPausedRef.current = nextPaused;
         setIsPaused(nextPaused);
+        if (nextPaused === true) {
+          setIframeUiState("visible");
+        }
       }
     };
 
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      if (postSwitchSubTimerRef.current) {
+        clearTimeout(postSwitchSubTimerRef.current);
+        postSwitchSubTimerRef.current = null;
+      }
+    };
   }, []);
 
   // High-precision 100ms interpolation clock (or direct native <video> sync)
@@ -688,26 +847,44 @@ export default function MongolSubtitleOverlay({
     !dismissedSyncHint &&
     !nativePlayback?.active &&
     !webviewLoading;
+  const showNativeSubNotice =
+    !showSyncNotice &&
+    !supportsNativeSubControl &&
+    hasSub &&
+    cues.length > 0 &&
+    subEnabled &&
+    !dismissedSyncHint &&
+    !nativePlayback?.active &&
+    !webviewLoading;
+  const showToolbarAlert = showSyncNotice || showNativeSubNotice;
 
   if (!hasSub && !canShowPauseCard) return null;
 
   const currentCue = showSubCue ? activeCues[activeCues.length - 1] : null;
   const syncModeLabel = sourceLabel || playerSource || "Энэ сервер";
   const isManualFallback = !nativePlayback?.active && !hasAutoSync;
+  const isPlayerControlsHidden = nativePlayback?.active
+    ? nativePlayback.controlsVisible === false && !isPaused
+    : iframeUiState === "hidden" && !isPaused && !controlsVisible;
+  const isNativeVideoOverlay = Boolean(
+    nativePlayback?.active && nativePlayback?.isNativeVideo,
+  );
 
   return (
     <>
       {hasSub && (
         <div
-          className={`mn-sub-toolbar${controlsVisible || showSyncNotice ? " visible" : ""}${showSyncNotice ? " sync-alert" : ""}`}
+          className={`mn-sub-toolbar${controlsVisible || showToolbarAlert ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}`}
           onClick={(e) => e.stopPropagation()}
         >
-          {showSyncNotice && (
+          {showToolbarAlert && (
             <div className="mn-sub-sync-row">
               <span className="mn-sub-sync-text">
-                {isForeignDub
-                  ? `⚠ ${syncModeLabel} (өөр хэл) — монгол хадмал авто-синкгүй`
-                  : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`}
+                {showSyncNotice
+                  ? isForeignDub
+                    ? `⚠ ${syncModeLabel} (өөр хэл) — монгол хадмал авто-синкгүй`
+                    : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`
+                  : `⚠ ${syncModeLabel} — давхар хадмал гарвал CC унтраах эсвэл ${syncTargetLabel} ашиглана уу`}
               </span>
               {onSwitchToSyncSource && (
                 <button
@@ -930,7 +1107,9 @@ export default function MongolSubtitleOverlay({
 
       {/* Active Mongolian Subtitle Cue */}
       {currentCue && (
-        <div className="mn-sub-container">
+        <div
+          className={`mn-sub-container${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
+        >
           <div className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}`}>
             {currentCue.text}
             {activeSourceCue?.text && (

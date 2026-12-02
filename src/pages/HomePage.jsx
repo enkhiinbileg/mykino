@@ -8,7 +8,7 @@ import { useRatings, getRatingForItem } from "../utils/useRatings";
 import { isRestricted } from "../utils/ageRating";
 import {
   ADMIN_CATEGORIES,
-  getAdminCatalog,
+  getPublicAdminCatalog,
   buildAdminCatalogMap,
   filterItemsToAdminCatalog,
   ensureAdminCatalogSynced,
@@ -16,6 +16,11 @@ import {
   getAvailableYearBuckets,
   filterItemsByYear,
   formatYearFilterLabel,
+  filterItemsByRating,
+  formatRatingFilterLabel,
+  RATING_FILTER_OPTIONS,
+  isAdultCatalogItem,
+  isHentaiCatalogItem,
 } from "../utils/adminCatalog";
 import { isSupabaseReady } from "../utils/supabase";
 import { getMongolSubsManifest } from "../utils/mongolSubtitles";
@@ -61,16 +66,31 @@ export default function HomePage({
   onOpenAdmin = null,
 }) {
   const [recommendedItems, setRecommendedItems] = useState([]);
-  const [adminItems, setAdminItems] = useState(() => getAdminCatalog());
+  const [adminItems, setAdminItems] = useState(() => getPublicAdminCatalog());
   const [syncingCatalog, setSyncingCatalog] = useState(
     () =>
-      getAdminCatalog().length === 0 &&
+      getPublicAdminCatalog().length === 0 &&
       !hasCompletedInitialCatalogSync() &&
       isSupabaseReady(),
   );
   const [onlyMongolSubs, setOnlyMongolSubs] = useState(false);
   const [selectedYear, setSelectedYear] = useState("all");
+  const [selectedMinRating, setSelectedMinRating] = useState("all");
   const [subManifest, setSubManifest] = useState(() => getMongolSubsManifest());
+  const [hentaiConfirmed, setHentaiConfirmed] = useState(() => {
+    try {
+      return sessionStorage.getItem("streambert_hentaiAgeConfirmed") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const confirmHentaiAge = useCallback(() => {
+    setHentaiConfirmed(true);
+    try {
+      sessionStorage.setItem("streambert_hentaiAgeConfirmed", "1");
+    } catch {}
+  }, []);
 
   useEffect(() => {
     const syncSubs = () => setSubManifest(getMongolSubsManifest());
@@ -82,13 +102,13 @@ export default function HomePage({
   const [, setMetaTick] = useState(0);
 
   useEffect(() => {
-    const syncAdmin = () => setAdminItems(getAdminCatalog());
+    const syncAdmin = () => setAdminItems(getPublicAdminCatalog());
     const syncMeta = () => setMetaTick((n) => n + 1);
     window.addEventListener("streambert:admin-catalog-changed", syncAdmin);
     window.addEventListener("streambert:media-meta-changed", syncMeta);
     if (!hasCompletedInitialCatalogSync() && isSupabaseReady()) {
       ensureAdminCatalogSynced().finally(() => {
-        setAdminItems(getAdminCatalog());
+        setAdminItems(getPublicAdminCatalog());
         setSyncingCatalog(false);
       });
     } else {
@@ -130,16 +150,24 @@ export default function HomePage({
     return keys;
   }, [subManifest]);
 
-  const yearBuckets = useMemo(
-    () => getAvailableYearBuckets(adminItems),
-    [adminItems],
-  );
+  const yearBuckets = useMemo(() => {
+    const source =
+      activeCategory === "hentai"
+        ? adminItems.filter((a) => isHentaiCatalogItem(a))
+        : activeCategory === "adult"
+          ? adminItems.filter((a) => (a.categories || []).includes("adult"))
+          : adminItems.filter((a) => !isAdultCatalogItem(a));
+    return getAvailableYearBuckets(source.length > 0 ? source : adminItems);
+  }, [adminItems, activeCategory]);
 
   const filterSubItems = useCallback(
     (list) => {
       let out = list || [];
       if (selectedYear && selectedYear !== "all") {
         out = filterItemsByYear(out, selectedYear);
+      }
+      if (selectedMinRating && selectedMinRating !== "all") {
+        out = filterItemsByRating(out, selectedMinRating);
       }
       if (onlyMongolSubs) {
         out = out.filter((item) => {
@@ -150,7 +178,7 @@ export default function HomePage({
       }
       return out;
     },
-    [selectedYear, onlyMongolSubs, subbedTitleKeys],
+    [selectedYear, selectedMinRating, onlyMongolSubs, subbedTitleKeys],
   );
 
   // All catalog items for batch ratings fetch
@@ -170,6 +198,15 @@ export default function HomePage({
 
   const { ratingsMap, ageLimitSetting } = useRatings(allItems);
 
+  const isAdultTab =
+    activeCategory === "hentai" || activeCategory === "adult";
+  const isHentaiBlockedByAgeLimit =
+    ageLimitSetting !== null &&
+    ageLimitSetting !== undefined &&
+    ageLimitSetting < 18;
+  const showHentaiGate =
+    isAdultTab && (isHentaiBlockedByAgeLimit || !hentaiConfirmed);
+
   const itemRestricted = useCallback(
     (item) =>
       isRestricted(getRatingForItem(item, ratingsMap).minAge, ageLimitSetting),
@@ -186,7 +223,7 @@ export default function HomePage({
 
   const filteredRecommendedItems = useMemo(() => {
     return filterItemsToAdminCatalog(recommendedItems, adminCatalogMap).filter(
-      (item) => !itemRestricted(item),
+      (item) => !itemRestricted(item) && !isAdultCatalogItem(item),
     );
   }, [recommendedItems, adminCatalogMap, itemRestricted]);
 
@@ -256,15 +293,24 @@ export default function HomePage({
   }, [apiKey, offline, visibleHistory.length, adminItems.length, adminCatalogMap]);
 
   // Strict admin-catalog category lists (no unadded TMDB titles)
+  const nonAdultAdminItems = useMemo(
+    () => adminItems.filter((a) => !isAdultCatalogItem(a)),
+    [adminItems],
+  );
+
   const adminFeaturedItems = useMemo(
     () =>
-      adminItems.filter(
-        (a) =>
+      adminItems.filter((a) => {
+        if (isAdultCatalogItem(a)) {
+          return (a.categories || []).includes("featured");
+        }
+        return (
           !a.categories ||
           a.categories.length === 0 ||
           a.categories.includes("featured") ||
-          !a.categories.some((c) => KNOWN_CATEGORY_IDS.has(c)),
-      ),
+          !a.categories.some((c) => KNOWN_CATEGORY_IDS.has(c))
+        );
+      }),
     [adminItems],
   );
 
@@ -292,25 +338,44 @@ export default function HomePage({
     () => adminItems.filter((a) => (a.categories || []).includes("top10")),
     [adminItems],
   );
+  const adminHentaiItems = useMemo(
+    () => adminItems.filter((a) => (a.categories || []).includes("hentai")),
+    [adminItems],
+  );
+  const adminAdultItems = useMemo(
+    () => adminItems.filter((a) => (a.categories || []).includes("adult")),
+    [adminItems],
+  );
 
   // Pick Hero Banner item strictly from added catalog items
   const hero = useMemo(() => {
+    if (showHentaiGate) return null;
     if (adminItems.length === 0) return null;
     const pinnedHero = adminItems.find((a) => a.isHero) || null;
     const catPoolMap = {
-      all: adminFeaturedItems.length > 0 ? adminFeaturedItems : adminItems,
+      all:
+        adminFeaturedItems.length > 0
+          ? adminFeaturedItems
+          : nonAdultAdminItems,
       kdrama: adminKdramaItems,
       cdrama: adminCdramaItems,
       jdrama: adminJdramaItems,
       movies: adminMovieItems,
       series: adminSeriesItems,
       top10: adminTop10Items,
+      hentai: adminHentaiItems,
+      adult: adminAdultItems,
     };
     const pool = catPoolMap[activeCategory] || catPoolMap.all;
     const filteredPool = filterSubItems(pool);
 
     if (activeCategory === "all") {
-      if (pinnedHero && filterSubItems([pinnedHero]).length > 0) {
+      if (
+        pinnedHero &&
+        (!isAdultCatalogItem(pinnedHero) ||
+          (pinnedHero.categories || []).includes("featured")) &&
+        filterSubItems([pinnedHero]).length > 0
+      ) {
         return pinnedHero;
       }
       return filteredPool[0] || null;
@@ -325,7 +390,9 @@ export default function HomePage({
     }
     return filteredPool[0] || null;
   }, [
+    showHentaiGate,
     adminItems,
+    nonAdultAdminItems,
     activeCategory,
     filterSubItems,
     adminFeaturedItems,
@@ -335,20 +402,27 @@ export default function HomePage({
     adminMovieItems,
     adminSeriesItems,
     adminTop10Items,
+    adminHentaiItems,
+    adminAdultItems,
   ]);
 
   // Quick-watch episode strip items strictly from added catalog items
   const quickStripItems = useMemo(() => {
-    if (visibleInProgress.length > 0) {
-      return filterSubItems(visibleInProgress).slice(0, 4);
+    if (isAdultTab) return [];
+    const safeInProgress = visibleInProgress.filter(
+      (i) => !isAdultCatalogItem(i),
+    );
+    if (safeInProgress.length > 0) {
+      return filterSubItems(safeInProgress).slice(0, 4);
     }
     const tvPool = [
       ...adminKdramaItems,
       ...adminSeriesItems,
       ...adminCdramaItems,
       ...adminJdramaItems,
-      ...adminItems,
+      ...nonAdultAdminItems,
     ].filter((item) => {
+      if (isAdultCatalogItem(item)) return false;
       const mt = item.media_type || (item.first_air_date ? "tv" : "movie");
       return mt === "tv";
     });
@@ -367,13 +441,14 @@ export default function HomePage({
         episode: 1,
       }));
   }, [
+    isAdultTab,
     visibleInProgress,
     filterSubItems,
     adminKdramaItems,
     adminSeriesItems,
     adminCdramaItems,
     adminJdramaItems,
-    adminItems,
+    nonAdultAdminItems,
   ]);
 
   const heroTypeLabel = useMemo(() => {
@@ -381,13 +456,15 @@ export default function HomePage({
     if (activeCategory === "kdrama") return "Эрэлттэй · Солонгос драма";
     if (activeCategory === "cdrama") return "Эрэлттэй · Хятад драма";
     if (activeCategory === "jdrama") return "Эрэлттэй · Япон драма";
+    if (activeCategory === "hentai") return "🔞 18+ · Хентай";
+    if (activeCategory === "adult") return "🔞 18+ · Порн видео";
     return hero.media_type === "tv" ? "Эрэлттэй · Цуврал" : "Эрэлттэй · Кино";
   }, [hero, activeCategory]);
 
   const visibleCount = useMemo(() => {
     const categoryLists = {
       all: [
-        visibleInProgress,
+        visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
         adminFeaturedItems,
         adminKdramaItems,
         adminMovieItems,
@@ -403,6 +480,8 @@ export default function HomePage({
       cdrama: [adminCdramaItems],
       jdrama: [adminJdramaItems],
       top10: [adminTop10Items],
+      hentai: [adminHentaiItems],
+      adult: [adminAdultItems],
     };
     const lists = categoryLists[activeCategory] || categoryLists.all;
     return lists.reduce((sum, list) => sum + filterSubItems(list).length, 0);
@@ -417,6 +496,8 @@ export default function HomePage({
     adminCdramaItems,
     adminJdramaItems,
     adminTop10Items,
+    adminHentaiItems,
+    adminAdultItems,
     filteredRecommendedItems,
   ]);
 
@@ -453,6 +534,18 @@ export default function HomePage({
             ))}
           </select>
         )}
+        <select
+          aria-label="Үнэлгээгээр шүүх"
+          className={`kat-mobile-chip kat-mobile-year-select${selectedMinRating !== "all" ? " active" : ""}`}
+          value={selectedMinRating}
+          onChange={(e) => setSelectedMinRating(e.target.value)}
+        >
+          {RATING_FILTER_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           className={`kat-mobile-chip${onlyMongolSubs ? " active" : ""}`}
@@ -462,9 +555,13 @@ export default function HomePage({
         </button>
       </div>
 
-      {/* Desktop year & subtitle filter bar */}
+      {/* Desktop year, rating & subtitle filter bar */}
+      {!showHentaiGate && (
       <div className="kat-desktop-filterbar">
-        <div className="kat-year-filter-group">
+        <div
+          className="kat-year-filter-group"
+          style={{ flexWrap: "wrap", rowGap: 8 }}
+        >
           {yearBuckets.years.length > 0 && (
             <>
               <span
@@ -524,6 +621,39 @@ export default function HomePage({
               )}
             </>
           )}
+
+          <span
+            style={{
+              fontSize: 12,
+              color: "var(--text3)",
+              fontWeight: 600,
+              marginLeft: yearBuckets.years.length > 0 ? 10 : 0,
+              marginRight: 2,
+            }}
+          >
+            ⭐ Үнэлгээ:
+          </span>
+          {[
+            { id: "all", label: "Бүгд" },
+            { id: "9", label: "★ 9+" },
+            { id: "8", label: "★ 8+" },
+            { id: "7", label: "★ 7+" },
+            { id: "6", label: "★ 6+" },
+            { id: "5", label: "★ 5+" },
+          ].map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              className={`kat-year-pill${selectedMinRating === r.id ? " active" : ""}`}
+              onClick={() =>
+                setSelectedMinRating((prev) =>
+                  r.id !== "all" && prev === r.id ? "all" : r.id,
+                )
+              }
+            >
+              {r.label}
+            </button>
+          ))}
         </div>
 
         <button
@@ -535,6 +665,73 @@ export default function HomePage({
           🇲🇳 {onlyMongolSubs ? "Зөвхөн Монгол хадмалтай ✓" : "Монгол хадмалтай шүүх"}
         </button>
       </div>
+      )}
+
+      {/* ── 18+ Age Gate for Hentai Section ── */}
+      {!isLoading && showHentaiGate && (
+        <div
+          className="fade-in"
+          style={{
+            margin: "32px 28px 40px",
+            padding: "42px 24px",
+            borderRadius: 16,
+            background: "var(--surface)",
+            border: "1px solid rgba(229, 9, 20, 0.35)",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <div style={{ fontSize: 40 }}>
+            {isHentaiBlockedByAgeLimit ? "🔒" : "🔞"}
+          </div>
+          <div style={{ fontSize: 19, fontWeight: 700, color: "var(--text)" }}>
+            {isHentaiBlockedByAgeLimit
+              ? "Насны хязгаарлалт идэвхтэй байна"
+              : "Насанд хүрэгчдийн хэсэг (18+)"}
+          </div>
+          <div
+            style={{
+              fontSize: 13.5,
+              color: "var(--text2)",
+              maxWidth: 460,
+              lineHeight: 1.55,
+            }}
+          >
+            {isHentaiBlockedByAgeLimit
+              ? `Таны тохиргоонд ${ageLimitSetting}+ насны хязгаарлалт идэвхтэй байгаа тул насанд хүрэгчдийн (18+) хэсгийг хаасан байна.`
+              : `Энэ хэсэг нь 18 ба түүнээс дээш насны үзэгчдэд зориулсан ${activeCategory === "adult" ? "насанд хүрэгчдийн (18+) видео" : "Хентай"} контент агуулна. Үргэлжлүүлэхийн тулд насанд хүрсэн гэдгээ баталгаажуулна уу.`}
+          </div>
+          <div
+            style={{
+              display: "flex",
+              gap: 10,
+              flexWrap: "wrap",
+              justifyContent: "center",
+              marginTop: 6,
+            }}
+          >
+            {!isHentaiBlockedByAgeLimit && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={confirmHentaiAge}
+              >
+                Тийм, 18+ нас хүрсэн — Үзэх
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onSelectCategory?.("all")}
+            >
+              Нүүр хуудас руу буцах
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── Offline ── */}
       {offline && (
@@ -679,10 +876,14 @@ export default function HomePage({
 
       {/* ── Continue Watching Row (Site-Added Only) ── */}
       {!isLoading &&
-        filterSubItems(visibleInProgress).length > 0 &&
+        filterSubItems(
+          visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
+        ).length > 0 &&
         activeCategory === "all" && (
           <TrendingCarousel
-            items={filterSubItems(visibleInProgress)}
+            items={filterSubItems(
+              visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
+            )}
             title="Үргэлжлүүлэн үзэх"
             onSelect={onSelect}
             ratingsMap={enrichedRatingsMap}
@@ -793,6 +994,36 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        activeCategory === "hentai" &&
+        !showHentaiGate && (
+          <TrendingCarousel
+            items={filterSubItems(adminHentaiItems)}
+            title="🔞 Хентай (18+)"
+            onSelect={onSelect}
+            ratingsMap={enrichedRatingsMap}
+            watched={watched}
+            onMarkWatched={onMarkWatched}
+            onMarkUnwatched={onMarkUnwatched}
+            defaultExpanded={true}
+          />
+        )}
+
+      {!isLoading &&
+        activeCategory === "adult" &&
+        !showHentaiGate && (
+          <TrendingCarousel
+            items={filterSubItems(adminAdultItems)}
+            title="🔞 18+ Порн видео"
+            onSelect={onSelect}
+            ratingsMap={enrichedRatingsMap}
+            watched={watched}
+            onMarkWatched={onMarkWatched}
+            onMarkUnwatched={onMarkUnwatched}
+            defaultExpanded={true}
+          />
+        )}
+
+      {!isLoading &&
         activeCategory === "all" &&
         filterSubItems(filteredRecommendedItems).length > 0 && (
           <TrendingCarousel
@@ -806,7 +1037,10 @@ export default function HomePage({
           />
         )}
 
-      {!isLoading && visibleCount === 0 && (!offline || adminItems.length > 0) && (
+      {!isLoading &&
+        !showHentaiGate &&
+        visibleCount === 0 &&
+        (!offline || adminItems.length > 0) && (
         <div
           className="fade-in"
           style={{
@@ -822,17 +1056,30 @@ export default function HomePage({
             gap: 10,
           }}
         >
-          {onlyMongolSubs || selectedYear !== "all" ? (
+          {onlyMongolSubs ||
+          selectedYear !== "all" ||
+          selectedMinRating !== "all" ? (
             <>
               <div style={{ fontSize: 30 }}>
-                {onlyMongolSubs ? "🇲🇳" : "📅"}
+                {onlyMongolSubs
+                  ? "🇲🇳"
+                  : selectedMinRating !== "all"
+                    ? "⭐"
+                    : "📅"}
               </div>
               <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
-                {selectedYear !== "all" && onlyMongolSubs
-                  ? `${formatYearFilterLabel(selectedYear)} болон Монгол хадмалтай кино олдсонгүй`
-                  : selectedYear !== "all"
-                    ? `${formatYearFilterLabel(selectedYear)}-д нэмэгдсэн кино одоогоор олдсонгүй`
-                    : "Энэ ангилалд Монгол хадмалтай кино одоогоор олдсонгүй"}
+                {[
+                  selectedYear !== "all"
+                    ? formatYearFilterLabel(selectedYear)
+                    : null,
+                  selectedMinRating !== "all"
+                    ? formatRatingFilterLabel(selectedMinRating)
+                    : null,
+                  onlyMongolSubs ? "Монгол хадмалтай" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}{" "}
+                кино одоогоор олдсонгүй
               </div>
               <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 420 }}>
                 Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг
@@ -845,10 +1092,85 @@ export default function HomePage({
                 onClick={() => {
                   setOnlyMongolSubs(false);
                   setSelectedYear("all");
+                  setSelectedMinRating("all");
                 }}
               >
                 Шүүлтүүрийг цэвэрлэх
               </button>
+            </>
+          ) : activeCategory === "adult" ? (
+            <>
+              <div style={{ fontSize: 32 }}>🔞</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                18+ Порн видео хэсэгт одоогоор нэмэгдсэн видео алга байна
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                Админ самбараас TMDB-ийн «🔞 Порн / 18+ Кино» эсвэл «➕ Өөрийн видео
+                шууд нэмэх» хэсгээр линкээ оруулж нэмсний дараа энд тоглох болно.
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenAdmin({ initialPreset: "adult_movies" })}
+                  >
+                    👑 Админ самбараас 18+ Видео нэмэх
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  Нүүр хуудас руу буцах
+                </button>
+              </div>
+            </>
+          ) : activeCategory === "hentai" ? (
+            <>
+              <div style={{ fontSize: 32 }}>🔞</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                Хентай ангилалд одоогоор нэмэгдсэн контент алга байна
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                Админ самбараас «🔞 Бүх Хентай» хэсгээс нэмээд анги тус бүрийн
+                видео линкээ оруулсны дараа энд тоглох болно.
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenAdmin({ initialPreset: "hentai_all" })}
+                  >
+                    👑 Админ самбараас Хентай нэмэх
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  Нүүр хуудас руу буцах
+                </button>
+              </div>
             </>
           ) : activeCategory !== "all" ? (
             <>
@@ -882,7 +1204,7 @@ export default function HomePage({
                   type="button"
                   className="btn btn-primary"
                   style={{ marginTop: 4 }}
-                  onClick={onOpenAdmin}
+                  onClick={() => onOpenAdmin()}
                 >
                   👑 Админ самбараас кино нэмэх
                 </button>
