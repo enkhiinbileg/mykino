@@ -19,6 +19,7 @@ import {
   getFullscreenElement,
   promoteIframeFullscreenToContainer,
 } from "../utils/playerFullscreen";
+import { SlidersIcon } from "./Icons";
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -185,6 +186,7 @@ export default function MongolSubtitleOverlay({
   const [showPauseCard, setShowPauseCard] = useState(false);
   const [offsetSec, setOffsetSec] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(false);
+  const [subMenuOpen, setSubMenuOpen] = useState(false);
   const [iframeUiState, setIframeUiState] = useState("unknown");
 
   const baseTimeRef = useRef(0);
@@ -265,6 +267,7 @@ export default function MongolSubtitleOverlay({
     if (subKeyChanged || sourceChanged) {
       setDismissedSyncHint(false);
       setEditingClock(false);
+      setSubMenuOpen(false);
     }
     if (subKeyChanged || sourceChanged || webviewLoading) {
       baseTimeRef.current = 0;
@@ -391,7 +394,7 @@ export default function MongolSubtitleOverlay({
     };
   }, [playerFullscreen]);
 
-  // Show viewer sync pill briefly when mouse moves over the player
+  // Show viewer sync pill briefly when mouse moves or screen is touched
   useEffect(() => {
     const showControls = () => {
       setControlsVisible(true);
@@ -401,11 +404,20 @@ export default function MongolSubtitleOverlay({
       }, 3200);
     };
     window.addEventListener("mousemove", showControls, { passive: true });
+    window.addEventListener("touchstart", showControls, { passive: true });
     return () => {
       window.removeEventListener("mousemove", showControls);
+      window.removeEventListener("touchstart", showControls);
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
   }, []);
+
+  // Auto-collapse mobile subtitle tuning popover when playback resumes and native HUD hides
+  useEffect(() => {
+    if (nativePlayback?.active && nativePlayback.controlsVisible === false && !isPaused) {
+      setSubMenuOpen(false);
+    }
+  }, [nativePlayback?.active, nativePlayback?.controlsVisible, isPaused]);
 
   const postDisableVidriftSubtitle = (win, offValue = "off") => {
     if (!win) return;
@@ -869,12 +881,18 @@ export default function MongolSubtitleOverlay({
   const isNativeVideoOverlay = Boolean(
     nativePlayback?.active && nativePlayback?.isNativeVideo,
   );
+  const toolbarVisible = nativePlayback?.active
+    ? nativePlayback.controlsVisible !== false || isPaused || subMenuOpen || showToolbarAlert
+    : controlsVisible || subMenuOpen || showToolbarAlert;
+  const toolsExpanded = subMenuOpen || showToolbarAlert;
 
   return (
     <>
       {hasSub && (
         <div
-          className={`mn-sub-toolbar${controlsVisible || showToolbarAlert ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}`}
+          className={`mn-sub-toolbar${toolbarVisible ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}${toolsExpanded ? " expanded" : ""}${isNativeVideoOverlay ? " mn-sub-toolbar--native" : ""}`}
+          hidden
+          style={{ display: "none" }}
           onClick={(e) => e.stopPropagation()}
         >
           {showToolbarAlert && (
@@ -906,167 +924,186 @@ export default function MongolSubtitleOverlay({
             </div>
           )}
           <div className="mn-sub-tools-row">
-            <button
-              type="button"
-              className={`mn-sub-tool-btn${subEnabled ? " active" : ""}`}
-              onClick={() => setSubEnabled((v) => !v)}
-              title="Монгол хадмал асаах/унтраах"
-            >
-              CC {subEnabled ? "ON" : "OFF"}
-            </button>
-            {!nativePlayback?.active && (
-              <>
-                <button
-                  type="button"
-                  className={`mn-sub-tool-btn${!isPaused ? " active" : ""}`}
-                  onClick={toggleManualPlayPause}
-                  title={isPaused ? "Хадмал эхлүүлэх" : "Хадмал түр зогсоох"}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
-                  {isPaused ? "▶" : "⏸"} {fmtClock(effectiveTime)}
-                </button>
-                {isManualFallback && (
-                  <>
-                    {editingClock ? (
-                      <form
-                        onSubmit={handleClockJumpSubmit}
-                        style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-                      >
-                        <input
-                          type="text"
-                          className="mn-sub-time-input"
-                          value={clockDraft}
-                          onChange={(e) => setClockDraft(e.target.value)}
-                          placeholder="09:53"
-                          autoFocus
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") setEditingClock(false);
+            <div className="mn-sub-primary-group">
+              <button
+                type="button"
+                className={`mn-sub-tool-btn mn-sub-cc-btn${subEnabled ? " active" : ""}`}
+                onClick={() => setSubEnabled((v) => !v)}
+                title="Монгол хадмал асаах/унтраах"
+              >
+                CC {subEnabled ? "ON" : "OFF"}
+              </button>
+              <button
+                type="button"
+                className={`mn-sub-tool-btn mn-sub-more-btn${subMenuOpen ? " active" : ""}${offsetSec !== 0 ? " has-offset" : ""}`}
+                onClick={() => setSubMenuOpen((v) => !v)}
+                title="Хадмалын тохиргоо (синк, хэмжээ, дэвсгэр)"
+                aria-label="Хадмалын тохиргоо"
+                aria-expanded={toolsExpanded}
+              >
+                <SlidersIcon size={13} />
+                {offsetSec !== 0 && (
+                  <span className="mn-sub-offset-dot" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            <div className={`mn-sub-tools-extra${toolsExpanded ? " open" : ""}`}>
+              {!nativePlayback?.active && (
+                <>
+                  <button
+                    type="button"
+                    className={`mn-sub-tool-btn${!isPaused ? " active" : ""}`}
+                    onClick={toggleManualPlayPause}
+                    title={isPaused ? "Хадмал эхлүүлэх" : "Хадмал түр зогсоох"}
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {isPaused ? "▶" : "⏸"} {fmtClock(effectiveTime)}
+                  </button>
+                  {isManualFallback && (
+                    <>
+                      {editingClock ? (
+                        <form
+                          onSubmit={handleClockJumpSubmit}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                        >
+                          <input
+                            type="text"
+                            className="mn-sub-time-input"
+                            value={clockDraft}
+                            onChange={(e) => setClockDraft(e.target.value)}
+                            placeholder="09:53"
+                            autoFocus
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") setEditingClock(false);
+                            }}
+                          />
+                          <button type="submit" className="mn-sub-tool-btn active">
+                            Очих
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          className="mn-sub-tool-btn"
+                          onClick={() => {
+                            setClockDraft(fmtClock(effectiveTime));
+                            setEditingClock(true);
                           }}
-                        />
-                        <button type="submit" className="mn-sub-tool-btn active">
-                          Очих
+                          title="Тоглуулагчийн цагийг гараар оруулах (жнь 09:53)"
+                        >
+                          Цаг тавих
                         </button>
-                      </form>
-                    ) : (
+                      )}
                       <button
                         type="button"
                         className="mn-sub-tool-btn"
-                        onClick={() => {
-                          setClockDraft(fmtClock(effectiveTime));
-                          setEditingClock(true);
-                        }}
-                        title="Тоглуулагчийн цагийг гараар оруулах (жнь 09:53)"
+                        onClick={() => stepManualTime(-60)}
+                        title="-1 минут ухраах"
                       >
-                        Цаг тавих
+                        -1м
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="mn-sub-tool-btn"
-                      onClick={() => stepManualTime(-60)}
-                      title="-1 минут ухраах"
-                    >
-                      -1м
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-tool-btn"
-                      onClick={() => stepManualTime(-10)}
-                      title="-10 секунд ухраах"
-                    >
-                      -10с
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-tool-btn"
-                      onClick={() => stepManualTime(10)}
-                      title="+10 секунд гүйлгэх"
-                    >
-                      +10с
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-tool-btn"
-                      onClick={() => stepManualTime(60)}
-                      title="+1 минут гүйлгэх"
-                    >
-                      +1м
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  className="mn-sub-tool-btn"
-                  onClick={() => setManualTime(0)}
-                  title="Хадмалын цагийг 00:00 болгож тэглэх"
-                >
-                  ↺
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={() => adjustOffset(-0.5)}
-              title="Хадмал -0.5с урагшлуулах"
-            >
-              -0.5с
-            </button>
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={() => setOffsetSec(0)}
-              title="Синк 0с болгох"
-            >
-              {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
-            </button>
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={() => adjustOffset(0.5)}
-              title="Хадмал +0.5с хойшлуулах"
-            >
-              +0.5с
-            </button>
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={cycleFontSize}
-              title="Хадмалын хэмжээ"
-            >
-              {subFontSize === "sm" ? "А-" : subFontSize === "lg" ? "А+" : "А"}
-            </button>
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={cycleBgStyle}
-              title="Хадмалын дэвсгэр"
-            >
-              {subBgStyle === "solid" ? "Хар" : subBgStyle === "transparent" ? "Сүүдэр" : "Дэвсгэр"}
-            </button>
-            {sourceCues.length > 0 && (
+                      <button
+                        type="button"
+                        className="mn-sub-tool-btn"
+                        onClick={() => stepManualTime(-10)}
+                        title="-10 секунд ухраах"
+                      >
+                        -10с
+                      </button>
+                      <button
+                        type="button"
+                        className="mn-sub-tool-btn"
+                        onClick={() => stepManualTime(10)}
+                        title="+10 секунд гүйлгэх"
+                      >
+                        +10с
+                      </button>
+                      <button
+                        type="button"
+                        className="mn-sub-tool-btn"
+                        onClick={() => stepManualTime(60)}
+                        title="+1 минут гүйлгэх"
+                      >
+                        +1м
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="mn-sub-tool-btn"
+                    onClick={() => setManualTime(0)}
+                    title="Хадмалын цагийг 00:00 болгож тэглэх"
+                  >
+                    ↺
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                className={`mn-sub-tool-btn${dualSubEnabled ? " active" : ""}`}
-                onClick={() => {
-                  setDualSubEnabled((v) => {
-                    const next = !v;
-                    storage.set("dualSubEnabled", next);
-                    return next;
-                  });
-                }}
-                title="Хос хадмал (MN + Эх хэл)"
+                className="mn-sub-tool-btn"
+                onClick={() => adjustOffset(-0.5)}
+                title="Хадмал -0.5с урагшлуулах"
               >
-                Хос хэл
+                -0.5с
               </button>
-            )}
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={() => setOffsetSec(0)}
+                title="Синк 0с болгох"
+              >
+                {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
+              </button>
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={() => adjustOffset(0.5)}
+                title="Хадмал +0.5с хойшлуулах"
+              >
+                +0.5с
+              </button>
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={cycleFontSize}
+                title="Хадмалын хэмжээ"
+              >
+                {subFontSize === "sm" ? "А-" : subFontSize === "lg" ? "А+" : "А"}
+              </button>
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={cycleBgStyle}
+                title="Хадмалын дэвсгэр"
+              >
+                {subBgStyle === "solid" ? "Хар" : subBgStyle === "transparent" ? "Сүүдэр" : "Дэвсгэр"}
+              </button>
+              {sourceCues.length > 0 && (
+                <button
+                  type="button"
+                  className={`mn-sub-tool-btn${dualSubEnabled ? " active" : ""}`}
+                  onClick={() => {
+                    setDualSubEnabled((v) => {
+                      const next = !v;
+                      storage.set("dualSubEnabled", next);
+                      return next;
+                    });
+                  }}
+                  title="Хос хадмал (MN + Эх хэл)"
+                >
+                  Хос хэл
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* Mongolian Pause Card (covers VidRift's English pause card while passing clicks through) */}
       {canShowPauseCard && (
-        <div className="mn-pause-overlay">
+        <div
+          className={`mn-pause-overlay${isNativeVideoOverlay ? " mn-pause-overlay--native" : ""}`}
+        >
           <div className="mn-pause-status">
             <span style={{ color: "var(--red)" }}>ТҮР ЗОГСООСОН</span>
             {episodeLabel && (
@@ -1082,20 +1119,16 @@ export default function MongolSubtitleOverlay({
           {mediaTitle && <div className="mn-pause-title">{mediaTitle}</div>}
 
           <div className="mn-pause-meta">
-            {year && <span>{year}</span>}
+            {year && <span className="mn-pause-meta-item">{year}</span>}
             {rating && (
-              <>
-                <span style={{ opacity: 0.4 }}>•</span>
-                <span style={{ color: "#f5c518" }}>★ {rating}</span>
-              </>
+              <span className="mn-pause-meta-item" style={{ color: "#f5c518" }}>
+                ★ {rating}
+              </span>
             )}
             {genres.length > 0 && (
-              <>
-                <span style={{ opacity: 0.4 }}>•</span>
-                <span style={{ letterSpacing: "0.06em" }}>
-                  {genres.join(" • ").toUpperCase()}
-                </span>
-              </>
+              <span className="mn-pause-meta-item mn-pause-meta-genres">
+                {genres.join(" · ").toUpperCase()}
+              </span>
             )}
           </div>
 

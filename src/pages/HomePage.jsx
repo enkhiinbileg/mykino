@@ -808,7 +808,7 @@ export default function HomePage({
             <div
               className="hero-bg"
               style={{
-                backgroundImage: `url(${imgUrl(hero.backdrop_path || hero.poster_path, "original")})`,
+                backgroundImage: `url(${imgUrl(hero.backdrop_path || hero.poster_path, "w1280")})`,
               }}
             />
             <div className="hero-gradient" />

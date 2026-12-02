@@ -1547,21 +1547,7 @@ function AppShell() {
 
         {/* ── Episode check status pill / result card ── */}
         {episodeCheckStatus && (
-          <div
-            style={{
-              position: "fixed",
-              bottom: 24,
-              left: "calc(var(--sidebar) + 24px)",
-              zIndex: 500,
-              background: "var(--surface2)",
-              border: "1px solid var(--border)",
-              borderRadius: "var(--radius)",
-              boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
-              animation: "slideUp 0.3s ease",
-              minWidth: 260,
-              maxWidth: 400,
-            }}
-          >
+          <div className="episode-check-toast">
             {episodeCheckStatus === "checking" && (
               <div
                 style={{

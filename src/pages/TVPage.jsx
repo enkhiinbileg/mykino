@@ -60,6 +60,8 @@ import {
   ShieldBlockIcon,
   PopOutIcon,
   CastIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
 } from "../components/Icons";
 import DownloadModal from "../components/DownloadModal";
 import TrailerModal from "../components/TrailerModal";
@@ -526,6 +528,10 @@ export default function TVPage({
   const [trailerKey, setTrailerKey] = useState(null);
   const [showTrailer, setShowTrailer] = useState(false);
   const [showCast, setShowCast] = useState(false);
+  const [overviewExpanded, setOverviewExpanded] = useState(false);
+  useEffect(() => {
+    setOverviewExpanded(false);
+  }, [item.id]);
   const credits = useCredits("tv", item.id, apiKey);
   const [m3u8Url, setM3u8Url] = useState(null);
   const [interceptedSubs, setInterceptedSubs] = useState([]);
@@ -2974,7 +2980,24 @@ export default function TVPage({
                     )}
                   </div>
                 )}
-                <p className="detail-overview">{displayOverview}</p>
+                {displayOverview && (
+                  <div className="detail-overview-wrap">
+                    <p
+                      className={`detail-overview${overviewExpanded ? " expanded" : ""}`}
+                    >
+                      {displayOverview}
+                    </p>
+                    {displayOverview.length > 140 && (
+                      <button
+                        type="button"
+                        className="detail-overview-toggle"
+                        onClick={() => setOverviewExpanded((v) => !v)}
+                      >
+                        {overviewExpanded ? "Хураангуй ▴" : "Дэлгэрэнгүй ▾"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="detail-actions">
                   {restricted ? (
                     <button
@@ -3371,71 +3394,101 @@ export default function TVPage({
             </div>
           )}
 
-          {isVip && playing && selectedEp && (
+          {isVip && playing && selectedEp && (() => {
+            const curEpIdx = playableSeasonEpisodes.findIndex(
+              (e) => e.episode_number === selectedEp.episode_number,
+            );
+            const prevPlayableEp =
+              curEpIdx > 0 ? playableSeasonEpisodes[curEpIdx - 1] : null;
+            const nextPlayableEp =
+              curEpIdx >= 0 && curEpIdx < playableSeasonEpisodes.length - 1
+                ? playableSeasonEpisodes[curEpIdx + 1]
+                : null;
+            const hasEpNav = Boolean(prevPlayableEp || nextPlayableEp);
+            return (
             <div className="section player-section">
               <div className="player-shell">
-                <div
-                  style={{
-                    marginBottom: 12,
-                    display: "flex",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 10,
-                  }}
-                >
-                <span className="tag tag-red">
-                  {selectedSeason}-р бүлэг · {selectedEp.episode_number}-р анги
-                </span>
-                <span style={{ fontSize: 14, fontWeight: 500 }}>
-                  {selectedEp.name}
-                </span>
-                {isAdmin &&
-                  isEpisodeHidden(
-                    epTranslations,
-                    selectedSeason,
-                    selectedEp.episode_number,
-                  ) && (
-                    <>
-                      <span
-                        className="ep-vis-badge"
-                        onClick={() => handleToggleEpisodeVisibility(selectedEp)}
-                        title="Энэ анги энгийн хэрэглэгчдээс нуугдсан байна — дарж ил болгох"
-                      >
-                        🙈 Нуусан анги
-                      </span>
+                <div className="player-now-bar">
+                  <div className="player-now-meta">
+                    <span className="tag tag-red">
+                      {selectedSeason}-р бүлэг · {selectedEp.episode_number}-р анги
+                    </span>
+                    <span className="player-now-title" title={selectedEp.name}>
+                      {selectedEp.name}
+                    </span>
+                    {isAdmin &&
+                      isEpisodeHidden(
+                        epTranslations,
+                        selectedSeason,
+                        selectedEp.episode_number,
+                      ) && (
+                        <>
+                          <span
+                            className="ep-vis-badge"
+                            onClick={() => handleToggleEpisodeVisibility(selectedEp)}
+                            title="Энэ анги энгийн хэрэглэгчдээс нуугдсан байна — дарж ил болгох"
+                          >
+                            🙈 Нуусан анги
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{
+                              padding: "3px 9px",
+                              fontSize: 11.5,
+                              borderColor: "rgba(16, 185, 129, 0.55)",
+                              color: "#6ee7b7",
+                            }}
+                            onClick={() => handleToggleEpisodeVisibility(selectedEp)}
+                          >
+                            👁 Ил гаргах
+                          </button>
+                        </>
+                      )}
+                  </div>
+                  <div className="player-now-actions">
+                    {hasEpNav && (
+                      <div className="player-ep-nav" role="group" aria-label="Анги шилжүүлэх">
+                        <button
+                          type="button"
+                          className="player-ep-nav-btn"
+                          disabled={!prevPlayableEp || isUnreleased(prevPlayableEp.air_date)}
+                          onClick={() => prevPlayableEp && playEpisode(prevPlayableEp)}
+                          title={prevPlayableEp ? `Өмнөх анги (${prevPlayableEp.episode_number}-р анги)` : "Өмнөх анги алга"}
+                          aria-label="Өмнөх анги"
+                        >
+                          <ChevronLeftIcon size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          className="player-ep-nav-btn"
+                          disabled={!nextPlayableEp || isUnreleased(nextPlayableEp.air_date)}
+                          onClick={() => nextPlayableEp && playEpisode(nextPlayableEp)}
+                          title={nextPlayableEp ? `Дараагийн анги (${nextPlayableEp.episode_number}-р анги)` : "Дараагийн анги алга"}
+                          aria-label="Дараагийн анги"
+                        >
+                          <ChevronRightIcon size={16} />
+                        </button>
+                      </div>
+                    )}
+                    {currentEpWatched ? (
                       <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{
-                          padding: "3px 9px",
-                          fontSize: 11.5,
-                          borderColor: "rgba(16, 185, 129, 0.55)",
-                          color: "#6ee7b7",
-                        }}
-                        onClick={() => handleToggleEpisodeVisibility(selectedEp)}
+                        className="btn btn-ghost watched-btn player-watched-toggle"
+                        onClick={() => onMarkUnwatched?.(currentProgressKey)}
                       >
-                        👁 Ил гаргах
+                        <WatchedIcon size={14} /> <span>Үзсэн</span>
                       </button>
-                    </>
-                  )}
-                {currentEpWatched ? (
-                  <button
-                    className="btn btn-ghost watched-btn"
-                    style={{ marginLeft: "auto" }}
-                    onClick={() => onMarkUnwatched?.(currentProgressKey)}
-                  >
-                    <WatchedIcon size={14} /> Үзсэн
-                  </button>
-                ) : (
-                  <button
-                    className="btn btn-ghost"
-                    style={{ marginLeft: "auto" }}
-                    onClick={() => onMarkWatched?.(currentProgressKey)}
-                  >
-                    ✓ Үзсэнээр тэмдэглэх
-                  </button>
-                )}
-              </div>
+                    ) : (
+                      <button
+                        className="btn btn-ghost player-watched-toggle"
+                        onClick={() => onMarkWatched?.(currentProgressKey)}
+                      >
+                        ✓ <span className="player-watched-label-full">Үзсэнээр тэмдэглэх</span>
+                        <span className="player-watched-label-short">Үзсэн</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               <WebAdBlockBanner
                 isElectron={isElectron}
                 usingNativeHls={usingNativeHls}
@@ -3588,164 +3641,56 @@ export default function TVPage({
                 )}
                 {autoplayCountdown !== null && (
                   <div
-                    style={{
-                      position: "absolute",
-                      inset: 0,
-                      zIndex: 30,
-                      display: "flex",
-                      justifyContent:
-                        autoplayNextLayout === "left"
-                          ? "flex-start"
-                          : "flex-end",
-                      background: "rgba(0,0,0,0.88)",
-                      borderRadius: "inherit",
-                      backdropFilter: "blur(6px)",
-                      animation: "fadeIn 0.4s ease",
-                    }}
+                    className={`autoplay-next-overlay${autoplayNextLayout === "left" ? " autoplay-next-overlay--left" : ""}`}
                   >
                     <div
-                      style={{
-                        width: "40%",
-                        minWidth: "320px",
-                        maxWidth: "480px",
-                        height: "100%",
-                        background:
-                          autoplayNextLayout === "left"
-                            ? "linear-gradient(90deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.85) 60%, rgba(0,0,0,0) 100%)"
-                            : "linear-gradient(270deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.85) 60%, rgba(0,0,0,0) 100%)",
-                        display: "flex",
-                        flexDirection: "column",
-                        justifyContent: "center",
-                        padding: "40px",
-                        boxSizing: "border-box",
-                        textAlign: "left",
-                      }}
+                      className={`autoplay-next-panel${autoplayNextLayout === "left" ? " autoplay-next-panel--left" : ""}`}
                     >
-                      <div
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: "700",
-                          letterSpacing: "1.5px",
-                          textTransform: "uppercase",
-                          color: "var(--red)",
-                          marginBottom: "8px",
-                        }}
-                      >
+                      <div className="autoplay-next-kicker">
                         Дараагийн анги
                       </div>
 
                       {/* Cover Still */}
-                      <div
-                        style={{
-                          width: "100%",
-                          aspectRatio: "16/9",
-                          borderRadius: "8px",
-                          overflow: "hidden",
-                          border: "1px solid rgba(255,255,255,0.1)",
-                          marginBottom: "18px",
-                          boxShadow: "0 8px 24px rgba(0,0,0,0.6)",
-                          background: "var(--surface3)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
+                      <div className="autoplay-next-thumb">
                         {nextEp?.still_path ? (
                           <img
                             src={imgUrl(nextEp.still_path, "w300")}
                             alt={nextEp?.name}
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                            }}
                           />
                         ) : (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              width: 32,
-                              height: 32,
-                              color: "var(--text3)",
-                            }}
-                          >
+                          <span className="autoplay-next-thumb-fallback">
                             <PlayIcon />
                           </span>
                         )}
                       </div>
 
                       {/* Episode Meta */}
-                      <div
-                        style={{
-                          fontSize: "13px",
-                          fontWeight: "600",
-                          color: "var(--text2)",
-                          marginBottom: "4px",
-                        }}
-                      >
+                      <div className="autoplay-next-meta">
                         {selectedSeason}-р бүлэг · {nextEp?.episode_number}-р анги
                       </div>
-                      <div
-                        style={{
-                          fontSize: "20px",
-                          fontWeight: "700",
-                          color: "white",
-                          marginBottom: "8px",
-                          lineHeight: "1.3",
-                          wordBreak: "break-word",
-                        }}
-                      >
+                      <div className="autoplay-next-title">
                         {nextEp?.name}
                       </div>
 
                       {/* Countdown */}
                       {autoplayCountdown > 0 ? (
-                        <div
-                          style={{
-                            fontSize: "14px",
-                            color: "var(--text3)",
-                            marginBottom: "20px",
-                          }}
-                        >
-                          <span style={{ color: "white", fontWeight: "600" }}>
-                            {autoplayCountdown}
-                          </span>{" "}
-                          секундын дараа эхэлнэ...
+                        <div className="autoplay-next-countdown">
+                          <span>{autoplayCountdown}</span> секундын дараа эхэлнэ...
                         </div>
                       ) : (
-                        <div style={{ height: "20px", marginBottom: "20px" }} />
+                        <div className="autoplay-next-countdown-spacer" />
                       )}
 
                       {/* Buttons */}
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "12px",
-                          marginTop: "4px",
-                        }}
-                      >
+                      <div className="autoplay-next-actions">
                         <button
                           className="btn btn-primary"
-                          style={{
-                            padding: "10px 22px",
-                            fontSize: "14px",
-                            fontWeight: "600",
-                            background: "var(--red)",
-                            borderColor: "var(--red)",
-                            boxShadow: "var(--red-glow)",
-                          }}
                           onClick={playNow}
                         >
                           Шууд тоглуулах
                         </button>
                         <button
                           className="btn btn-ghost"
-                          style={{
-                            padding: "10px 22px",
-                            fontSize: "14px",
-                            fontWeight: "600",
-                            background: "rgba(255,255,255,0.05)",
-                          }}
                           onClick={cancelAutoplay}
                         >
                           Болих
@@ -4014,7 +3959,7 @@ export default function TVPage({
               </div>
 
               {/* Controls: hover overlay on desktop, docked touch bar below video on mobile */}
-              <div className="player-overlay-group">
+              <div className="player-overlay-group" hidden style={{ display: "none" }}>
                 {isAdmin && selectedEp && (
                   <button
                     className="player-overlay-btn"
@@ -4128,11 +4073,30 @@ export default function TVPage({
                 )}
               </div>
               {showSourceMenu && menuPos && (
-                <div
-                  className="source-dropdown source-dropdown--fixed"
-                  style={{ top: menuPos.top, left: menuPos.left }}
-                  onClick={(e) => e.stopPropagation()}
-                >
+                <>
+                  <div
+                    className="source-sheet-backdrop"
+                    onClick={() => setShowSourceMenu(false)}
+                  />
+                  <div
+                    className="source-dropdown source-dropdown--fixed"
+                    style={{ top: menuPos.top, left: menuPos.left }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="source-dropdown__mobile-head">
+                      <span className="source-dropdown__mobile-handle" aria-hidden="true" />
+                      <div className="source-dropdown__mobile-title-row">
+                        <span>Сервер сонгох</span>
+                        <button
+                          type="button"
+                          className="source-dropdown__mobile-close"
+                          onClick={() => setShowSourceMenu(false)}
+                          aria-label="Хаах"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
                   {customVideoUrl && (
                     <button
                       className={
@@ -4185,7 +4149,8 @@ export default function TVPage({
                       )}
                     </button>
                   ))}
-                </div>
+                  </div>
+                </>
               )}
               </div>
 
@@ -4193,6 +4158,7 @@ export default function TVPage({
                 playerFullscreen={playerFullscreen}
                 setPlayerFullscreen={setPlayerFullscreen}
                 playerWrapRef={playerWrapRef}
+                className={usingNativeHls ? "player-fs-dock--native" : ""}
               />
 
               {currentProgressKey &&
@@ -4201,80 +4167,82 @@ export default function TVPage({
                   const dur = durationRef.current;
                   const hasMarkers =
                     dur > 0 && (skipTimings?.intro || skipTimings?.outro);
-                  return epPct > 0 || hasMarkers ? (
-                    <div className="progress-bar-row">
-                      <div
-                        className="progress-bar-outer"
-                        style={{ position: "relative" }}
-                      >
-                        <div
-                          className="progress-bar-fill"
-                          style={{ width: `${Math.min(epPct, 100)}%` }}
-                        />
-                        {/* AniSkip intro/outro markers */}
-                        {dur > 0 && skipTimings?.intro && (
+                  return (
+                    <div className="progress-watch-card">
+                      {(epPct > 0 || hasMarkers) && (
+                        <div className="progress-bar-row">
                           <div
-                            title="Intro"
-                            style={{
-                              position: "absolute",
-                              top: 0,
-                              left: `${(skipTimings.intro.startTime / dur) * 100}%`,
-                              width: `${((skipTimings.intro.endTime - skipTimings.intro.startTime) / dur) * 100}%`,
-                              height: "100%",
-                              background: "rgba(251,191,36,0.75)",
-                              borderRadius: 2,
-                              pointerEvents: "none",
-                            }}
-                          />
-                        )}
-                        {dur > 0 && skipTimings?.outro && (
-                          <div
-                            title="Outro"
-                            style={{
-                              position: "absolute",
-                              top: 0,
-                              left: `${(skipTimings.outro.startTime / dur) * 100}%`,
-                              width: `${((skipTimings.outro.endTime - skipTimings.outro.startTime) / dur) * 100}%`,
-                              height: "100%",
-                              background: "rgba(251,191,36,0.75)",
-                              borderRadius: 2,
-                              pointerEvents: "none",
-                            }}
-                          />
-                        )}
+                            className="progress-bar-outer"
+                            style={{ position: "relative" }}
+                          >
+                            <div
+                              className="progress-bar-fill"
+                              style={{ width: `${Math.min(epPct, 100)}%` }}
+                            />
+                            {/* AniSkip intro/outro markers */}
+                            {dur > 0 && skipTimings?.intro && (
+                              <div
+                                title="Intro"
+                                style={{
+                                  position: "absolute",
+                                  top: 0,
+                                  left: `${(skipTimings.intro.startTime / dur) * 100}%`,
+                                  width: `${((skipTimings.intro.endTime - skipTimings.intro.startTime) / dur) * 100}%`,
+                                  height: "100%",
+                                  background: "rgba(251,191,36,0.75)",
+                                  borderRadius: 2,
+                                  pointerEvents: "none",
+                                }}
+                              />
+                            )}
+                            {dur > 0 && skipTimings?.outro && (
+                              <div
+                                title="Outro"
+                                style={{
+                                  position: "absolute",
+                                  top: 0,
+                                  left: `${(skipTimings.outro.startTime / dur) * 100}%`,
+                                  width: `${((skipTimings.outro.endTime - skipTimings.outro.startTime) / dur) * 100}%`,
+                                  height: "100%",
+                                  background: "rgba(251,191,36,0.75)",
+                                  borderRadius: 2,
+                                  pointerEvents: "none",
+                                }}
+                              />
+                            )}
+                          </div>
+                          <span className="progress-bar-pct">
+                            {epPct > 0 ? `${epPct.toFixed(0)}% үзсэн` : ""}
+                          </span>
+                        </div>
+                      )}
+                      <div className="progress-mark-row">
+                        <span className="progress-mark-label">
+                          Үзсэн хувь тэмдэглэх:
+                        </span>
+                        <div className="progress-mark-pills">
+                          {[25, 50, 75, 100].map((p) => {
+                            const isTierActive = epPct >= p && (p === 100 || epPct < p + 25);
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                className={`btn btn-ghost progress-mark-btn${isTierActive ? " active" : ""}`}
+                                onClick={() => saveProgress(currentProgressKey, p)}
+                              >
+                                {p}%
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                        {epPct > 0 ? `${epPct.toFixed(0)}% үзсэн` : ""}
-                      </span>
                     </div>
-                  ) : null;
+                  );
                 })()}
-              {currentProgressKey && (
-                <div className="progress-mark-row">
-                  <span
-                    style={{
-                      fontSize: 12,
-                      color: "var(--text3)",
-                      marginRight: 4,
-                    }}
-                  >
-                    Үзсэн хувь тэмдэглэх:
-                  </span>
-                  {[25, 50, 75, 100].map((p) => (
-                    <button
-                      key={p}
-                      className="btn btn-ghost"
-                      style={{ padding: "5px 14px", fontSize: 12 }}
-                      onClick={() => saveProgress(currentProgressKey, p)}
-                    >
-                      {p}%
-                    </button>
-                  ))}
-                </div>
-              )}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           <div className="section">
             <div className="section-title">Ангиуд</div>
@@ -4768,9 +4736,7 @@ export const EpisodeCard = memo(function EpisodeCard({
             Тоглож байна
           </div>
         ) : !isVip ? (
-          <div className="episode-playing-badge" style={{ background: "rgba(245, 158, 11, 0.9)", color: "#111" }}>
-            👑 VIP
-          </div>
+          <div className="episode-vip-pill">👑 VIP</div>
         ) : (
           <div className="episode-thumb-play">
             <PlayIcon />

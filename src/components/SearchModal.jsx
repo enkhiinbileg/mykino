@@ -253,66 +253,75 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
     >
       <div className="search-box">
         <div className="search-input-wrap">
-          <SearchIcon />
-          <input
-            ref={inputRef}
-            className="search-input"
-            placeholder="Кино, цуврал, драма, анимэ хайх..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKey}
-          />
-          {yearBuckets.years.length > 0 && (
+          <div className="search-input-row">
+            <SearchIcon />
+            <input
+              ref={inputRef}
+              className="search-input"
+              placeholder="Кино, цуврал, драма, анимэ хайх..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleKey}
+            />
+            {query || yearFilter !== "all" || ratingFilter !== "all" ? (
+              <button
+                className="btn btn-ghost btn-icon"
+                onClick={() => {
+                  setQuery("");
+                  setYearFilter("all");
+                  setRatingFilter("all");
+                }}
+                title="Шүүлтүүр арилгах"
+                aria-label="Шүүлтүүр арилгах"
+              >
+                <CloseIcon />
+              </button>
+            ) : (
+              <button
+                className="btn btn-ghost btn-icon"
+                onClick={onClose}
+                aria-label="Хаах"
+              >
+                <CloseIcon />
+              </button>
+            )}
+          </div>
+          <div className="search-filter-row">
+            {yearBuckets.years.length > 0 && (
+              <select
+                aria-label="Оноор шүүх"
+                className={`kat-year-select${yearFilter !== "all" ? " active" : ""}`}
+                style={{ flexShrink: 0 }}
+                value={yearFilter}
+                onChange={(e) => setYearFilter(e.target.value)}
+              >
+                <option value="all">📅 Бүх он</option>
+                {yearBuckets.years.map((y) => (
+                  <option key={y} value={y}>
+                    {y} он
+                  </option>
+                ))}
+                {yearBuckets.decades.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
-              aria-label="Оноор шүүх"
-              className={`kat-year-select${yearFilter !== "all" ? " active" : ""}`}
+              aria-label="Үнэлгээгээр шүүх"
+              className={`kat-year-select${ratingFilter !== "all" ? " active" : ""}`}
               style={{ flexShrink: 0 }}
-              value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
+              value={ratingFilter}
+              onChange={(e) => setRatingFilter(e.target.value)}
             >
-              <option value="all">📅 Бүх он</option>
-              {yearBuckets.years.map((y) => (
-                <option key={y} value={y}>
-                  {y} он
-                </option>
-              ))}
-              {yearBuckets.decades.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.label}
+              {RATING_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
                 </option>
               ))}
             </select>
-          )}
-          <select
-            aria-label="Үнэлгээгээр шүүх"
-            className={`kat-year-select${ratingFilter !== "all" ? " active" : ""}`}
-            style={{ flexShrink: 0 }}
-            value={ratingFilter}
-            onChange={(e) => setRatingFilter(e.target.value)}
-          >
-            {RATING_FILTER_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          {query || yearFilter !== "all" || ratingFilter !== "all" ? (
-            <button
-              className="btn btn-ghost btn-icon"
-              onClick={() => {
-                setQuery("");
-                setYearFilter("all");
-                setRatingFilter("all");
-              }}
-              title="Шүүлтүүр арилгах"
-            >
-              <CloseIcon />
-            </button>
-          ) : (
-            <button className="btn btn-ghost btn-icon" onClick={onClose}>
-              <CloseIcon />
-            </button>
-          )}
+          </div>
         </div>
 
         <div className="search-results">
@@ -455,7 +464,10 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
 
           {!query && yearFilter === "all" && history.length === 0 && (
             <div className="search-hint">
-              Кино болон цувралын нэр бичиж хайна уу &nbsp;·&nbsp; <kbd>ESC</kbd> хаах
+              Кино болон цувралын нэр бичиж хайна уу
+              <span className="search-hint-kbd">
+                {" "}· <kbd>ESC</kbd> хаах
+              </span>
             </div>
           )}
         </div>

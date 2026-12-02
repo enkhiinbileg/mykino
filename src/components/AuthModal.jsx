@@ -497,7 +497,11 @@ export default function AuthModal({
               marginBottom: 6,
             }}
           >
-            <span className="kat-brand-dash" />
+            <img
+              src={`${import.meta.env.BASE_URL}logo.svg`}
+              alt="MyKino"
+              className="kat-brand-logo kat-brand-logo--lg"
+            />
             <span className="kat-brand-text" style={{ fontSize: 20 }}>
               MyKino
             </span>

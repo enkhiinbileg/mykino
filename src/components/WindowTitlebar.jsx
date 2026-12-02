@@ -61,12 +61,20 @@ export default function WindowTitlebar() {
           color: "var(--text3)",
           fontFamily: "var(--font-display)",
           flexGrow: 1,
+          display: "flex",
+          alignItems: "center",
+          gap: 7,
           overflow: "hidden",
           whiteSpace: "nowrap",
           textOverflow: "ellipsis",
         }}
       >
-        MyKino
+        <img
+          src={`${import.meta.env.BASE_URL}logo.svg`}
+          alt=""
+          style={{ height: 15, width: "auto", objectFit: "contain", flexShrink: 0 }}
+        />
+        <span>MyKino</span>
       </div>
 
       {/* Window control buttons, NOT draggable */}

@@ -1,5 +1,5 @@
-const CACHE_NAME = "mykino-shell-v1";
-const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest", "/logo.svg"];
+const CACHE_NAME = "mykino-shell-v2";
+const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest", "/logo.svg", "/icon.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -215,6 +215,10 @@ export default function MoviePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcId.id]);
   const [playerFullscreen, setPlayerFullscreen] = useState(false);
+  const [overviewExpanded, setOverviewExpanded] = useState(false);
+  useEffect(() => {
+    setOverviewExpanded(false);
+  }, [item.id]);
   // pipOpen=true: main webview shows about:blank, pop-out window has the real player
   const [pipOpen, setPipOpen] = useState(false);
   const pipUrlRef = useRef(null); // URL to restore when pop-out closes
@@ -1461,7 +1465,24 @@ export default function MoviePage({
                 )}
               </div>
             )}
-            <p className="detail-overview">{displayOverview}</p>
+            {displayOverview && (
+              <div className="detail-overview-wrap">
+                <p
+                  className={`detail-overview${overviewExpanded ? " expanded" : ""}`}
+                >
+                  {displayOverview}
+                </p>
+                {displayOverview.length > 140 && (
+                  <button
+                    type="button"
+                    className="detail-overview-toggle"
+                    onClick={() => setOverviewExpanded((v) => !v)}
+                  >
+                    {overviewExpanded ? "Хураангуй ▴" : "Дэлгэрэнгүй ▾"}
+                  </button>
+                )}
+              </div>
+            )}
             {!isWatched && displayPct > 0 && (
               <div className="progress-bar-row" style={{ marginBottom: 12 }}>
                 <div className="progress-bar-outer">
@@ -2162,7 +2183,7 @@ export default function MoviePage({
           </div>
 
           {/* Controls: hover overlay on desktop, docked touch bar below video on mobile */}
-          <div className="player-overlay-group">
+          <div className="player-overlay-group" hidden style={{ display: "none" }}>
             {isAdmin && (
               <button
                 className="player-overlay-btn"
@@ -2269,11 +2290,30 @@ export default function MoviePage({
             )}
           </div>
           {showSourceMenu && menuPos && (
-            <div
-              className="source-dropdown source-dropdown--fixed"
-              style={{ top: menuPos.top, left: menuPos.left }}
-              onClick={(e) => e.stopPropagation()}
-            >
+            <>
+              <div
+                className="source-sheet-backdrop"
+                onClick={() => setShowSourceMenu(false)}
+              />
+              <div
+                className="source-dropdown source-dropdown--fixed"
+                style={{ top: menuPos.top, left: menuPos.left }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="source-dropdown__mobile-head">
+                  <span className="source-dropdown__mobile-handle" aria-hidden="true" />
+                  <div className="source-dropdown__mobile-title-row">
+                    <span>Сервер сонгох</span>
+                    <button
+                      type="button"
+                      className="source-dropdown__mobile-close"
+                      onClick={() => setShowSourceMenu(false)}
+                      aria-label="Хаах"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
               {customVideoUrl && (
                 <button
                   className={
@@ -2320,7 +2360,8 @@ export default function MoviePage({
                   )}
                 </button>
               ))}
-            </div>
+              </div>
+            </>
           )}
           </div>
 
@@ -2328,37 +2369,43 @@ export default function MoviePage({
             playerFullscreen={playerFullscreen}
             setPlayerFullscreen={setPlayerFullscreen}
             playerWrapRef={playerWrapRef}
+            className={usingNativeHls ? "player-fs-dock--native" : ""}
           />
 
-          {displayPct > 0 && (
-            <div className="progress-bar-row">
-              <div className="progress-bar-outer">
-                <div
-                  className="progress-bar-fill"
-                  style={{ width: `${Math.min(displayPct, 100)}%` }}
-                />
+          <div className="progress-watch-card">
+            {displayPct > 0 && (
+              <div className="progress-bar-row">
+                <div className="progress-bar-outer">
+                  <div
+                    className="progress-bar-fill"
+                    style={{ width: `${Math.min(displayPct, 100)}%` }}
+                  />
+                </div>
+                <span className="progress-bar-pct">
+                  {progressLabel}
+                </span>
               </div>
-              <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                {progressLabel}
+            )}
+            <div className="progress-mark-row">
+              <span className="progress-mark-label">
+                Үзсэн хувь тэмдэглэх:
               </span>
+              <div className="progress-mark-pills">
+                {[25, 50, 75, 100].map((p) => {
+                  const isTierActive = displayPct >= p && (p === 100 || displayPct < p + 25);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`btn btn-ghost progress-mark-btn${isTierActive ? " active" : ""}`}
+                      onClick={() => saveProgress(progressKey, p)}
+                    >
+                      {p}%
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          )}
-          <div className="progress-mark-row">
-            <span
-              style={{ fontSize: 12, color: "var(--text3)", marginRight: 4 }}
-            >
-              Үзсэн хувь тэмдэглэх:
-            </span>
-            {[25, 50, 75, 100].map((p) => (
-              <button
-                key={p}
-                className="btn btn-ghost"
-                style={{ padding: "5px 14px", fontSize: 12 }}
-                onClick={() => saveProgress(progressKey, p)}
-              >
-                {p}%
-              </button>
-            ))}
           </div>
           </div>
         </div>

@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import Hls from "hls.js";
-import { toggleContainerFullscreen } from "../utils/playerFullscreen";
+import {
+  getFullscreenElement,
+  toggleContainerFullscreen,
+} from "../utils/playerFullscreen";
+import {
+  PlayIcon,
+  PauseIcon,
+  VolumeOnIcon,
+  VolumeMuteIcon,
+  SkipBack10Icon,
+  SkipForward10Icon,
+  FullscreenEnterIcon,
+  FullscreenExitIcon,
+  PipIcon,
+} from "./Icons";
 
 const VIDEO_EXT_RE = /\.(m3u8|mp4|webm|mov|m4v)(?:$|[?#])/i;
 
@@ -75,7 +89,9 @@ export default function NativeHlsPlayer({
   const hlsRef = useRef(null);
   const restoredPosRef = useRef(false);
   const hideUiTimerRef = useRef(null);
+  const seekBadgeTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
+  const touchActiveRef = useRef(false);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
   const onPlaybackSyncRef = useRef(onPlaybackSync);
@@ -86,14 +102,44 @@ export default function NativeHlsPlayer({
   const [paused, setPaused] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [bufferedPct, setBufferedPct] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [levels, setLevels] = useState([]);
   const [currentLevel, setCurrentLevel] = useState(-1); // -1 = Auto
   const [uiVisible, setUiVisible] = useState(true);
-  const [seekBadge, setSeekBadge] = useState(null); // "-10с" | "+10с"
+  const [seekBadge, setSeekBadge] = useState(null); // { label: "-10с" | "+10с", side: "left" | "right" | "center" }
   const [streamError, setStreamError] = useState(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const nativeFs = Boolean(getFullscreenElement());
+      const cssFs =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-player-fullscreen") === "1";
+      setIsFullscreen(nativeFs || cssFs);
+    };
+    syncFs();
+    document.addEventListener("fullscreenchange", syncFs);
+    document.addEventListener("webkitfullscreenchange", syncFs);
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncFs)
+        : null;
+    if (mo && typeof document !== "undefined") {
+      mo.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-player-fullscreen"],
+      });
+    }
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFs);
+      document.removeEventListener("webkitfullscreenchange", syncFs);
+      mo?.disconnect();
+    };
+  }, []);
 
   const revealUi = useCallback(() => {
     setUiVisible(true);
@@ -102,7 +148,18 @@ export default function NativeHlsPlayer({
       if (videoRef.current && !videoRef.current.paused) {
         setUiVisible(false);
       }
-    }, 3000);
+    }, 3200);
+  }, []);
+
+  const updateBuffered = useCallback((v) => {
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    try {
+      const buf = v.buffered;
+      if (buf && buf.length > 0) {
+        const end = buf.end(buf.length - 1);
+        setBufferedPct(Math.min(100, Math.max(0, (end / v.duration) * 100)));
+      }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -245,6 +302,7 @@ export default function NativeHlsPlayer({
   useEffect(() => {
     return () => {
       if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
+      if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
     };
   }, []);
 
@@ -301,8 +359,13 @@ export default function NativeHlsPlayer({
       v.currentTime = next;
       setCurrentTime(next);
       syncOverlay(v);
-      setSeekBadge(delta > 0 ? `+${delta}с` : `${delta}с`);
-      setTimeout(() => setSeekBadge(null), 650);
+      const side = delta < 0 ? "left" : "right";
+      setSeekBadge({
+        label: delta > 0 ? `+${delta}с` : `${delta}с`,
+        side,
+      });
+      if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
+      seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), 650);
       revealUi();
     },
     [revealUi, syncOverlay],
@@ -312,12 +375,12 @@ export default function NativeHlsPlayer({
     const now = Date.now();
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-    const side = relX < 0.35 ? "left" : relX > 0.65 ? "right" : "center";
+    const side = relX < 0.34 ? "left" : relX > 0.66 ? "right" : "center";
 
     if (
       side !== "center" &&
       lastTapRef.current.side === side &&
-      now - lastTapRef.current.time < 300
+      now - lastTapRef.current.time < 320
     ) {
       seekBy(side === "left" ? -10 : 10);
       lastTapRef.current = { time: 0, side: null };
@@ -325,11 +388,23 @@ export default function NativeHlsPlayer({
     }
 
     lastTapRef.current = { time: now, side };
-    if (side === "center" || e.pointerType === "mouse") {
-      togglePlay();
-    } else {
-      revealUi();
+    const isTouch =
+      touchActiveRef.current || e.nativeEvent?.pointerType === "touch";
+    touchActiveRef.current = false;
+
+    if (isTouch) {
+      if (paused) {
+        setUiVisible(true);
+      } else if (uiVisible) {
+        if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
+        setUiVisible(false);
+      } else {
+        revealUi();
+      }
+      return;
     }
+
+    togglePlay();
   };
 
   const handleQualityChange = (idx) => {
@@ -337,6 +412,7 @@ export default function NativeHlsPlayer({
     if (hlsRef.current) {
       hlsRef.current.currentLevel = idx;
     }
+    revealUi();
   };
 
   const handleRateChange = () => {
@@ -344,6 +420,7 @@ export default function NativeHlsPlayer({
     const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
     setPlaybackRate(next);
     if (videoRef.current) videoRef.current.playbackRate = next;
+    revealUi();
   };
 
   const handlePiP = async () => {
@@ -356,13 +433,22 @@ export default function NativeHlsPlayer({
         await v.requestPictureInPicture();
       }
     } catch {}
+    revealUi();
   };
+
+  const hudVisible = uiVisible || paused;
+  const progressPct =
+    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   return (
     <div
-      className="native-hls-player"
-      onMouseMove={revealUi}
-      onTouchStart={revealUi}
+      className={`native-hls-player${hudVisible ? " hud-visible" : ""}${paused ? " is-paused" : ""}`}
+      onMouseMove={() => {
+        if (!touchActiveRef.current) revealUi();
+      }}
+      onTouchStart={() => {
+        touchActiveRef.current = true;
+      }}
     >
       <video
         ref={videoRef}
@@ -375,12 +461,14 @@ export default function NativeHlsPlayer({
           const v = e.currentTarget;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
+          updateBuffered(v);
           if (!restoredPosRef.current && initialPct > 2 && initialPct < 96 && dur > 30) {
             v.currentTime = (initialPct / 100) * dur;
             restoredPosRef.current = true;
           }
           syncOverlay(v);
         }}
+        onProgress={(e) => updateBuffered(e.currentTarget)}
         onPlay={(e) => {
           setPaused(false);
           syncOverlay(e.currentTarget);
@@ -397,6 +485,7 @@ export default function NativeHlsPlayer({
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setCurrentTime(ct);
           setDuration(dur);
+          updateBuffered(v);
           syncOverlay(v);
           if (dur > 0) {
             onProgress?.(Math.min(100, Math.round((ct / dur) * 100)), ct, dur);
@@ -409,7 +498,50 @@ export default function NativeHlsPlayer({
         }}
       />
 
-      {seekBadge && <div className="native-seek-badge">{seekBadge}</div>}
+      <div className={`native-hls-top-scrim${hudVisible ? " visible" : ""}`} />
+
+      {!streamError && (
+        <div
+          className={`native-hls-center-controls${hudVisible ? " visible" : ""}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="native-hls-center-btn native-hls-center-btn--skip"
+            onClick={() => seekBy(-10)}
+            title="-10 секунд"
+            aria-label="10 секунд ухраах"
+          >
+            <SkipBack10Icon size={24} />
+          </button>
+          <button
+            type="button"
+            className="native-hls-center-btn native-hls-center-btn--play"
+            onClick={togglePlay}
+            title={paused ? "Тоглуулах" : "Түр зогсоох"}
+            aria-label={paused ? "Тоглуулах" : "Түр зогсоох"}
+          >
+            {paused ? <PlayIcon /> : <PauseIcon size={26} />}
+          </button>
+          <button
+            type="button"
+            className="native-hls-center-btn native-hls-center-btn--skip"
+            onClick={() => seekBy(10)}
+            title="+10 секунд"
+            aria-label="10 секунд урагшлуулах"
+          >
+            <SkipForward10Icon size={24} />
+          </button>
+        </div>
+      )}
+
+      {seekBadge && (
+        <div
+          className={`native-seek-badge native-seek-badge--${seekBadge.side || "center"}`}
+        >
+          {seekBadge.label}
+        </div>
+      )}
 
       {streamError && (
         <div className="native-hls-error">
@@ -428,75 +560,101 @@ export default function NativeHlsPlayer({
       )}
 
       <div
-        className={`native-hls-controls${uiVisible || paused ? " visible" : ""}`}
+        className={`native-hls-controls${hudVisible ? " visible" : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <input
-          type="range"
-          min={0}
-          max={duration || 100}
-          step={0.5}
-          value={Math.min(currentTime, duration || 100)}
-          className="native-hls-seekbar"
-          onChange={(e) => {
-            const val = Number(e.target.value);
-            if (videoRef.current) {
-              videoRef.current.currentTime = val;
-              setCurrentTime(val);
-              syncOverlay(videoRef.current);
-            }
-          }}
-        />
+        <div className="native-hls-progress-wrap">
+          <div className="native-hls-track">
+            <div
+              className="native-hls-buffered"
+              style={{ width: `${bufferedPct}%` }}
+            />
+            <div
+              className="native-hls-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={duration || 100}
+            step={0.5}
+            value={Math.min(currentTime, duration || 100)}
+            className="native-hls-seekbar"
+            aria-label="Видео гүйлгэх"
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              if (videoRef.current) {
+                videoRef.current.currentTime = val;
+                setCurrentTime(val);
+                syncOverlay(videoRef.current);
+              }
+              revealUi();
+            }}
+          />
+        </div>
 
         <div className="native-hls-row">
           <div className="native-hls-left">
             <button
               type="button"
-              className="native-hls-btn"
+              className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
               onClick={togglePlay}
               title={paused ? "Тоглуулах" : "Түр зогсоох"}
+              aria-label={paused ? "Тоглуулах" : "Түр зогсоох"}
             >
-              {paused ? "▶" : "⏸"}
+              {paused ? <PlayIcon /> : <PauseIcon size={16} />}
             </button>
             <button
               type="button"
-              className="native-hls-btn"
+              className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
               onClick={() => seekBy(-10)}
               title="-10 секунд"
+              aria-label="10 секунд ухраах"
             >
-              -10с
+              <SkipBack10Icon size={17} />
             </button>
             <button
               type="button"
-              className="native-hls-btn"
+              className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
               onClick={() => seekBy(10)}
               title="+10 секунд"
+              aria-label="10 секунд урагшлуулах"
             >
-              +10с
+              <SkipForward10Icon size={17} />
             </button>
             <button
               type="button"
-              className="native-hls-btn"
+              className="native-hls-btn native-hls-btn--icon"
               onClick={() => {
                 const nextMuted = !muted;
                 setMuted(nextMuted);
                 if (videoRef.current) videoRef.current.muted = nextMuted;
+                revealUi();
               }}
               title={muted ? "Дуу нээх" : "Дуу хаах"}
+              aria-label={muted ? "Дуу нээх" : "Дуу хаах"}
             >
-              {muted || volume === 0 ? "🔇" : "🔊"}
+              {muted || volume === 0 ? (
+                <VolumeMuteIcon size={17} />
+              ) : (
+                <VolumeOnIcon size={17} />
+              )}
             </button>
             <span className="native-hls-time">
-              {fmtDuration(currentTime)} / {fmtDuration(duration)}
+              <span className="native-hls-time-cur">{fmtDuration(currentTime)}</span>
+              <span className="native-hls-time-sep">/</span>
+              <span className="native-hls-time-dur">{fmtDuration(duration)}</span>
             </span>
           </div>
 
           <div className="native-hls-right">
             <button
               type="button"
-              className="native-hls-btn"
+              className="native-hls-btn native-hls-btn--pill"
               onClick={handleRateChange}
               title="Хурд өөрчлөх"
+              aria-label="Тоглуулах хурд"
             >
               {playbackRate}x
             </button>
@@ -506,6 +664,7 @@ export default function NativeHlsPlayer({
                 value={currentLevel}
                 onChange={(e) => handleQualityChange(Number(e.target.value))}
                 title="Дүрсний чанар"
+                aria-label="Дүрсний чанар"
               >
                 <option value={-1}>Авто</option>
                 {levels.map((l) => (
@@ -518,17 +677,18 @@ export default function NativeHlsPlayer({
             {typeof document !== "undefined" && document.pictureInPictureEnabled && (
               <button
                 type="button"
-                className="native-hls-btn"
+                className="native-hls-btn native-hls-btn--icon native-hls-pip-btn"
                 onClick={handlePiP}
                 title="Жижиг цонх (PiP)"
+                aria-label="Жижиг цонх"
               >
-                ⧉
+                <PipIcon size={16} />
               </button>
             )}
             {playerWrapRef && (
               <button
                 type="button"
-                className="native-hls-btn"
+                className="native-hls-btn native-hls-btn--icon"
                 onClick={() =>
                   toggleContainerFullscreen({
                     wrapEl: playerWrapRef.current,
@@ -540,9 +700,14 @@ export default function NativeHlsPlayer({
                     setCssFullscreen: setPlayerFullscreen,
                   })
                 }
-                title="Бүтэн дэлгэц"
+                title={isFullscreen ? "Жижгэрүүлэх" : "Бүтэн дэлгэц"}
+                aria-label={isFullscreen ? "Бүтэн дэлгэцээс гарах" : "Бүтэн дэлгэц"}
               >
-                ⛶
+                {isFullscreen ? (
+                  <FullscreenExitIcon size={17} />
+                ) : (
+                  <FullscreenEnterIcon size={17} />
+                )}
               </button>
             )}
           </div>

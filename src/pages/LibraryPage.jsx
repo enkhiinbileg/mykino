@@ -186,7 +186,7 @@ export default function LibraryPage({
                       <img src={imgUrl(item.poster_path, "w92")} alt="" />
                     )}
                   </div>
-                  <div style={{ flex: 1 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
                         fontSize: 14,
@@ -194,9 +194,18 @@ export default function LibraryPage({
                         display: "flex",
                         alignItems: "center",
                         gap: 6,
+                        overflow: "hidden",
                       }}
                     >
-                      {displayTitle}
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {displayTitle}
+                      </span>
                       {isWatched && <WatchedIcon size={16} />}
                     </div>
                     <div style={{ fontSize: 12, color: "var(--text3)" }}>

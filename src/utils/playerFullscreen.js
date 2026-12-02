@@ -26,8 +26,35 @@ export function enterCssFullscreen(setCssFullscreen) {
   }
 }
 
+function tryLockMobileLandscape() {
+  try {
+    if (typeof window === "undefined") return;
+    const isCoarseTouch =
+      window.matchMedia?.("(pointer: coarse)")?.matches ||
+      (window.innerWidth <= 900 && "ontouchstart" in window);
+    if (!isCoarseTouch) return;
+    const lock = window.screen?.orientation?.lock;
+    if (typeof lock === "function") {
+      Promise.resolve(lock.call(window.screen.orientation, "landscape")).catch(
+        () => {},
+      );
+    }
+  } catch {}
+}
+
+function tryUnlockOrientation() {
+  try {
+    if (typeof window === "undefined") return;
+    const unlock = window.screen?.orientation?.unlock;
+    if (typeof unlock === "function") {
+      unlock.call(window.screen.orientation);
+    }
+  } catch {}
+}
+
 export function exitAnyFullscreen(setCssFullscreen) {
   exitNativeFullscreenOnly();
+  tryUnlockOrientation();
   setCssFullscreen?.(false);
   if (typeof document !== "undefined") {
     document.documentElement.removeAttribute("data-player-fullscreen");
@@ -126,10 +153,14 @@ export function toggleContainerFullscreen({
 
   const reqFs = wrapEl?.requestFullscreen || wrapEl?.webkitRequestFullscreen;
   if (typeof reqFs === "function") {
-    Promise.resolve(reqFs.call(wrapEl)).catch(() => {
-      // Fallback for mobile Safari / blocked gesture where native div fullscreen is rejected
-      enterCssFullscreen(setCssFullscreen);
-    });
+    Promise.resolve(reqFs.call(wrapEl))
+      .then(() => {
+        tryLockMobileLandscape();
+      })
+      .catch(() => {
+        // Fallback for mobile Safari / blocked gesture where native div fullscreen is rejected
+        enterCssFullscreen(setCssFullscreen);
+      });
     return true;
   }
 

@@ -106,11 +106,12 @@ export function PlayerFullscreenDock({
   playerFullscreen = false,
   setPlayerFullscreen,
   playerWrapRef,
+  className = "",
 }) {
   const isActive = useContainerFullscreenActive(playerFullscreen, playerWrapRef);
 
   return (
-    <div className="player-fs-dock">
+    <div className={`player-fs-dock${className ? ` ${className}` : ""}`}>
       <button
         type="button"
         className="player-fs-dock__btn"

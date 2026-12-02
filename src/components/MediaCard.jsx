@@ -174,21 +174,7 @@ const MediaCard = memo(function MediaCard({
           )}
 
           {hasMnSub && (
-            <div
-              style={{
-                position: "absolute",
-                top: 8,
-                left: 8,
-                zIndex: 3,
-                background: "rgba(16, 150, 72, 0.92)",
-                color: "#fff",
-                fontSize: 10,
-                fontWeight: 700,
-                padding: "2px 7px",
-                borderRadius: 5,
-                boxShadow: "0 2px 8px rgba(0,0,0,0.45)",
-              }}
-            >
+            <div className="card-sub-badge">
               🇲🇳 ХАДМАЛ
             </div>
           )}

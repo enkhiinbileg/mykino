@@ -7,6 +7,7 @@ import {
   HomeIcon,
   BookmarkIcon,
   SettingsIcon,
+  CrownIcon,
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
@@ -92,7 +93,11 @@ export default function Sidebar({
           role="button"
           tabIndex={0}
         >
-          <span className="kat-brand-dash" />
+          <img
+            src={`${import.meta.env.BASE_URL}logo.svg`}
+            alt="MyKino"
+            className="kat-brand-logo"
+          />
           <span className="kat-brand-text">MyKino</span>
         </div>
       </div>
@@ -159,9 +164,10 @@ export default function Sidebar({
         </button>
 
         <button
-          className="kat-nav-icon-btn"
+          className="kat-nav-icon-btn kat-nav-search-btn"
           onClick={onSearch}
           title="Хайлт хийх (Ctrl+K)"
+          aria-label="Хайлт хийх"
         >
           <SearchIcon />
         </button>
@@ -192,9 +198,10 @@ export default function Sidebar({
           <div style={{ position: "relative" }} ref={menuRef}>
             <button
               type="button"
-              className="kat-user-pill"
+              className={`kat-user-pill${isVip ? " kat-user-pill--vip" : ""}`}
               onClick={() => setMenuOpen((v) => !v)}
               title={displayName}
+              aria-label={displayName}
             >
               {displayAvatar ? (
                 <img
@@ -331,7 +338,9 @@ export default function Sidebar({
           className={`kat-bottom-tab${page === "home" ? " active" : ""}`}
           onClick={() => handleCatClick("all")}
         >
-          <HomeIcon />
+          <span className="kat-bottom-tab-icon">
+            <HomeIcon />
+          </span>
           <span>Нүүр</span>
         </button>
 
@@ -340,7 +349,9 @@ export default function Sidebar({
           className="kat-bottom-tab"
           onClick={onSearch}
         >
-          <SearchIcon />
+          <span className="kat-bottom-tab-icon">
+            <SearchIcon />
+          </span>
           <span>Хайлт</span>
         </button>
 
@@ -364,7 +375,9 @@ export default function Sidebar({
             className={`kat-bottom-tab${page === "admin" ? " active" : ""}`}
             onClick={() => onNavigate("admin")}
           >
-            <span style={{ fontSize: 18, lineHeight: 1 }}>👑</span>
+            <span className="kat-bottom-tab-icon">
+              <CrownIcon size={20} />
+            </span>
             <span>Админ</span>
           </button>
         )}
@@ -374,7 +387,9 @@ export default function Sidebar({
           className={`kat-bottom-tab${page === "settings" ? " active" : ""}`}
           onClick={() => onNavigate("settings")}
         >
-          <SettingsIcon />
+          <span className="kat-bottom-tab-icon">
+            <SettingsIcon />
+          </span>
           <span>Тохиргоо</span>
         </button>
       </nav>
