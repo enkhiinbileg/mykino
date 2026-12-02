@@ -8,6 +8,7 @@ import {
   createQpayInvoice,
   checkQpayPayment,
   validatePromoCode,
+  isSecretPlan,
 } from "../utils/auth";
 import { storage } from "../utils/storage";
 import { getSupabase } from "../utils/supabase";
@@ -93,20 +94,28 @@ export async function saveVipBankConfig(cfg) {
   return merged;
 }
 
-export default function VipModal({ onClose, onOpenAuth, onToast }) {
+export default function VipModal({
+  onClose,
+  onOpenAuth,
+  onToast,
+  initialTab = "standard",
+}) {
   const {
     user,
     profile,
     isVip,
-    isNsfwVip,
+    isSecretVip,
     vipDaysLeft,
+    secretVipDaysLeft,
     isAdmin,
     refreshProfile,
   } = useAuth();
 
   const [plans, setPlans] = useState([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
-  const [planTab, setPlanTab] = useState("standard"); // "standard" | "nsfw"
+  const [planTab, setPlanTab] = useState(() =>
+    initialTab === "secret" || initialTab === "nsfw" ? "secret" : "standard",
+  ); // "standard" | "secret"
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [payments, setPayments] = useState([]);
   const [checkingPayment, setCheckingPayment] = useState(false);
@@ -275,11 +284,14 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
         const latestPayments = await fetchUserPayments(user.id);
         setPayments(latestPayments);
         setQpayInvoice(null);
+        const isSecretTier =
+          Boolean(res?.isSecret) || isSecretPlan(selectedPlan);
+        const tierLabel = isSecretTier ? "Secret (18+)" : "VIP";
         setStatusMsg({
           type: "success",
-          text: "🎉 QPay төлбөр баталгаажлаа! Таны VIP эрх амжилттай идэвхжлээ!",
+          text: `🎉 QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
         });
-        onToast?.("🎉 QPay төлбөр баталгаажиж VIP эрх идэвхжлээ!");
+        onToast?.(`🎉 QPay төлбөр баталгаажиж ${tierLabel} эрх идэвхжлээ!`);
       }
     }, 4000);
 
@@ -287,10 +299,10 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
       stopped = true;
       clearInterval(timer);
     };
-  }, [qpayInvoice, user, payMethod, refreshProfile, onToast]);
+  }, [qpayInvoice, user, payMethod, refreshProfile, onToast, selectedPlan]);
 
   const filteredPlans = plans.filter((p) =>
-    planTab === "nsfw" ? Boolean(p.is_nsfw) : !p.is_nsfw,
+    planTab === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
   );
 
   const copyText = (text, label) => {
@@ -305,6 +317,9 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
     setCheckingPayment(true);
     setStatusMsg(null);
     try {
+      const checkingSecret = isSecretPlan(selectedPlan);
+      const tierLabel = checkingSecret ? "Secret (18+)" : "VIP";
+
       if (payMethod === "qpay" && qpayInvoice?.qpayInvoiceId) {
         const qRes = await checkQpayPayment({
           paymentId: qpayInvoice.paymentId,
@@ -317,29 +332,34 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
           setQpayInvoice(null);
           setStatusMsg({
             type: "success",
-            text: "🎉 QPay төлбөр баталгаажлаа! Таны VIP эрх амжилттай идэвхжлээ!",
+            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
           });
-          onToast?.("🎉 QPay төлбөр баталгаажлаа!");
+          onToast?.(`🎉 QPay төлбөр баталгаажлаа!`);
           return;
         }
       }
 
       const prevExp = profile?.vip_expiration;
-      const prevNsfwExp = profile?.nsfw_vip_expiration;
+      const prevSecretExp = profile?.secret_vip_expiration;
       const updated = await refreshProfile();
       const latestPayments = await fetchUserPayments(user.id);
       setPayments(latestPayments);
 
+      const secretChanged =
+        updated?.is_secret_vip &&
+        updated?.secret_vip_expiration !== prevSecretExp;
       const vipChanged =
-        (updated?.is_vip && updated?.vip_expiration !== prevExp) ||
-        (updated?.show_nsfw && updated?.nsfw_vip_expiration !== prevNsfwExp);
+        updated?.is_vip && updated?.vip_expiration !== prevExp;
 
-      if (vipChanged || updated?.is_vip) {
+      if (
+        (checkingSecret && (secretChanged || updated?.is_secret_vip)) ||
+        (!checkingSecret && (vipChanged || updated?.is_vip))
+      ) {
         setStatusMsg({
           type: "success",
-          text: "🎉 Таны VIP эрх идэвхтэй байна!",
+          text: `🎉 Таны ${tierLabel} эрх идэвхтэй байна!`,
         });
-        onToast?.("🎉 VIP эрх баталгаажлаа!");
+        onToast?.(`🎉 ${tierLabel} эрх баталгаажлаа!`);
       } else {
         setStatusMsg({
           type: "info",
@@ -358,14 +378,18 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
     if (!isAdmin || !user || !selectedPlan) return;
     setCheckingPayment(true);
     try {
+      const secret = isSecretPlan(selectedPlan);
       const res = await adminGrantVip({
         targetUser: profile || { id: user.id },
         plan: selectedPlan,
         adminUserId: user.id,
+        tier: secret ? "secret" : "vip",
       });
       if (res.ok) {
         await refreshProfile();
-        onToast?.(`👑 «${selectedPlan.title}» VIP эрх амжилттай идэвхжлээ!`);
+        onToast?.(
+          `${secret ? "🔥" : "👑"} «${selectedPlan.title}» эрх амжилттай идэвхжлээ!`,
+        );
         setSelectedPlan(null);
       } else {
         setStatusMsg({ type: "error", text: res.error });
@@ -382,6 +406,17 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
         day: "numeric",
       })
     : null;
+
+  const secretExpDateStr = profile?.secret_vip_expiration
+    ? new Date(profile.secret_vip_expiration).toLocaleDateString("mn-MN", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      })
+    : null;
+
+  const isViewingSecret =
+    planTab === "secret" || (selectedPlan && isSecretPlan(selectedPlan));
 
   return (
     <div className="kat-modal-backdrop" onClick={onClose}>
@@ -404,9 +439,13 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
               display: "inline-flex",
               alignItems: "center",
               gap: 8,
-              background: "rgba(245, 197, 24, 0.14)",
-              border: "1px solid rgba(245, 197, 24, 0.38)",
-              color: "var(--gold)",
+              background: isViewingSecret
+                ? "rgba(244, 63, 94, 0.16)"
+                : "rgba(245, 197, 24, 0.14)",
+              border: isViewingSecret
+                ? "1px solid rgba(244, 63, 94, 0.45)"
+                : "1px solid rgba(245, 197, 24, 0.38)",
+              color: isViewingSecret ? "#fb7185" : "var(--gold)",
               padding: "5px 14px",
               borderRadius: 999,
               fontSize: 12,
@@ -415,7 +454,8 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
               marginBottom: 10,
             }}
           >
-            <span>👑</span> MyKino PREMIUM VIP
+            <span>{isViewingSecret ? "🔥" : "👑"}</span>{" "}
+            {isViewingSecret ? "MyKino SECRET 18+" : "MyKino PREMIUM VIP"}
           </div>
           <h2
             style={{
@@ -426,7 +466,9 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
               margin: 0,
             }}
           >
-            VIP ЭРХ АВАХ & СУНГАХ
+            {isViewingSecret
+              ? "SECRET (18+) БАГЦ АВАХ"
+              : "VIP ЭРХ АВАХ & СУНГАХ"}
           </h2>
           <p
             style={{
@@ -437,21 +479,24 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
               marginInline: "auto",
             }}
           >
-            Бүх кино, Солонгос болон Хятад драма, анимэ, вебтүүнийг өндөр
-            чанартайгаар, зар сурталчилгаагүй үзэх VIP багцаа сонгоно уу.
+            {isViewingSecret
+              ? "18+ Порн болон Хентай хэсгийн бүх контентыг өндөр чанартай, монгол хадмалтай үзэх тусгай Secret багцаа сонгоно уу."
+              : "Бүх кино, Солонгос болон Хятад драма, анимэ, цувралуудыг өндөр чанартай, зар сурталчилгаагүй үзэх VIP багцаа сонгоно уу."}
           </p>
         </div>
 
-        {/* User VIP Status Bar */}
+        {/* User VIP & Secret Status Bar */}
         {user ? (
           <div
             style={{
-              background: isVip
-                ? "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
-                : "var(--surface2)",
-              border: isVip
-                ? "1px solid rgba(245,197,24,0.45)"
-                : "1px solid var(--border)",
+              background:
+                isVip || isSecretVip
+                  ? "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
+                  : "var(--surface2)",
+              border:
+                isVip || isSecretVip
+                  ? "1px solid rgba(245,197,24,0.45)"
+                  : "1px solid var(--border)",
               borderRadius: 12,
               padding: "14px 18px",
               marginBottom: 20,
@@ -463,7 +508,9 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 24 }}>{isVip ? "👑" : "👤"}</span>
+              <span style={{ fontSize: 24 }}>
+                {isSecretVip && !isVip ? "🔥" : isVip ? "👑" : "👤"}
+              </span>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>
                   {profile?.full_name || user.email}
@@ -475,21 +522,39 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
                       VIP ИДЭВХТЭЙ
                     </span>
                   )}
-                  {isNsfwVip && (
+                  {isSecretVip && (
                     <span
                       className="kat-badge-admin"
-                      style={{ marginLeft: 6 }}
+                      style={{
+                        marginLeft: 6,
+                        background: "rgba(244, 63, 94, 0.22)",
+                        border: "1px solid rgba(244, 63, 94, 0.55)",
+                        color: "#fb7185",
+                      }}
                     >
-                      +18 VIP
+                      🔥 SECRET 18+
                     </span>
                   )}
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--text2)", marginTop: 2 }}>
                   {isVip
                     ? expDateStr
-                      ? `VIP дуусах хугацаа: ${expDateStr} (${vipDaysLeft} хоног үлдсэн)`
-                      : "Хугацаагүй VIP эрхтэй"
-                    : "Одоогоор VIP эрх идэвхгүй байна"}
+                      ? `VIP: ${expDateStr} хүртэл (${vipDaysLeft} хоног үлдсэн)`
+                      : "VIP: Хугацаагүй эрхтэй"
+                    : "Энгийн VIP идэвхгүй"}
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: isSecretVip ? "#fda4af" : "var(--text3)",
+                    marginTop: 2,
+                  }}
+                >
+                  {isSecretVip
+                    ? secretExpDateStr
+                      ? `Secret (18+): ${secretExpDateStr} хүртэл (${secretVipDaysLeft} хоног үлдсэн)`
+                      : "Secret (18+): Хугацаагүй эрхтэй"
+                    : "Secret (18+ Порн & Хентай): Идэвхгүй"}
                 </div>
               </div>
             </div>
@@ -595,7 +660,7 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
                     marginTop: 2,
                   }}
                 >
-                  👑 {selectedPlan.title}
+                  {isSecretPlan(selectedPlan) ? "🔥" : "👑"} {selectedPlan.title}
                 </div>
               </div>
               <div style={{ textAlign: "right" }}>
@@ -1178,13 +1243,14 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
                 justifyContent: "center",
                 gap: 10,
                 marginBottom: 20,
+                flexWrap: "wrap",
               }}
             >
               <button
                 type="button"
                 onClick={() => setPlanTab("standard")}
                 style={{
-                  padding: "8px 18px",
+                  padding: "9px 18px",
                   borderRadius: 999,
                   fontSize: 13,
                   fontWeight: 700,
@@ -1200,30 +1266,34 @@ export default function VipModal({ onClose, onOpenAuth, onToast }) {
                   color: planTab === "standard" ? "var(--gold)" : "var(--text2)",
                 }}
               >
-                👑 Энгийн & Бүгд багтсан VIP
+                👑 Энгийн VIP
               </button>
-              {plans.some((p) => p.is_nsfw) && (
+              {plans.some((p) => isSecretPlan(p)) && (
                 <button
                   type="button"
-                  onClick={() => setPlanTab("nsfw")}
+                  onClick={() => setPlanTab("secret")}
                   style={{
-                    padding: "8px 18px",
+                    padding: "9px 18px",
                     borderRadius: 999,
                     fontSize: 13,
                     fontWeight: 700,
                     cursor: "pointer",
                     border:
-                      planTab === "nsfw"
-                        ? "1px solid var(--red)"
+                      planTab === "secret"
+                        ? "1px solid rgba(244, 63, 94, 0.8)"
                         : "1px solid var(--border)",
                     background:
-                      planTab === "nsfw"
-                        ? "rgba(229, 9, 20, 0.18)"
+                      planTab === "secret"
+                        ? "rgba(244, 63, 94, 0.18)"
                         : "var(--surface2)",
-                    color: planTab === "nsfw" ? "#ff6b6b" : "var(--text2)",
+                    color: planTab === "secret" ? "#fb7185" : "var(--text2)",
+                    boxShadow:
+                      planTab === "secret"
+                        ? "0 4px 16px rgba(244, 63, 94, 0.25)"
+                        : "none",
                   }}
                 >
-                  🔥 +18 Secret VIP
+                  🔥 Secret (18+ Порн & Хентай)
                 </button>
               )}
             </div>

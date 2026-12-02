@@ -943,6 +943,7 @@ const FALLBACK_VIP_PLANS = {
     price: 6000,
     duration_value: 1,
     duration_unit: "months",
+    is_nsfw: false,
   },
   "kat-plan-3m": {
     id: "kat-plan-3m",
@@ -950,6 +951,7 @@ const FALLBACK_VIP_PLANS = {
     price: 15000,
     duration_value: 3,
     duration_unit: "months",
+    is_nsfw: false,
   },
   "kat-plan-1y": {
     id: "kat-plan-1y",
@@ -957,8 +959,39 @@ const FALLBACK_VIP_PLANS = {
     price: 50000,
     duration_value: 1,
     duration_unit: "years",
+    is_nsfw: false,
+  },
+  "kat-secret-1m": {
+    id: "kat-secret-1m",
+    title: "1 Сар Secret",
+    price: 9000,
+    duration_value: 1,
+    duration_unit: "months",
+    is_nsfw: true,
+  },
+  "kat-secret-3m": {
+    id: "kat-secret-3m",
+    title: "3 Сар Secret",
+    price: 22000,
+    duration_value: 3,
+    duration_unit: "months",
+    is_nsfw: true,
+  },
+  "kat-secret-1y": {
+    id: "kat-secret-1y",
+    title: "1 Жил Secret",
+    price: 70000,
+    duration_value: 1,
+    duration_unit: "years",
+    is_nsfw: true,
   },
 };
+
+function isSecretPlanMeta(plan, planId = "") {
+  if (plan?.is_nsfw) return true;
+  const hay = `${plan?.id || ""} ${planId || ""} ${plan?.title || ""}`.toLowerCase();
+  return hay.includes("secret") || hay.includes("nsfw") || hay.includes("18+");
+}
 
 function qpayServerPlugin(env) {
   let cachedToken = null;
@@ -1087,13 +1120,14 @@ function qpayServerPlugin(env) {
       const adminDb = createClient(supabaseUrl, supabaseServiceKey);
 
       const resolvePlan = async (planId) => {
-        if (FALLBACK_VIP_PLANS[planId]) return FALLBACK_VIP_PLANS[planId];
         const { data } = await adminDb
           .from("streambert_pricing_plans")
           .select("*")
           .eq("id", planId)
           .maybeSingle();
-        return data || null;
+        if (data) return data;
+        if (FALLBACK_VIP_PLANS[planId]) return FALLBACK_VIP_PLANS[planId];
+        return null;
       };
 
       if (urlPath === "/api/qpay/create" && req.method === "POST") {
@@ -1211,16 +1245,24 @@ function qpayServerPlugin(env) {
           }
 
           if (payment.status === "completed") {
+            const completedPlan = await resolvePlan(String(payment.plan_id || ""));
+            const completedIsSecret = isSecretPlanMeta(
+              completedPlan,
+              String(payment.plan_id || ""),
+            );
             const { data: prof } = await adminDb
               .from("streambert_profiles")
-              .select("vip_expiration")
+              .select("vip_expiration, secret_vip_expiration")
               .eq("id", user.id)
               .maybeSingle();
             return sendJson({
               ok: true,
               paid: true,
               alreadyCompleted: true,
-              newExpiration: prof?.vip_expiration || null,
+              isSecret: completedIsSecret,
+              newExpiration: completedIsSecret
+                ? prof?.secret_vip_expiration || null
+                : prof?.vip_expiration || null,
             });
           }
 
@@ -1269,32 +1311,48 @@ function qpayServerPlugin(env) {
           }
 
           const plan = await resolvePlan(String(payment.plan_id || ""));
+          const isSecret = isSecretPlanMeta(plan, String(payment.plan_id || ""));
           const durationDays = plan ? getDurationDays(plan) : 30;
-          const planTitle = plan?.title || `${durationDays} хоног VIP`;
+          const planTitle =
+            plan?.title || `${durationDays} хоног ${isSecret ? "Secret" : "VIP"}`;
 
           const { data: prof } = await adminDb
             .from("streambert_profiles")
-            .select("id, is_vip, vip_expiration")
+            .select("id, is_vip, vip_expiration, is_secret_vip, secret_vip_expiration")
             .eq("id", user.id)
             .maybeSingle();
 
+          const currentExp = isSecret
+            ? prof?.secret_vip_expiration
+            : prof?.vip_expiration;
+          const currentlyActive = isSecret
+            ? Boolean(prof?.is_secret_vip)
+            : Boolean(prof?.is_vip);
           const baseDate =
-            prof?.is_vip &&
-            prof?.vip_expiration &&
-            new Date(prof.vip_expiration).getTime() > Date.now()
-              ? new Date(prof.vip_expiration)
+            currentlyActive &&
+            currentExp &&
+            new Date(currentExp).getTime() > Date.now()
+              ? new Date(currentExp)
               : new Date();
           const newExp = new Date(
             baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
           ).toISOString();
 
+          const profilePatch = isSecret
+            ? {
+                is_secret_vip: true,
+                secret_vip_expiration: newExp,
+                updated_at: new Date().toISOString(),
+              }
+            : {
+                is_vip: true,
+                vip_expiration: newExp,
+                updated_at: new Date().toISOString(),
+              };
+
           await adminDb
             .from("streambert_profiles")
-            .update({
-              is_vip: true,
-              vip_expiration: newExp,
-              updated_at: new Date().toISOString(),
-            })
+            .update(profilePatch)
             .eq("id", user.id);
 
           await adminDb.from("streambert_vip_grants").insert({
@@ -1308,6 +1366,7 @@ function qpayServerPlugin(env) {
           return sendJson({
             ok: true,
             paid: true,
+            isSecret,
             newExpiration: newExp,
             planTitle,
           });

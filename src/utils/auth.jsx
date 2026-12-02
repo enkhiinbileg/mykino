@@ -17,6 +17,25 @@ export function isOwnerEmail(email = "") {
   return OWNER_EMAILS.has(String(email || "").trim().toLowerCase());
 }
 
+export function isSecretPlan(plan) {
+  if (!plan) return false;
+  if (plan.is_nsfw) return true;
+  const hay = `${plan.id || ""} ${plan.title || ""}`.toLowerCase();
+  return hay.includes("secret") || hay.includes("nsfw") || hay.includes("18+");
+}
+
+export function hasActiveStandardVip(profile, nowMs = Date.now()) {
+  if (!profile?.is_vip) return false;
+  if (!profile.vip_expiration) return true;
+  return new Date(profile.vip_expiration).getTime() > nowMs;
+}
+
+export function hasActiveSecretVip(profile, nowMs = Date.now()) {
+  if (!profile?.is_secret_vip) return false;
+  if (!profile.secret_vip_expiration) return true;
+  return new Date(profile.secret_vip_expiration).getTime() > nowMs;
+}
+
 export const FALLBACK_PRICING_PLANS = [
   {
     id: "kat-plan-1m",
@@ -31,6 +50,7 @@ export const FALLBACK_PRICING_PLANS = [
       "VIP цол тэмдэг",
     ],
     is_recommended: false,
+    is_nsfw: false,
     order_index: 1,
   },
   {
@@ -47,6 +67,7 @@ export const FALLBACK_PRICING_PLANS = [
       "15% Хэмнэлттэй",
     ],
     is_recommended: true,
+    is_nsfw: false,
     order_index: 2,
   },
   {
@@ -63,7 +84,59 @@ export const FALLBACK_PRICING_PLANS = [
       "2 Сар үнэгүй",
     ],
     is_recommended: false,
+    is_nsfw: false,
     order_index: 3,
+  },
+  {
+    id: "kat-secret-1m",
+    title: "1 Сар Secret",
+    price: 9000,
+    duration_value: 1,
+    duration_unit: "months",
+    features: [
+      "Бүх 18+ Порн болон Хентай хязгааргүй үзэх",
+      "1080p Full HD өндөр чанар",
+      "Зар сурталчилгаагүй",
+      "Монгол AI хадмал орчуулга",
+      "Secret 18+ тусгай эрх",
+    ],
+    is_recommended: false,
+    is_nsfw: true,
+    order_index: 10,
+  },
+  {
+    id: "kat-secret-3m",
+    title: "3 Сар Secret",
+    price: 22000,
+    duration_value: 3,
+    duration_unit: "months",
+    features: [
+      "Бүх 18+ Порн болон Хентай 3 сар үзэх",
+      "1080p Full HD өндөр чанар",
+      "Зар сурталчилгаагүй",
+      "Монгол AI хадмал орчуулга",
+      "18% хэмнэлттэй",
+    ],
+    is_recommended: true,
+    is_nsfw: true,
+    order_index: 11,
+  },
+  {
+    id: "kat-secret-1y",
+    title: "1 Жил Secret",
+    price: 70000,
+    duration_value: 1,
+    duration_unit: "years",
+    features: [
+      "Бүх 18+ Порн болон Хентай бүтэн жил үзэх",
+      "1080p Full HD өндөр чанар",
+      "Зар сурталчилгаагүй",
+      "Монгол AI хадмал орчуулга",
+      "Хамгийн өндөр хэмнэлт",
+    ],
+    is_recommended: false,
+    is_nsfw: true,
+    order_index: 12,
   },
 ];
 
@@ -540,13 +613,11 @@ export function AuthProvider({ children }) {
   );
 
   // ── Computed VIP & Role states (strictly from streambert_profiles) ─────────
-  const isVip = useMemo(() => {
-    if (!profile?.is_vip) return false;
-    if (!profile.vip_expiration) return true;
-    return new Date(profile.vip_expiration).getTime() > Date.now();
-  }, [profile]);
+  const isVip = useMemo(() => hasActiveStandardVip(profile), [profile]);
 
-  const isNsfwVip = false;
+  const isSecretVip = useMemo(() => hasActiveSecretVip(profile), [profile]);
+
+  const isNsfwVip = isSecretVip;
 
   const vipDaysLeft = useMemo(() => {
     if (!isVip) return 0;
@@ -554,6 +625,14 @@ export function AuthProvider({ children }) {
     const diffMs = new Date(profile.vip_expiration).getTime() - Date.now();
     return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
   }, [isVip, profile]);
+
+  const secretVipDaysLeft = useMemo(() => {
+    if (!isSecretVip) return 0;
+    if (!profile?.secret_vip_expiration) return null;
+    const diffMs =
+      new Date(profile.secret_vip_expiration).getTime() - Date.now();
+    return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+  }, [isSecretVip, profile]);
 
   const isOwner = useMemo(() => isOwnerEmail(user?.email), [user]);
 
@@ -568,8 +647,10 @@ export function AuthProvider({ children }) {
       profile,
       authLoading,
       isVip,
+      isSecretVip,
       isNsfwVip,
       vipDaysLeft,
+      secretVipDaysLeft,
       isAdmin,
       isOwner,
       passwordRecoveryPending,
@@ -588,8 +669,10 @@ export function AuthProvider({ children }) {
       profile,
       authLoading,
       isVip,
+      isSecretVip,
       isNsfwVip,
       vipDaysLeft,
+      secretVipDaysLeft,
       isAdmin,
       isOwner,
       passwordRecoveryPending,
@@ -628,6 +711,14 @@ export async function fetchPricingPlans() {
       .order("order_index", { ascending: true });
     if (error || !Array.isArray(data) || data.length === 0) {
       return FALLBACK_PRICING_PLANS;
+    }
+    // Ensure Secret plans are always available even before DB seed migration is run
+    const hasSecret = data.some((p) => isSecretPlan(p));
+    if (!hasSecret) {
+      const fallbackSecret = FALLBACK_PRICING_PLANS.filter((p) =>
+        isSecretPlan(p),
+      );
+      return [...data, ...fallbackSecret];
     }
     return data;
   } catch {
@@ -867,9 +958,7 @@ export async function adminSearchUsers(opts = "") {
 
     let builder = sb
       .from("streambert_profiles")
-      .select(
-        "id, email, username, full_name, avatar_url, unique_id, is_vip, vip_expiration, is_admin, last_seen, created_at, updated_at",
-      )
+      .select("*")
       .order(sortCol, { ascending: false, nullsFirst: false })
       .limit(limit);
 
@@ -892,6 +981,7 @@ export async function adminFetchUserStats() {
   const empty = {
     totalUsers: 0,
     activeVipCount: 0,
+    activeSecretCount: 0,
     expiringSoonCount: 0,
     expiredVipCount: 0,
     adminCount: 0,
@@ -901,13 +991,14 @@ export async function adminFetchUserStats() {
   try {
     const { data, error } = await sb
       .from("streambert_profiles")
-      .select("id, email, is_vip, vip_expiration, is_admin");
+      .select("*");
 
     if (error || !Array.isArray(data)) return empty;
 
     const now = Date.now();
     const soonThresholdMs = 5 * 24 * 60 * 60 * 1000;
     let activeVipCount = 0;
+    let activeSecretCount = 0;
     let expiringSoonCount = 0;
     let expiredVipCount = 0;
     let adminCount = 0;
@@ -931,6 +1022,10 @@ export async function adminFetchUserStats() {
         expiredVipCount++;
       }
 
+      if (hasActiveSecretVip(row, now)) {
+        activeSecretCount++;
+      }
+
       if (row.is_admin || isOwnerEmail(row.email)) {
         adminCount++;
       }
@@ -939,6 +1034,7 @@ export async function adminFetchUserStats() {
     return {
       totalUsers: data.length,
       activeVipCount,
+      activeSecretCount,
       expiringSoonCount,
       expiredVipCount,
       adminCount,
@@ -956,16 +1052,26 @@ export async function adminGrantVip({
   isLifetime = false,
   customExpirationDate = null,
   note = "",
+  tier = null,
 }) {
   const sb = getSupabase();
   if (!sb || !targetUser?.id) {
     return { ok: false, error: "Хэрэглэгч сонгогдоогүй байна." };
   }
 
+  const isSecretTier =
+    tier === "secret" || (tier !== "vip" && isSecretPlan(plan));
+  const tierLabel = isSecretTier ? "Secret" : "VIP";
+
   try {
-    const currentExp = targetUser.vip_expiration;
+    const currentExp = isSecretTier
+      ? targetUser.secret_vip_expiration
+      : targetUser.vip_expiration;
+    const currentlyActive = isSecretTier
+      ? Boolean(targetUser.is_secret_vip)
+      : Boolean(targetUser.is_vip);
     const baseDate =
-      targetUser.is_vip &&
+      currentlyActive &&
       currentExp &&
       new Date(currentExp).getTime() > Date.now()
         ? new Date(currentExp)
@@ -979,7 +1085,7 @@ export async function adminGrantVip({
     if (isLifetime) {
       newExp = null;
       durationDays = 36500;
-      baseTitle = "♾️ Хугацаагүй VIP";
+      baseTitle = `♾️ Хугацаагүй ${tierLabel}`;
       grantPrice = 0;
     } else if (customExpirationDate) {
       const parsedDate = new Date(customExpirationDate);
@@ -993,14 +1099,14 @@ export async function adminGrantVip({
         1,
         Math.ceil((parsedDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
       );
-      baseTitle = `VIP (${parsedDate.toLocaleDateString("mn-MN")} хүртэл)`;
+      baseTitle = `${tierLabel} (${parsedDate.toLocaleDateString("mn-MN")} хүртэл)`;
       grantPrice = 0;
     } else if (customDays && Number(customDays) > 0) {
       durationDays = Math.max(1, Math.round(Number(customDays)));
       newExp = new Date(
         baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
       ).toISOString();
-      baseTitle = `${durationDays} хоног VIP`;
+      baseTitle = `${durationDays} хоног ${tierLabel}`;
       grantPrice = 0;
     } else {
       if (plan) {
@@ -1011,11 +1117,11 @@ export async function adminGrantVip({
         } else {
           durationDays = Number(plan.duration_value) || 30;
         }
-        baseTitle = plan.title || `${durationDays} хоног VIP`;
+        baseTitle = plan.title || `${durationDays} хоног ${tierLabel}`;
         grantPrice = Number(plan.price) || 0;
       } else {
         durationDays = 30;
-        baseTitle = "30 хоног VIP";
+        baseTitle = `30 хоног ${tierLabel}`;
       }
       newExp = new Date(
         baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
@@ -1025,11 +1131,17 @@ export async function adminGrantVip({
     const cleanNote = String(note || "").trim();
     const packageLabel = cleanNote ? `${baseTitle} • ${cleanNote}` : baseTitle;
 
-    const profileUpdates = {
-      is_vip: true,
-      vip_expiration: newExp,
-      updated_at: new Date().toISOString(),
-    };
+    const profileUpdates = isSecretTier
+      ? {
+          is_secret_vip: true,
+          secret_vip_expiration: newExp,
+          updated_at: new Date().toISOString(),
+        }
+      : {
+          is_vip: true,
+          vip_expiration: newExp,
+          updated_at: new Date().toISOString(),
+        };
 
     const { data: updatedProfile, error: updateErr } = await sb
       .from("streambert_profiles")
@@ -1039,7 +1151,15 @@ export async function adminGrantVip({
       .maybeSingle();
 
     if (updateErr) {
-      return { ok: false, error: updateErr.message };
+      const msg = String(updateErr.message || "");
+      if (isSecretTier && msg.includes("is_secret_vip")) {
+        return {
+          ok: false,
+          error:
+            "Supabase дээр 003_secret_vip_tier.sql миграци ажиллаагүй байна (is_secret_vip багана алга).",
+        };
+      }
+      return { ok: false, error: msg };
     }
 
     await sb
@@ -1056,26 +1176,47 @@ export async function adminGrantVip({
 
     return {
       ok: true,
+      tier: isSecretTier ? "secret" : "vip",
       profile: updatedProfile || { ...targetUser, ...profileUpdates },
       newExpiration: newExp,
       packageTitle: packageLabel,
     };
   } catch (err) {
-    return { ok: false, error: err?.message || "VIP эрх олгоход алдаа гарлаа." };
+    return {
+      ok: false,
+      error: err?.message || `${tierLabel} эрх олгоход алдаа гарлаа.`,
+    };
   }
 }
 
-export async function adminRevokeVip(targetUserId) {
+export async function adminRevokeVip(targetUserId, { tier = "vip" } = {}) {
   const sb = getSupabase();
   if (!sb || !targetUserId) return { ok: false, error: "Хэрэглэгч олдсонгүй." };
   try {
+    const patch =
+      tier === "secret"
+        ? {
+            is_secret_vip: false,
+            secret_vip_expiration: null,
+            updated_at: new Date().toISOString(),
+          }
+        : tier === "all"
+          ? {
+              is_vip: false,
+              vip_expiration: null,
+              is_secret_vip: false,
+              secret_vip_expiration: null,
+              updated_at: new Date().toISOString(),
+            }
+          : {
+              is_vip: false,
+              vip_expiration: null,
+              updated_at: new Date().toISOString(),
+            };
+
     const { data, error } = await sb
       .from("streambert_profiles")
-      .update({
-        is_vip: false,
-        vip_expiration: null,
-        updated_at: new Date().toISOString(),
-      })
+      .update(patch)
       .eq("id", targetUserId)
       .select("*")
       .maybeSingle();
@@ -1083,7 +1224,7 @@ export async function adminRevokeVip(targetUserId) {
     if (error) return { ok: false, error: error.message };
     return { ok: true, profile: data };
   } catch (err) {
-    return { ok: false, error: err?.message || "VIP цуцлахад алдаа гарлаа." };
+    return { ok: false, error: err?.message || "Эрх цуцлахад алдаа гарлаа." };
   }
 }
 

@@ -109,7 +109,10 @@ function AppShell() {
   );
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [authModalMode, setAuthModalMode] = useState(null); // null | "login" | "signup" | "profile"
-  const [showVipModal, setShowVipModal] = useState(false);
+  const [vipModalTab, setVipModalTab] = useState(null); // null | "standard" | "secret"
+  const openVipModal = useCallback((tab = "standard") => {
+    setVipModalTab(tab === "secret" || tab === "nsfw" ? "secret" : "standard");
+  }, []);
   const [platform, setPlatform] = useState(null);
 
   // Navigation history stack for Ctrl+Z back navigation
@@ -1304,7 +1307,8 @@ function AppShell() {
             onBack={navigateBack}
             onShowShortcuts={() => setShowShortcuts(true)}
             onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
-            onOpenVip={() => setShowVipModal(true)}
+            onOpenVip={openVipModal}
+            vipModalOpen={Boolean(vipModalTab)}
           />
 
         <div className="main">
@@ -1390,7 +1394,7 @@ function AppShell() {
                 downloads={downloads}
                 onGoToDownloads={handleGoToDownloads}
                 onSelect={handleSelectResult}
-                onOpenVip={() => setShowVipModal(true)}
+                onOpenVip={openVipModal}
                 onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
               />
             )}
@@ -1415,7 +1419,7 @@ function AppShell() {
                 downloads={downloads}
                 onGoToDownloads={handleGoToDownloads}
                 onEpisodeChange={setWatchingEpisode}
-                onOpenVip={() => setShowVipModal(true)}
+                onOpenVip={openVipModal}
                 onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
               />
             )}
@@ -1738,13 +1742,14 @@ function AppShell() {
               if (authModalMode === "new_password") clearPasswordRecovery();
               setAuthModalMode(null);
             }}
-            onOpenVip={() => setShowVipModal(true)}
+            onOpenVip={openVipModal}
             onSuccess={(msg) => msg && showToast(msg)}
           />
         )}
-        {showVipModal && (
+        {vipModalTab && (
           <VipModal
-            onClose={() => setShowVipModal(false)}
+            initialTab={vipModalTab}
+            onClose={() => setVipModalTab(null)}
             onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
             onToast={(msg) => msg && showToast(msg)}
           />

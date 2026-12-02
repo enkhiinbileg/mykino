@@ -563,3 +563,22 @@ export const SlidersIcon = ({ size = 14 }) => (
     <circle cx="15" cy="17" r="2" fill="currentColor" />
   </svg>
 );
+
+export const GemIcon = ({ size = 20 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M6 3h12l4 6-10 12L2 9l4-6z" />
+    <path d="M2 9h20" />
+    <path d="M12 21 8.5 9 10.5 3" />
+    <path d="M12 21 15.5 9 13.5 3" />
+  </svg>
+);

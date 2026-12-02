@@ -34,6 +34,7 @@ import {
   adminFetchVipGrantsHistory,
   checkQpayStatus,
   isOwnerEmail,
+  isSecretPlan,
 } from "../utils/auth";
 import {
   getVipBankConfig,
@@ -71,6 +72,23 @@ function getUserVipStatus(u) {
     ? new Date(u.vip_expiration).toLocaleDateString("mn-MN")
     : null;
   const isExpiringSoon = activeVip && daysLeft !== null && daysLeft <= 5;
+
+  const secretExpTime = u?.secret_vip_expiration
+    ? new Date(u.secret_vip_expiration).getTime()
+    : null;
+  const activeSecret =
+    Boolean(u?.is_secret_vip) &&
+    (secretExpTime === null || secretExpTime > now);
+  const isSecretLifetime =
+    Boolean(u?.is_secret_vip) && secretExpTime === null;
+  const secretDaysLeft =
+    activeSecret && secretExpTime !== null
+      ? Math.max(1, Math.ceil((secretExpTime - now) / (1000 * 60 * 60 * 24)))
+      : null;
+  const secretExpStr = u?.secret_vip_expiration
+    ? new Date(u.secret_vip_expiration).toLocaleDateString("mn-MN")
+    : null;
+
   const isOnline =
     u?.last_seen && Date.now() - new Date(u.last_seen).getTime() < 15 * 60 * 1000;
 
@@ -81,6 +99,10 @@ function getUserVipStatus(u) {
     daysLeft,
     expStr,
     isExpiringSoon,
+    activeSecret,
+    isSecretLifetime,
+    secretDaysLeft,
+    secretExpStr,
     isOnline,
   };
 }
@@ -124,12 +146,14 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
   const [userStats, setUserStats] = useState({
     totalUsers: 0,
     activeVipCount: 0,
+    activeSecretCount: 0,
     expiringSoonCount: 0,
     expiredVipCount: 0,
     adminCount: 0,
   });
   const [vipPlans, setVipPlans] = useState([]);
   const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [grantTier, setGrantTier] = useState("vip"); // "vip" | "secret"
   const [grantMode, setGrantMode] = useState("plan"); // "plan" | "days" | "date" | "lifetime"
   const [customGrantDays, setCustomGrantDays] = useState(7);
   const [customGrantDate, setCustomGrantDate] = useState(() => {
@@ -234,32 +258,46 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
     }
   };
 
-  const getActiveGrantPreviewLabel = (activeVip = false) => {
-    const actionWord = activeVip ? "сунгах" : "олгох";
+  const tierPlans = vipPlans.filter((p) =>
+    grantTier === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
+  );
+
+  const getActiveGrantPreviewLabel = (activeVip = false, activeSecret = false) => {
+    const isSecret = grantTier === "secret";
+    const actionWord = (isSecret ? activeSecret : activeVip) ? "сунгах" : "олгох";
+    const icon = isSecret ? "🔥" : "👑";
+    const label = isSecret ? "Secret" : "VIP";
     if (grantMode === "lifetime") {
-      return `♾️ Хугацаагүй VIP ${actionWord}`;
+      return `♾️ Хугацаагүй ${label} ${actionWord}`;
     }
     if (grantMode === "days") {
-      return `👑 +${Number(customGrantDays) || 7} хоног ${actionWord}`;
+      return `${icon} +${Number(customGrantDays) || 7}х ${label} ${actionWord}`;
     }
     if (grantMode === "date") {
-      return `📆 ${customGrantDate} хүртэл`;
+      return `📆 ${customGrantDate} (${label})`;
     }
     const plan =
-      vipPlans.find((p) => String(p.id) === String(selectedPlanId)) ||
+      tierPlans.find((p) => String(p.id) === String(selectedPlanId)) ||
+      tierPlans[0] ||
       vipPlans[0];
-    return `👑 ${plan?.title || "VIP"} ${actionWord}`;
+    return `${icon} ${plan?.title || label} ${actionWord}`;
   };
 
   const handleGrantVipToUser = async (targetUser, overrideOpts = null) => {
+    const effectiveTier = overrideOpts?.tier || grantTier;
+    const candidatePlans = vipPlans.filter((p) =>
+      effectiveTier === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
+    );
     const plan =
-      vipPlans.find((p) => String(p.id) === String(selectedPlanId)) ||
+      candidatePlans.find((p) => String(p.id) === String(selectedPlanId)) ||
+      candidatePlans[0] ||
       vipPlans[0];
 
     const payload = {
       targetUser,
       adminUserId: user?.id,
       note: grantNote,
+      tier: effectiveTier,
     };
 
     if (overrideOpts) {
@@ -287,8 +325,9 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
           await refreshProfile();
         }
         refreshVipStatsAndHistory();
+        const icon = res.tier === "secret" ? "🔥" : "👑";
         showToast(
-          `👑 ${targetUser.full_name || targetUser.email}-д «${res.packageTitle || plan?.title || "VIP"}» амжилттай олголоо!`,
+          `${icon} ${targetUser.full_name || targetUser.email}-д «${res.packageTitle || plan?.title || "VIP"}» амжилттай олголоо!`,
         );
       } else {
         showToast(`⚠️ Алдаа: ${res.error}`);
@@ -298,10 +337,10 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
     }
   };
 
-  const handleRevokeUserVip = async (targetUser) => {
+  const handleRevokeUserVip = async (targetUser, tier = "vip") => {
     setGrantingUserId(targetUser.id);
     try {
-      const res = await adminRevokeVip(targetUser.id);
+      const res = await adminRevokeVip(targetUser.id, { tier });
       if (res.ok) {
         setUserList((prev) =>
           prev.map((u) =>
@@ -313,8 +352,9 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
           await refreshProfile();
         }
         refreshVipStatsAndHistory();
+        const label = tier === "secret" ? "Secret (18+)" : "VIP";
         showToast(
-          `✓ ${targetUser.full_name || targetUser.email}-ийн VIP эрхийг цуцаллаа`,
+          `✓ ${targetUser.full_name || targetUser.email}-ийн ${label} эрхийг цуцаллаа`,
         );
       } else {
         showToast(`⚠️ Алдаа: ${res.error}`);
@@ -377,6 +417,7 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
   const filteredUserList = userList.filter((u) => {
     const st = getUserVipStatus(u);
     if (userFilter === "vip") return st.activeVip;
+    if (userFilter === "secret") return st.activeSecret;
     if (userFilter === "expiring") return st.isExpiringSoon;
     if (userFilter === "expired") return !st.activeVip;
     if (userFilter === "admin") return Boolean(u.is_admin) || isOwnerEmail(u.email);
@@ -815,6 +856,14 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                 borderColor: "rgba(245,197,24,0.45)",
               },
               {
+                id: "secret",
+                label: "Идэвхтэй Secret",
+                value: userStats.activeSecretCount || 0,
+                icon: "🔥",
+                color: "#fb7185",
+                borderColor: "rgba(244,63,94,0.5)",
+              },
+              {
                 id: "expiring",
                 label: "Удахгүй дуусах (≤5х)",
                 value: userStats.expiringSoonCount,
@@ -911,15 +960,70 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                 >
                   <div
                     style={{
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      color: "var(--gold)",
                       display: "flex",
                       alignItems: "center",
-                      gap: 6,
+                      gap: 8,
+                      flexWrap: "wrap",
                     }}
                   >
-                    <span>⚡</span> Олгох VIP эрхийн төрөл ба хугацаа сонгох:
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: grantTier === "secret" ? "#fb7185" : "var(--gold)",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <span>⚡</span> Олгох эрхийн төрөл:
+                    </div>
+                    {[
+                      { id: "vip", label: "👑 Энгийн VIP" },
+                      { id: "secret", label: "🔥 Secret (18+)" },
+                    ].map((t) => {
+                      const active = grantTier === t.id;
+                      const isSec = t.id === "secret";
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setGrantTier(t.id);
+                            const matching = vipPlans.filter((p) =>
+                              isSec ? isSecretPlan(p) : !isSecretPlan(p),
+                            );
+                            if (matching.length > 0) {
+                              setSelectedPlanId(matching[0].id);
+                            }
+                          }}
+                          style={{
+                            padding: "5px 12px",
+                            borderRadius: 999,
+                            fontSize: 12,
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            border: active
+                              ? isSec
+                                ? "1px solid rgba(244, 63, 94, 0.8)"
+                                : "1px solid var(--gold)"
+                              : "1px solid var(--border)",
+                            background: active
+                              ? isSec
+                                ? "rgba(244, 63, 94, 0.2)"
+                                : "rgba(245, 197, 24, 0.18)"
+                              : "var(--surface)",
+                            color: active
+                              ? isSec
+                                ? "#fb7185"
+                                : "var(--gold)"
+                              : "var(--text2)",
+                          }}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {/* Grant Mode Pills */}
@@ -994,7 +1098,7 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                             fontWeight: 600,
                           }}
                         >
-                          {vipPlans.map((plan) => (
+                          {(tierPlans.length > 0 ? tierPlans : vipPlans).map((plan) => (
                             <option key={plan.id} value={plan.id}>
                               {plan.title} — {Number(plan.price).toLocaleString()}₮
                             </option>
@@ -1240,6 +1344,7 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                     {[
                       { id: "all", label: `Бүгд (${userList.length})` },
                       { id: "vip", label: "👑 Идэвхтэй VIP" },
+                      { id: "secret", label: "🔥 Идэвхтэй Secret" },
                       { id: "expiring", label: "⏳ Удахгүй дуусах" },
                       { id: "expired", label: "⌛ VIP бус / Дууссан" },
                       { id: "admin", label: "🛡️ Админууд" },
@@ -1482,6 +1587,22 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                                   </span>
                                 )}
 
+                                {st.activeSecret && (
+                                  <span
+                                    className="kat-badge-admin"
+                                    style={{
+                                      background: "rgba(244, 63, 94, 0.2)",
+                                      border: "1px solid rgba(244, 63, 94, 0.5)",
+                                      color: "#fb7185",
+                                    }}
+                                  >
+                                    🔥 SECRET{" "}
+                                    {st.isSecretLifetime
+                                      ? "(♾️)"
+                                      : `(${st.secretDaysLeft}х)`}
+                                  </span>
+                                )}
+
                                 {st.isExpiringSoon && (
                                   <span
                                     style={{
@@ -1562,7 +1683,14 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
 
                                 {st.activeVip && st.expStr && (
                                   <span style={{ color: "var(--gold)" }}>
-                                    • Дуусах: <strong>{st.expStr}</strong>
+                                    • VIP дуусах: <strong>{st.expStr}</strong>
+                                  </span>
+                                )}
+
+                                {st.activeSecret && st.secretExpStr && (
+                                  <span style={{ color: "#fb7185" }}>
+                                    • Secret дуусах:{" "}
+                                    <strong>{st.secretExpStr}</strong>
                                   </span>
                                 )}
 
@@ -1594,15 +1722,20 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                                 padding: "7px 13px",
                                 fontSize: 12,
                                 background:
-                                  "linear-gradient(135deg, #f5c518, #ff8c00)",
-                                color: "#111",
+                                  grantTier === "secret"
+                                    ? "linear-gradient(135deg, #f43f5e, #be123c)"
+                                    : "linear-gradient(135deg, #f5c518, #ff8c00)",
+                                color: grantTier === "secret" ? "#fff" : "#111",
                                 fontWeight: 800,
                                 border: "none",
                               }}
                             >
                               {grantingUserId === u.id
                                 ? "Олгож байна…"
-                                : getActiveGrantPreviewLabel(st.activeVip)}
+                                : getActiveGrantPreviewLabel(
+                                    st.activeVip,
+                                    st.activeSecret,
+                                  )}
                             </button>
 
                             <button
@@ -1668,22 +1801,14 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                                   Хурдан VIP нэмэх:
                                 </span>
                                 {[
-                                  { label: "+7 хоног", opts: { customDays: 7 } },
+                                  { label: "+7х VIP", opts: { customDays: 7, tier: "vip" } },
                                   {
-                                    label: "+14 хоног",
-                                    opts: { customDays: 14 },
+                                    label: "+30х VIP",
+                                    opts: { customDays: 30, tier: "vip" },
                                   },
                                   {
-                                    label: "+30 хоног",
-                                    opts: { customDays: 30 },
-                                  },
-                                  {
-                                    label: "+90 хоног",
-                                    opts: { customDays: 90 },
-                                  },
-                                  {
-                                    label: "♾️ Хугацаагүй VIP",
-                                    opts: { isLifetime: true },
+                                    label: "♾️ VIP",
+                                    opts: { isLifetime: true, tier: "vip" },
                                   },
                                 ].map((q) => (
                                   <button
@@ -1703,6 +1828,39 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                                         "1px solid rgba(245, 197, 24, 0.35)",
                                       background: "rgba(245, 197, 24, 0.1)",
                                       color: "var(--gold)",
+                                    }}
+                                  >
+                                    {q.label}
+                                  </button>
+                                ))}
+                                {[
+                                  { label: "🔥 +7х Secret", opts: { customDays: 7, tier: "secret" } },
+                                  {
+                                    label: "🔥 +30х Secret",
+                                    opts: { customDays: 30, tier: "secret" },
+                                  },
+                                  {
+                                    label: "🔥 ♾️ Secret",
+                                    opts: { isLifetime: true, tier: "secret" },
+                                  },
+                                ].map((q) => (
+                                  <button
+                                    key={q.label}
+                                    type="button"
+                                    disabled={grantingUserId === u.id}
+                                    onClick={() =>
+                                      handleGrantVipToUser(u, q.opts)
+                                    }
+                                    style={{
+                                      padding: "5px 10px",
+                                      borderRadius: 7,
+                                      fontSize: 11.5,
+                                      fontWeight: 700,
+                                      cursor: "pointer",
+                                      border:
+                                        "1px solid rgba(244, 63, 94, 0.45)",
+                                      background: "rgba(244, 63, 94, 0.14)",
+                                      color: "#fb7185",
                                     }}
                                   >
                                     {q.label}
@@ -1815,6 +1973,85 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                                       }}
                                     >
                                       ✕ VIP эрх цуцлах
+                                    </button>
+                                  ))}
+
+                                {/* Revoke Secret VIP */}
+                                {st.activeSecret &&
+                                  (confirmRevokeUserId === `secret_${u.id}` ? (
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 6,
+                                        background: "rgba(244, 63, 94, 0.16)",
+                                        border:
+                                          "1px solid rgba(244, 63, 94, 0.5)",
+                                        padding: "4px 8px",
+                                        borderRadius: 8,
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          fontSize: 11.5,
+                                          color: "#fda4af",
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        Secret цуцлах уу?
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={grantingUserId === u.id}
+                                        onClick={() =>
+                                          handleRevokeUserVip(u, "secret")
+                                        }
+                                        style={{
+                                          background: "#e11d48",
+                                          color: "#fff",
+                                          border: "none",
+                                          borderRadius: 5,
+                                          padding: "3px 8px",
+                                          fontSize: 11,
+                                          fontWeight: 700,
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Тийм, цуцлах
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmRevokeUserId(null)
+                                        }
+                                        style={{
+                                          background: "transparent",
+                                          color: "var(--text2)",
+                                          border: "none",
+                                          fontSize: 11,
+                                          cursor: "pointer",
+                                          padding: "3px 6px",
+                                        }}
+                                      >
+                                        Болих
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary"
+                                      disabled={grantingUserId === u.id}
+                                      onClick={() =>
+                                        setConfirmRevokeUserId(`secret_${u.id}`)
+                                      }
+                                      style={{
+                                        padding: "5px 11px",
+                                        fontSize: 11.5,
+                                        color: "#fb7185",
+                                        borderColor: "rgba(244,63,94,0.4)",
+                                      }}
+                                    >
+                                      ✕ Secret эрх цуцлах
                                     </button>
                                   ))}
                               </div>

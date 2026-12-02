@@ -1,0 +1,713 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
+import {
+  HomeIcon,
+  FilmIcon,
+  TVIcon,
+  CrownIcon,
+  SlidersIcon,
+  CloseIcon,
+  StarIcon,
+} from "./Icons";
+import {
+  RATING_FILTER_OPTIONS,
+  formatYearFilterLabel,
+  formatRatingFilterLabel,
+  getPublicAdminCatalog,
+  isAdultCatalogItem,
+} from "../utils/adminCatalog";
+
+export const NAV_CATEGORIES = [
+  { id: "all", label: "Нүүр" },
+  { id: "kdrama", label: "К-Драма" },
+  { id: "cdrama", label: "Хятад драма" },
+  { id: "jdrama", label: "Япон драма" },
+  { id: "movies", label: "Кино" },
+  { id: "series", label: "Цуврал" },
+  { id: "top10", label: "Шилдэг 10" },
+  { id: "hentai", label: "Хентай" },
+  { id: "adult", label: "18+ Порн" },
+];
+
+export function GridMenuIcon({ size = 15 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="3" width="7" height="7" rx="1.8" />
+      <rect x="14" y="3" width="7" height="7" rx="1.8" />
+      <rect x="3" y="14" width="7" height="7" rx="1.8" />
+      <rect x="14" y="14" width="7" height="7" rx="1.8" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon({ size = 13 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  );
+}
+
+function CheckIcon({ size = 13 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
+}
+
+const CATEGORY_META = {
+  all: {
+    subtitle: "Бүх онцлох кино & цуврал",
+    accent: "#e50914",
+    accentBg: "rgba(229, 9, 20, 0.16)",
+    icon: () => <HomeIcon />,
+    fullWidth: true,
+  },
+  kdrama: {
+    subtitle: "Солонгос олон ангит",
+    accent: "#fb7185",
+    accentBg: "rgba(244, 63, 94, 0.15)",
+    monogram: "KR",
+  },
+  cdrama: {
+    subtitle: "Хятад драма & түүхэн",
+    accent: "#fbbf24",
+    accentBg: "rgba(245, 158, 11, 0.15)",
+    monogram: "CN",
+  },
+  jdrama: {
+    subtitle: "Япон драма & Анимэ",
+    accent: "#a78bfa",
+    accentBg: "rgba(139, 92, 246, 0.16)",
+    monogram: "JP",
+  },
+  movies: {
+    subtitle: "Бүрэн хэмжээний кино",
+    accent: "#38bdf8",
+    accentBg: "rgba(56, 189, 248, 0.15)",
+    icon: () => <FilmIcon />,
+  },
+  series: {
+    subtitle: "Олон ангит цувралууд",
+    accent: "#34d399",
+    accentBg: "rgba(16, 185, 129, 0.15)",
+    icon: () => <TVIcon />,
+  },
+  top10: {
+    subtitle: "Хамгийн эрэлттэй",
+    accent: "#f5c518",
+    accentBg: "rgba(245, 197, 24, 0.16)",
+    icon: () => <CrownIcon size={17} />,
+  },
+  hentai: {
+    subtitle: "Насанд хүрэгчдийн анимэ",
+    accent: "#e879f9",
+    accentBg: "rgba(217, 70, 239, 0.15)",
+    monogram: "18+",
+    adult: true,
+  },
+  adult: {
+    subtitle: "Насанд хүрэгчдэд",
+    accent: "#f43f5e",
+    accentBg: "rgba(244, 63, 94, 0.16)",
+    monogram: "18+",
+    adult: true,
+  },
+};
+
+function scrollMainToTop() {
+  if (typeof document === "undefined") return;
+  const mainEl = document.querySelector(".main");
+  if (mainEl && typeof mainEl.scrollTo === "function") {
+    mainEl.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+function BottomSheet({ open, onClose, title, headerRight, footer, children, className = "" }) {
+  const [dragY, setDragY] = useState(0);
+  const dragStartRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) {
+      setDragY(0);
+      return;
+    }
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    // Lock background scroll container while sheet is open
+    const mainEl = document.querySelector(".main");
+    const prevOverflow = mainEl ? mainEl.style.overflowY : "";
+    if (mainEl) mainEl.style.overflowY = "hidden";
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (mainEl) mainEl.style.overflowY = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const handleTouchStart = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    dragStartRef.current = { y: touch.clientY, time: Date.now() };
+  };
+
+  const handleTouchMove = (e) => {
+    if (!dragStartRef.current) return;
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    const dy = touch.clientY - dragStartRef.current.y;
+    if (dy > 0) {
+      setDragY(dy);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (!dragStartRef.current) return;
+    const elapsed = Math.max(1, Date.now() - dragStartRef.current.time);
+    const velocity = dragY / elapsed;
+    dragStartRef.current = null;
+    if (dragY > 75 || (dragY > 28 && velocity > 0.45)) {
+      setDragY(0);
+      onClose();
+    } else {
+      setDragY(0);
+    }
+  };
+
+  const sheetNode = (
+    <div
+      className="kat-sheet-backdrop"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className={`kat-sheet${className ? ` ${className}` : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        style={
+          dragY > 0
+            ? {
+                transform: `translateY(${dragY}px)`,
+                transition: "none",
+              }
+            : undefined
+        }
+      >
+        <div
+          className="kat-sheet-grab-area"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+        >
+          <span className="kat-sheet-handle" aria-hidden="true" />
+          <div className="kat-sheet-header">
+            <h2 className="kat-sheet-title">{title}</h2>
+            <div className="kat-sheet-header-actions">
+              {headerRight}
+              <button
+                type="button"
+                className="kat-sheet-close"
+                onClick={onClose}
+                aria-label="Хаах"
+              >
+                <CloseIcon />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="kat-sheet-body">{children}</div>
+        {footer && <div className="kat-sheet-footer">{footer}</div>}
+      </div>
+    </div>
+  );
+
+  return createPortal(sheetNode, document.body);
+}
+
+function computeCatalogCategoryCounts() {
+  const items = getPublicAdminCatalog() || [];
+  const counts = {
+    all: items.filter((a) => !isAdultCatalogItem(a)).length,
+  };
+  for (const cat of NAV_CATEGORIES) {
+    if (cat.id === "all") continue;
+    counts[cat.id] = items.filter((a) =>
+      (a.categories || []).includes(cat.id),
+    ).length;
+  }
+  return counts;
+}
+
+export function CategoryBottomSheet({
+  open,
+  onClose,
+  activeCategory = "all",
+  onSelectCategory,
+  categoryCounts = null,
+}) {
+  const [liveCounts, setLiveCounts] = useState(() =>
+    categoryCounts ? categoryCounts : computeCatalogCategoryCounts(),
+  );
+
+  useEffect(() => {
+    if (categoryCounts) {
+      setLiveCounts(categoryCounts);
+      return;
+    }
+    if (!open) return;
+    const refresh = () => setLiveCounts(computeCatalogCategoryCounts());
+    refresh();
+    window.addEventListener("streambert:admin-catalog-changed", refresh);
+    return () =>
+      window.removeEventListener("streambert:admin-catalog-changed", refresh);
+  }, [open, categoryCounts]);
+
+  const counts = categoryCounts || liveCounts;
+
+  const handleSelect = (catId) => {
+    onSelectCategory?.(catId);
+    onClose?.();
+    scrollMainToTop();
+  };
+
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      title="Ангилал сонгох"
+      className="kat-sheet--categories"
+    >
+      <div className="kat-cat-grid" role="listbox" aria-label="Бүх ангилал">
+        {NAV_CATEGORIES.map((cat) => {
+          const meta = CATEGORY_META[cat.id] || {};
+          const isActive = activeCategory === cat.id;
+          const count = Number(counts?.[cat.id]) || 0;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              role="option"
+              aria-selected={isActive}
+              className={`kat-cat-card${isActive ? " active" : ""}${meta.fullWidth ? " kat-cat-card--wide" : ""}${meta.adult ? " kat-cat-card--adult" : ""}`}
+              onClick={() => handleSelect(cat.id)}
+            >
+              <span
+                className="kat-cat-card-icon"
+                style={{
+                  color: meta.accent || "#fff",
+                  background: meta.accentBg || "rgba(255,255,255,0.08)",
+                  borderColor: isActive
+                    ? "rgba(229, 9, 20, 0.45)"
+                    : "rgba(255,255,255,0.08)",
+                }}
+              >
+                {meta.icon ? (
+                  meta.icon()
+                ) : (
+                  <span className="kat-cat-card-mono">{meta.monogram}</span>
+                )}
+              </span>
+              <span className="kat-cat-card-info">
+                <span className="kat-cat-card-title">{cat.label}</span>
+                {meta.subtitle && (
+                  <span className="kat-cat-card-sub">{meta.subtitle}</span>
+                )}
+              </span>
+              <span className="kat-cat-card-end">
+                {isActive ? (
+                  <span className="kat-cat-card-check" aria-hidden="true">
+                    <CheckIcon size={12} />
+                  </span>
+                ) : count > 0 ? (
+                  <span className="kat-cat-card-count">{count}</span>
+                ) : null}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </BottomSheet>
+  );
+}
+
+export default function MobileCategoryBar({
+  activeCategory = "all",
+  onSelectCategory,
+  categoryCounts = {},
+  yearBuckets = { years: [], decades: [] },
+  selectedYear = "all",
+  onSelectYear,
+  selectedMinRating = "all",
+  onSelectMinRating,
+  onlyMongolSubs = false,
+  onToggleMongolSubs,
+  onClearAllFilters,
+  visibleCount = 0,
+}) {
+  const [catSheetOpen, setCatSheetOpen] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [railScrollState, setRailScrollState] = useState({
+    left: false,
+    right: true,
+  });
+
+  const railRef = useRef(null);
+
+  const activeCatObj =
+    NAV_CATEGORIES.find((c) => c.id === activeCategory) || NAV_CATEGORIES[0];
+  const isFilteredCategory = activeCategory !== "all";
+
+  const activeFilterCount =
+    (selectedYear !== "all" ? 1 : 0) +
+    (selectedMinRating !== "all" ? 1 : 0) +
+    (onlyMongolSubs ? 1 : 0);
+
+  const syncRailScrollEdges = useCallback(() => {
+    const el = railRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    setRailScrollState({
+      left: el.scrollLeft > 8,
+      right: maxScroll > 8 && el.scrollLeft < maxScroll - 8,
+    });
+  }, []);
+
+  useEffect(() => {
+    syncRailScrollEdges();
+    window.addEventListener("resize", syncRailScrollEdges, { passive: true });
+    return () => window.removeEventListener("resize", syncRailScrollEdges);
+  }, [syncRailScrollEdges]);
+
+  // Reset quick rail scroll position smoothly when category changes
+  useEffect(() => {
+    const el = railRef.current;
+    if (el && typeof el.scrollTo === "function") {
+      try {
+        el.scrollTo({ left: 0, behavior: "smooth" });
+      } catch {
+        el.scrollLeft = 0;
+      }
+    }
+    const t = setTimeout(syncRailScrollEdges, 220);
+    return () => clearTimeout(t);
+  }, [activeCategory, syncRailScrollEdges]);
+
+  const handlePickCategory = useCallback(
+    (catId) => {
+      onSelectCategory?.(catId);
+      setCatSheetOpen(false);
+      scrollMainToTop();
+    },
+    [onSelectCategory],
+  );
+
+  const handleResetFilters = useCallback(() => {
+    if (onClearAllFilters) {
+      onClearAllFilters();
+    } else {
+      onSelectYear?.("all");
+      onSelectMinRating?.("all");
+      if (onlyMongolSubs) onToggleMongolSubs?.();
+    }
+  }, [
+    onClearAllFilters,
+    onSelectYear,
+    onSelectMinRating,
+    onlyMongolSubs,
+    onToggleMongolSubs,
+  ]);
+
+  const railMaskClass =
+    railScrollState.left && railScrollState.right
+      ? " fade-both"
+      : railScrollState.right
+        ? " fade-right"
+        : railScrollState.left
+          ? " fade-left"
+          : "";
+
+  return (
+    <>
+      <div className="kat-mobile-catbar-wrap">
+        <div className="kat-mobile-catbar" role="region" aria-label="Ангилал ба шүүлтүүр">
+          {/* Pinned Left: Quick reset (when filtered) + All Categories Sheet Trigger */}
+          <div className="kat-mobile-catbar-pinned-left">
+            {isFilteredCategory && (
+              <button
+                type="button"
+                className="kat-mobile-cat-reset"
+                onClick={() => handlePickCategory("all")}
+                aria-label="Нүүр рүү буцах"
+                title="Бүгд"
+              >
+                <CloseIcon />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`kat-mobile-cat-trigger${isFilteredCategory ? " active" : ""}${catSheetOpen ? " open" : ""}`}
+              onClick={() => setCatSheetOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={catSheetOpen}
+              aria-label="Ангилал сонгох"
+            >
+              <GridMenuIcon size={14} />
+              <span className="kat-mobile-cat-trigger-label">
+                {isFilteredCategory ? activeCatObj.label : "Ангилал"}
+              </span>
+              <span className="kat-mobile-cat-trigger-chevron">
+                <ChevronDownIcon size={12} />
+              </span>
+            </button>
+          </div>
+
+          {/* Center: Smooth Edge-Faded Quick Category Chip Rail (siblings without duplicating pinned active/Home) */}
+          <div
+            ref={railRef}
+            className={`kat-mobile-catbar-rail${railMaskClass}`}
+            role="tablist"
+            aria-label="Ангилал"
+            onScroll={syncRailScrollEdges}
+          >
+            {NAV_CATEGORIES.filter(
+              (cat) => cat.id !== "all" && cat.id !== activeCategory,
+            ).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={false}
+                className="kat-mobile-chip"
+                onClick={() => handlePickCategory(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Pinned Right: Dedicated Filter Bottom-Sheet Trigger */}
+          <button
+            type="button"
+            className={`kat-mobile-filter-trigger${activeFilterCount > 0 ? " active" : ""}`}
+            onClick={() => setFilterSheetOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={filterSheetOpen}
+            aria-label="Шүүлтүүр"
+            title="Шүүлтүүр (Он, үнэлгээ, хадмал)"
+          >
+            <SlidersIcon size={15} />
+            {activeFilterCount > 0 && (
+              <span className="kat-mobile-filter-badge">{activeFilterCount}</span>
+            )}
+          </button>
+        </div>
+
+        {/* Active Filter Pills Summary (1-tap removable when filters applied) */}
+        {activeFilterCount > 0 && (
+          <div className="kat-mobile-active-filters" aria-label="Идэвхтэй шүүлтүүрүүд">
+            {onlyMongolSubs && (
+              <button
+                type="button"
+                className="kat-mobile-active-pill"
+                onClick={() => onToggleMongolSubs?.()}
+              >
+                <span>Монгол хадмалтай</span>
+                <span className="kat-mobile-active-pill-x" aria-hidden="true">×</span>
+              </button>
+            )}
+            {selectedMinRating !== "all" && (
+              <button
+                type="button"
+                className="kat-mobile-active-pill"
+                onClick={() => onSelectMinRating?.("all")}
+              >
+                <span>{formatRatingFilterLabel(selectedMinRating)}</span>
+                <span className="kat-mobile-active-pill-x" aria-hidden="true">×</span>
+              </button>
+            )}
+            {selectedYear !== "all" && (
+              <button
+                type="button"
+                className="kat-mobile-active-pill"
+                onClick={() => onSelectYear?.("all")}
+              >
+                <span>{formatYearFilterLabel(selectedYear)}</span>
+                <span className="kat-mobile-active-pill-x" aria-hidden="true">×</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="kat-mobile-active-clear"
+              onClick={handleResetFilters}
+            >
+              Цэвэрлэх
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* World-Class Category Picker Bottom Sheet */}
+      <CategoryBottomSheet
+        open={catSheetOpen}
+        onClose={() => setCatSheetOpen(false)}
+        activeCategory={activeCategory}
+        onSelectCategory={handlePickCategory}
+        categoryCounts={categoryCounts}
+      />
+
+      {/* World-Class Filter Bottom Sheet (Year, Rating, Subtitles — Zero Clunky Native <select>) */}
+      <BottomSheet
+        open={filterSheetOpen}
+        onClose={() => setFilterSheetOpen(false)}
+        title="Шүүлтүүр"
+        className="kat-sheet--filters"
+        headerRight={
+          activeFilterCount > 0 ? (
+            <button
+              type="button"
+              className="kat-sheet-reset-btn"
+              onClick={handleResetFilters}
+            >
+              Цэвэрлэх
+            </button>
+          ) : null
+        }
+        footer={
+          <button
+            type="button"
+            className="kat-sheet-apply-btn"
+            onClick={() => setFilterSheetOpen(false)}
+          >
+            Үр дүн харах ({visibleCount})
+          </button>
+        }
+      >
+        {/* Subtitle Toggle Row */}
+        <div className="kat-filter-section">
+          <div className="kat-filter-section-label">Хадмал орчуулга</div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={onlyMongolSubs}
+            className={`kat-filter-switch-card${onlyMongolSubs ? " active" : ""}`}
+            onClick={() => onToggleMongolSubs?.()}
+          >
+            <div className="kat-filter-switch-copy">
+              <div className="kat-filter-switch-title">Монгол хадмалтай</div>
+              <div className="kat-filter-switch-sub">
+                Зөвхөн монгол хадмал орсон кино, цуврал
+              </div>
+            </div>
+            <span className={`kat-ios-switch${onlyMongolSubs ? " on" : ""}`} aria-hidden="true">
+              <span className="kat-ios-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        {/* Rating Segmented Pill Grid */}
+        <div className="kat-filter-section">
+          <div className="kat-filter-section-label">Үнэлгээ</div>
+          <div className="kat-filter-pill-grid">
+            {RATING_FILTER_OPTIONS.map((opt) => {
+              const isActive = selectedMinRating === opt.id;
+              const cleanLabel = opt.id === "all" ? "Бүгд" : `${opt.id}.0+`;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`kat-filter-option-pill${isActive ? " active" : ""}`}
+                  onClick={() => onSelectMinRating?.(opt.id)}
+                >
+                  {opt.id !== "all" && (
+                    <span className="kat-filter-star" aria-hidden="true">
+                      <StarIcon size={12} />
+                    </span>
+                  )}
+                  <span>{cleanLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Release Year Pill Grid */}
+        {(yearBuckets.years.length > 0 || yearBuckets.decades.length > 0) && (
+          <div className="kat-filter-section">
+            <div className="kat-filter-section-label">Гарсан он</div>
+            <div className="kat-filter-pill-grid">
+              <button
+                type="button"
+                className={`kat-filter-option-pill${selectedYear === "all" ? " active" : ""}`}
+                onClick={() => onSelectYear?.("all")}
+              >
+                Бүх он
+              </button>
+              {yearBuckets.years.map((y) => (
+                <button
+                  key={y}
+                  type="button"
+                  className={`kat-filter-option-pill${selectedYear === y ? " active" : ""}`}
+                  onClick={() =>
+                    onSelectYear?.(selectedYear === y ? "all" : y)
+                  }
+                >
+                  {y}
+                </button>
+              ))}
+              {yearBuckets.decades.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`kat-filter-option-pill${selectedYear === d.id ? " active" : ""}`}
+                  onClick={() =>
+                    onSelectYear?.(selectedYear === d.id ? "all" : d.id)
+                  }
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+    </>
+  );
+}

@@ -16,6 +16,7 @@ const FALLBACK_PLANS: Record<
     price: number;
     duration_value: number;
     duration_unit: string;
+    is_nsfw?: boolean;
   }
 > = {
   "kat-plan-1m": {
@@ -24,6 +25,7 @@ const FALLBACK_PLANS: Record<
     price: 6000,
     duration_value: 1,
     duration_unit: "months",
+    is_nsfw: false,
   },
   "kat-plan-3m": {
     id: "kat-plan-3m",
@@ -31,6 +33,7 @@ const FALLBACK_PLANS: Record<
     price: 15000,
     duration_value: 3,
     duration_unit: "months",
+    is_nsfw: false,
   },
   "kat-plan-1y": {
     id: "kat-plan-1y",
@@ -38,8 +41,42 @@ const FALLBACK_PLANS: Record<
     price: 50000,
     duration_value: 1,
     duration_unit: "years",
+    is_nsfw: false,
+  },
+  "kat-secret-1m": {
+    id: "kat-secret-1m",
+    title: "1 Сар Secret",
+    price: 9000,
+    duration_value: 1,
+    duration_unit: "months",
+    is_nsfw: true,
+  },
+  "kat-secret-3m": {
+    id: "kat-secret-3m",
+    title: "3 Сар Secret",
+    price: 22000,
+    duration_value: 3,
+    duration_unit: "months",
+    is_nsfw: true,
+  },
+  "kat-secret-1y": {
+    id: "kat-secret-1y",
+    title: "1 Жил Secret",
+    price: 70000,
+    duration_value: 1,
+    duration_unit: "years",
+    is_nsfw: true,
   },
 };
+
+function isSecretPlanMeta(
+  plan: { id?: string; title?: string; is_nsfw?: boolean } | null,
+  planId = "",
+) {
+  if (plan?.is_nsfw) return true;
+  const hay = `${plan?.id || ""} ${planId || ""} ${plan?.title || ""}`.toLowerCase();
+  return hay.includes("secret") || hay.includes("nsfw") || hay.includes("18+");
+}
 
 let cachedQpayToken: string | null = null;
 let cachedQpayExpiry = 0;
@@ -205,15 +242,16 @@ async function resolvePlan(
   adminDb: ReturnType<typeof createClient>,
   planId: string,
 ) {
-  if (FALLBACK_PLANS[planId]) {
-    return FALLBACK_PLANS[planId];
-  }
   const { data } = await adminDb
     .from("streambert_pricing_plans")
     .select("*")
     .eq("id", planId)
     .maybeSingle();
-  return data || null;
+  if (data) return data;
+  if (FALLBACK_PLANS[planId]) {
+    return FALLBACK_PLANS[planId];
+  }
+  return null;
 }
 
 async function fulfillKatdramaPayment(
@@ -229,8 +267,10 @@ async function fulfillKatdramaPayment(
   qpayPaymentId: string | null = null,
 ) {
   const plan = await resolvePlan(adminDb, String(payment.plan_id || ""));
+  const isSecret = isSecretPlanMeta(plan, String(payment.plan_id || ""));
   let durationDays = plan ? getDurationDays(plan) : 30;
-  const planTitle = plan?.title || `${durationDays} хоног VIP`;
+  const planTitle =
+    plan?.title || `${durationDays} хоног ${isSecret ? "Secret" : "VIP"}`;
 
   if (payment.promo_code) {
     const { data: promoRow } = await adminDb
@@ -252,6 +292,7 @@ async function fulfillKatdramaPayment(
         p_qpay_payment_id: qpayPaymentId,
         p_duration_days: durationDays,
         p_plan_title: planTitle,
+        p_is_secret: isSecret,
       },
     );
     if (!rpcErr && rpcData) {
@@ -259,6 +300,7 @@ async function fulfillKatdramaPayment(
         granted: boolean;
         newExpiration?: string | null;
         planTitle?: string;
+        isSecret?: boolean;
       };
     }
   } catch {}
@@ -277,21 +319,32 @@ async function fulfillKatdramaPayment(
   if (claimErr || !claimed) {
     const { data: prof } = await adminDb
       .from("streambert_profiles")
-      .select("vip_expiration")
+      .select("vip_expiration, secret_vip_expiration")
       .eq("id", payment.user_id)
       .maybeSingle();
-    return { granted: false, newExpiration: prof?.vip_expiration || null };
+    return {
+      granted: false,
+      newExpiration: isSecret
+        ? prof?.secret_vip_expiration || null
+        : prof?.vip_expiration || null,
+      isSecret,
+    };
   }
 
   const { data: profile } = await adminDb
     .from("streambert_profiles")
-    .select("id, is_vip, vip_expiration")
+    .select("id, is_vip, vip_expiration, is_secret_vip, secret_vip_expiration")
     .eq("id", payment.user_id)
     .maybeSingle();
 
-  const currentExp = profile?.vip_expiration;
+  const currentExp = isSecret
+    ? profile?.secret_vip_expiration
+    : profile?.vip_expiration;
+  const currentlyActive = isSecret
+    ? Boolean(profile?.is_secret_vip)
+    : Boolean(profile?.is_vip);
   const baseDate =
-    profile?.is_vip &&
+    currentlyActive &&
     currentExp &&
     new Date(currentExp).getTime() > Date.now()
       ? new Date(currentExp)
@@ -301,22 +354,32 @@ async function fulfillKatdramaPayment(
     baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000,
   ).toISOString();
 
+  const profilePatch = isSecret
+    ? {
+        is_secret_vip: true,
+        secret_vip_expiration: newExp,
+        updated_at: new Date().toISOString(),
+      }
+    : {
+        is_vip: true,
+        vip_expiration: newExp,
+        updated_at: new Date().toISOString(),
+      };
+
   const { error: profErr } = await adminDb
     .from("streambert_profiles")
-    .update({
-      is_vip: true,
-      vip_expiration: newExp,
-      updated_at: new Date().toISOString(),
-    })
+    .update(profilePatch)
     .eq("id", payment.user_id);
 
   if (profErr) {
-    // Roll back payment claim so user isn't marked completed without VIP
+    // Roll back payment claim so user isn't marked completed without entitlement
     await adminDb
       .from("payments")
       .update({ status: "pending", updated_at: new Date().toISOString() })
       .eq("id", payment.id);
-    throw new Error(`VIP эрх идэвхжүүлэхэд алдаа гарлаа: ${profErr.message}`);
+    throw new Error(
+      `${isSecret ? "Secret" : "VIP"} эрх идэвхжүүлэхэд алдаа гарлаа: ${profErr.message}`,
+    );
   }
 
   await adminDb.from("streambert_vip_grants").insert({
@@ -341,7 +404,7 @@ async function fulfillKatdramaPayment(
     }
   }
 
-  return { granted: true, newExpiration: newExp, planTitle };
+  return { granted: true, newExpiration: newExp, planTitle, isSecret };
 }
 
 Deno.serve(async (req: Request) => {
@@ -600,16 +663,24 @@ Deno.serve(async (req: Request) => {
     }
 
     if (payment.status === "completed") {
+      const completedPlan = await resolvePlan(adminDb, String(payment.plan_id || ""));
+      const completedIsSecret = isSecretPlanMeta(
+        completedPlan,
+        String(payment.plan_id || ""),
+      );
       const { data: prof } = await adminDb
         .from("streambert_profiles")
-        .select("vip_expiration")
+        .select("vip_expiration, secret_vip_expiration")
         .eq("id", user.id)
         .maybeSingle();
       return jsonResponse({
         ok: true,
         paid: true,
         alreadyCompleted: true,
-        newExpiration: prof?.vip_expiration || null,
+        isSecret: completedIsSecret,
+        newExpiration: completedIsSecret
+          ? prof?.secret_vip_expiration || null
+          : prof?.vip_expiration || null,
       });
     }
 
@@ -642,6 +713,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({
         ok: true,
         paid: true,
+        isSecret: Boolean(result.isSecret),
         newExpiration: result.newExpiration,
         planTitle: result.planTitle,
       });

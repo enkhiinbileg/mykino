@@ -34,7 +34,9 @@ export default function AuthModal({
     user,
     profile,
     isVip,
+    isSecretVip,
     vipDaysLeft,
+    secretVipDaysLeft,
     isAdmin,
     signInWithGoogle,
     signInWithEmail,
@@ -369,26 +371,61 @@ export default function AuthModal({
                     : "Хугацаагүй VIP эрхтэй"
                   : "Бүх кино, драма болон VIP контентыг хязгааргүй үзээрэй"}
               </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: isSecretVip ? "#fb7185" : "var(--text3)",
+                  marginTop: 4,
+                  fontWeight: isSecretVip ? 600 : 400,
+                }}
+              >
+                {isSecretVip
+                  ? secretVipDaysLeft
+                    ? `🔥 Secret (18+): Идэвхтэй (${secretVipDaysLeft} хоног үлдсэн)`
+                    : "🔥 Secret (18+): Хугацаагүй эрхтэй"
+                  : "🔥 Secret (18+ Порн & Хентай): Тусдаа багц шаардлагатай"}
+              </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                onClose?.();
-                onOpenVip?.();
-              }}
-              style={{
-                background: "linear-gradient(135deg, #f5c518, #ff8c00)",
-                color: "#111",
-                fontWeight: 700,
-                padding: "9px 14px",
-                fontSize: 12.5,
-                whiteSpace: "nowrap",
-                border: "none",
-              }}
-            >
-              {isVip ? "VIP Сунгах" : "VIP Авах"}
-            </button>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  onClose?.();
+                  onOpenVip?.("standard");
+                }}
+                style={{
+                  background: "linear-gradient(135deg, #f5c518, #ff8c00)",
+                  color: "#111",
+                  fontWeight: 700,
+                  padding: "8px 14px",
+                  fontSize: 12.5,
+                  whiteSpace: "nowrap",
+                  border: "none",
+                }}
+              >
+                {isVip ? "VIP Сунгах" : "VIP Авах"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  onClose?.();
+                  onOpenVip?.("secret");
+                }}
+                style={{
+                  borderColor: "rgba(244, 63, 94, 0.55)",
+                  color: "#fb7185",
+                  background: "rgba(244, 63, 94, 0.12)",
+                  fontWeight: 700,
+                  padding: "6px 12px",
+                  fontSize: 11.5,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {isSecretVip ? "🔥 Secret сунгах" : "🔥 Secret авах"}
+              </button>
+            </div>
           </div>
 
           {error && <div className="kat-auth-error">⚠️ {error}</div>}

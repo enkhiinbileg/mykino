@@ -5,6 +5,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import MongolSubtitleOverlay from "../src/components/MongolSubtitleOverlay.jsx";
 import NativeHlsPlayer from "../src/components/NativeHlsPlayer.jsx";
 import SearchModal from "../src/components/SearchModal.jsx";
+import MobileCategoryBar from "../src/components/MobileCategoryBar.jsx";
+import Sidebar from "../src/components/Sidebar.jsx";
+import VipModal from "../src/components/VipModal.jsx";
+import {
+  AuthProvider,
+  FALLBACK_PRICING_PLANS,
+  hasActiveStandardVip,
+  hasActiveSecretVip,
+  isSecretPlan,
+} from "../src/utils/auth.jsx";
 import { PlayerFullscreenDock } from "../src/components/PlayerFullscreenBar.jsx";
 import { EpisodeCard } from "../src/pages/TVPage.jsx";
 
@@ -190,5 +200,251 @@ describe("Mobile UX/UI components", () => {
     );
     expect(epHtml).toContain("episode-vip-pill");
     expect(epHtml).not.toContain("episode-playing-badge");
+  });
+
+  it("opens 2-column category bottom sheet and touch filter sheet with live counts and 1-tap reset", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const onSelectCategory = vi.fn();
+    const onSelectYear = vi.fn();
+    const onSelectMinRating = vi.fn();
+    const onToggleMongolSubs = vi.fn();
+    const onClearAllFilters = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MobileCategoryBar, {
+            activeCategory: "all",
+            onSelectCategory,
+            categoryCounts: { all: 42, kdrama: 14, movies: 12, top10: 10 },
+            yearBuckets: { years: ["2026", "2025"], decades: [{ id: "2020s", label: "2020-оод он" }] },
+            selectedYear: "all",
+            onSelectYear,
+            selectedMinRating: "all",
+            onSelectMinRating,
+            onlyMongolSubs: false,
+            onToggleMongolSubs,
+            onClearAllFilters,
+            visibleCount: 42,
+          }),
+        );
+      });
+
+      // No clunky native <select> elements inside mobile category bar
+      expect(container.querySelector("select")).toBeNull();
+      expect(container.querySelector(".kat-mobile-cat-reset")).toBeNull();
+
+      // Open Category Picker Bottom Sheet
+      const catTrigger = container.querySelector(".kat-mobile-cat-trigger");
+      expect(catTrigger).toBeTruthy();
+      expect(catTrigger.textContent).toContain("Ангилал");
+
+      await act(async () => {
+        catTrigger.click();
+      });
+
+      const catCards = document.body.querySelectorAll(".kat-cat-card");
+      expect(catCards.length).toBe(9);
+      const moviesCard = Array.from(catCards).find((c) => c.textContent?.includes("Кино"));
+      expect(moviesCard).toBeTruthy();
+      expect(moviesCard.textContent).toContain("12");
+
+      await act(async () => {
+        moviesCard.click();
+      });
+      expect(onSelectCategory).toHaveBeenCalledWith("movies");
+      // Sheet auto-closes after picking a category
+      expect(document.body.querySelector(".kat-sheet--categories")).toBeNull();
+
+      // Re-render with active category + active filters -> shows 1-tap reset, badge count, and active pills
+      await act(async () => {
+        root.render(
+          React.createElement(MobileCategoryBar, {
+            activeCategory: "movies",
+            onSelectCategory,
+            categoryCounts: { all: 42, kdrama: 14, movies: 12, top10: 10 },
+            yearBuckets: { years: ["2026", "2025"], decades: [{ id: "2020s", label: "2020-оод он" }] },
+            selectedYear: "2026",
+            onSelectYear,
+            selectedMinRating: "8",
+            onSelectMinRating,
+            onlyMongolSubs: true,
+            onToggleMongolSubs,
+            onClearAllFilters,
+            visibleCount: 5,
+          }),
+        );
+      });
+
+      const resetBtn = container.querySelector(".kat-mobile-cat-reset");
+      expect(resetBtn).toBeTruthy();
+      expect(container.querySelector(".kat-mobile-cat-trigger")?.textContent).toContain("Кино");
+      expect(container.querySelector(".kat-mobile-filter-badge")?.textContent).toBe("3");
+      expect(container.querySelectorAll(".kat-mobile-active-pill").length).toBe(3);
+
+      // Open Filter Bottom Sheet and verify touch switches & pills
+      const filterTrigger = container.querySelector(".kat-mobile-filter-trigger");
+      await act(async () => {
+        filterTrigger.click();
+      });
+      const filterSheet = document.body.querySelector(".kat-sheet--filters");
+      expect(filterSheet).toBeTruthy();
+      expect(filterSheet.querySelector(".kat-sheet-apply-btn")?.textContent).toContain("5");
+
+      const subSwitch = filterSheet.querySelector(".kat-filter-switch-card");
+      await act(async () => {
+        subSwitch.click();
+      });
+      expect(onToggleMongolSubs).toHaveBeenCalledTimes(1);
+
+      const resetFiltersBtn = filterSheet.querySelector(".kat-sheet-reset-btn");
+      await act(async () => {
+        resetFiltersBtn.click();
+      });
+      expect(onClearAllFilters).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("replaces Хайлт with Ангилал and Тохиргоо with Багц in mobile bottom nav", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onSelectCategory = vi.fn();
+    const onOpenVip = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            AuthProvider,
+            null,
+            React.createElement(Sidebar, {
+              page: "home",
+              activeCategory: "all",
+              onSelectCategory,
+              onNavigate: vi.fn(),
+              onSearch: vi.fn(),
+              onOpenVip,
+              savedList: [],
+            }),
+          ),
+        );
+      });
+
+      const bottomNav = container.querySelector(".kat-mobile-bottom-nav");
+      expect(bottomNav).toBeTruthy();
+      expect(bottomNav.textContent).not.toContain("Хайлт");
+      expect(bottomNav.textContent).not.toContain("Тохиргоо");
+      expect(bottomNav.textContent).toContain("Ангилал");
+      expect(bottomNav.textContent).toContain("Багц");
+
+      const catTab = Array.from(bottomNav.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("Ангилал"),
+      );
+      expect(catTab).toBeTruthy();
+
+      await act(async () => {
+        catTab.click();
+      });
+
+      const sheet = document.body.querySelector(".kat-sheet--categories");
+      expect(sheet).toBeTruthy();
+      const kdramaOption = Array.from(sheet.querySelectorAll(".kat-cat-card")).find(
+        (c) => c.textContent?.includes("К-Драма"),
+      );
+      expect(kdramaOption).toBeTruthy();
+
+      await act(async () => {
+        kdramaOption.click();
+      });
+
+      expect(onSelectCategory).toHaveBeenCalledWith("kdrama");
+      expect(document.body.querySelector(".kat-sheet--categories")).toBeNull();
+
+      const bagtsTab = Array.from(bottomNav.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("Багц"),
+      );
+      expect(bagtsTab).toBeTruthy();
+      await act(async () => {
+        bagtsTab.click();
+      });
+      expect(onOpenVip).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("separates Secret (18+ Porn & Hentai) subscription access from standard VIP", () => {
+    const now = Date.now();
+    const future = new Date(now + 10 * 24 * 60 * 60 * 1000).toISOString();
+    const past = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+
+    // Standard VIP does NOT unlock Secret (18+)
+    const standardOnly = { is_vip: true, vip_expiration: future, is_secret_vip: false };
+    expect(hasActiveStandardVip(standardOnly, now)).toBe(true);
+    expect(hasActiveSecretVip(standardOnly, now)).toBe(false);
+
+    // Secret VIP unlocks 18+ independently without granting standard VIP
+    const secretOnly = { is_vip: false, is_secret_vip: true, secret_vip_expiration: future };
+    expect(hasActiveStandardVip(secretOnly, now)).toBe(false);
+    expect(hasActiveSecretVip(secretOnly, now)).toBe(true);
+
+    // Expired Secret VIP returns false
+    const expiredSecret = { is_secret_vip: true, secret_vip_expiration: past };
+    expect(hasActiveSecretVip(expiredSecret, now)).toBe(false);
+
+    // Fallback plans include both standard VIP and Secret plans
+    const secretPlans = FALLBACK_PRICING_PLANS.filter((p) => isSecretPlan(p));
+    const standardPlans = FALLBACK_PRICING_PLANS.filter((p) => !isSecretPlan(p));
+    expect(secretPlans.length).toBeGreaterThanOrEqual(3);
+    expect(standardPlans.length).toBeGreaterThanOrEqual(3);
+
+    // EpisodeCard renders Secret pill when locked on adult/hentai content
+    const secretEpHtml = renderToStaticMarkup(
+      React.createElement(EpisodeCard, {
+        ep: { episode_number: 1, name: "Анги 1", overview: "", air_date: "2024-01-01" },
+        itemId: 999999,
+        selectedSeason: 1,
+        epPct: 0,
+        epWatched: false,
+        playing: false,
+        selectedEpNumber: null,
+        downloadsByEpisodeKey: new Map(),
+        restricted: false,
+        isVip: false,
+        isSecretContent: true,
+        onPlay: () => {},
+        onContextMenu: () => {},
+        onGoToDownloads: () => {},
+      }),
+    );
+    expect(secretEpHtml).toContain("episode-vip-pill--secret");
+    expect(secretEpHtml).toContain("Secret");
+
+    // VipModal supports opening directly on the Secret tab
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(
+        AuthProvider,
+        null,
+        React.createElement(VipModal, {
+          initialTab: "secret",
+          onClose: () => {},
+        }),
+      ),
+    );
+    expect(modalHtml).toContain("SECRET (18+)");
   });
 });

@@ -6,23 +6,18 @@ import {
   DownloadsQueueIcon,
   HomeIcon,
   BookmarkIcon,
-  SettingsIcon,
   CrownIcon,
+  GemIcon,
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
+import {
+  NAV_CATEGORIES,
+  CategoryBottomSheet,
+  GridMenuIcon,
+} from "./MobileCategoryBar";
 
-export const NAV_CATEGORIES = [
-  { id: "all", label: "Нүүр" },
-  { id: "kdrama", label: "К-Драма" },
-  { id: "cdrama", label: "Хятад драма" },
-  { id: "jdrama", label: "Япон драма" },
-  { id: "movies", label: "Кино" },
-  { id: "series", label: "Цуврал" },
-  { id: "top10", label: "Шилдэг 10" },
-  { id: "hentai", label: "Хентай" },
-  { id: "adult", label: "18+ Порн" },
-];
+export { NAV_CATEGORIES };
 
 export default function Sidebar({
   page,
@@ -37,9 +32,11 @@ export default function Sidebar({
   onShowShortcuts,
   onOpenAuth,
   onOpenVip,
+  vipModalOpen = false,
 }) {
   const { user, profile, isVip, vipDaysLeft, isAdmin, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [catSheetOpen, setCatSheetOpen] = useState(false);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -305,6 +302,17 @@ export default function Sidebar({
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  className="kat-user-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onNavigate("settings");
+                  }}
+                >
+                  <span>⚙️</span> Тохиргоо
+                </button>
+
                 <div className="kat-user-dropdown-sep" />
 
                 <button
@@ -335,8 +343,11 @@ export default function Sidebar({
       <nav className="kat-mobile-bottom-nav" aria-label="Гар утасны цэс">
         <button
           type="button"
-          className={`kat-bottom-tab${page === "home" ? " active" : ""}`}
-          onClick={() => handleCatClick("all")}
+          className={`kat-bottom-tab${page === "home" && activeCategory === "all" && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
+          onClick={() => {
+            setCatSheetOpen(false);
+            handleCatClick("all");
+          }}
         >
           <span className="kat-bottom-tab-icon">
             <HomeIcon />
@@ -346,19 +357,27 @@ export default function Sidebar({
 
         <button
           type="button"
-          className="kat-bottom-tab"
-          onClick={onSearch}
+          className={`kat-bottom-tab${catSheetOpen || (page === "home" && activeCategory !== "all" && !vipModalOpen) ? " active" : ""}`}
+          onClick={() => setCatSheetOpen((v) => !v)}
+          aria-haspopup="dialog"
+          aria-expanded={catSheetOpen}
         >
           <span className="kat-bottom-tab-icon">
-            <SearchIcon />
+            <GridMenuIcon size={20} />
+            {activeCategory !== "all" && (
+              <span className="kat-bottom-cat-dot" aria-hidden="true" />
+            )}
           </span>
-          <span>Хайлт</span>
+          <span>Ангилал</span>
         </button>
 
         <button
           type="button"
-          className={`kat-bottom-tab${page === "library" || page === "history" ? " active" : ""}`}
-          onClick={() => onNavigate("history")}
+          className={`kat-bottom-tab${(page === "library" || page === "history") && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
+          onClick={() => {
+            setCatSheetOpen(false);
+            onNavigate("history");
+          }}
         >
           <span className="kat-bottom-tab-icon">
             <BookmarkIcon />
@@ -372,8 +391,11 @@ export default function Sidebar({
         {isAdmin && (
           <button
             type="button"
-            className={`kat-bottom-tab${page === "admin" ? " active" : ""}`}
-            onClick={() => onNavigate("admin")}
+            className={`kat-bottom-tab${page === "admin" && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
+            onClick={() => {
+              setCatSheetOpen(false);
+              onNavigate("admin");
+            }}
           >
             <span className="kat-bottom-tab-icon">
               <CrownIcon size={20} />
@@ -384,15 +406,31 @@ export default function Sidebar({
 
         <button
           type="button"
-          className={`kat-bottom-tab${page === "settings" ? " active" : ""}`}
-          onClick={() => onNavigate("settings")}
+          className={`kat-bottom-tab${vipModalOpen && !catSheetOpen ? " active" : ""}`}
+          onClick={() => {
+            setCatSheetOpen(false);
+            onOpenVip?.();
+          }}
         >
           <span className="kat-bottom-tab-icon">
-            <SettingsIcon />
+            <GemIcon size={20} />
+            {isVip && (
+              <span className="kat-bottom-vip-dot" aria-hidden="true" />
+            )}
           </span>
-          <span>Тохиргоо</span>
+          <span>Багц</span>
         </button>
       </nav>
+
+      <CategoryBottomSheet
+        open={catSheetOpen}
+        onClose={() => setCatSheetOpen(false)}
+        activeCategory={activeCategory}
+        onSelectCategory={(catId) => {
+          setCatSheetOpen(false);
+          handleCatClick(catId);
+        }}
+      />
     </>
   );
 }

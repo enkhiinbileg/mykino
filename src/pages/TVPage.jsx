@@ -111,6 +111,7 @@ import { getCurrentRouteFromLocation } from "../utils/router";
 import {
   getAdminItem,
   addOrUpdateAdminItem,
+  isAdultCatalogItem,
   isCatalogItemHidden,
   setAdminItemSiteVisibility,
 } from "../utils/adminCatalog";
@@ -505,7 +506,7 @@ export default function TVPage({
   onOpenVip,
   onOpenAuth,
 }) {
-  const { user, isVip, isAdmin, authLoading } = useAuth();
+  const { user, isVip, isSecretVip, isAdmin, authLoading } = useAuth();
   const initialUrlRoute = useMemo(() => {
     const r = getCurrentRouteFromLocation();
     return r.page === "tv" && Number(r.id) === Number(item.id) ? r : null;
@@ -1053,6 +1054,11 @@ export default function TVPage({
   const [adminOverride, setAdminOverride] = useState(() =>
     getAdminItem("tv", item.id),
   );
+  const isSecretContent = useMemo(
+    () => isAdultCatalogItem(adminOverride) || isAdultCatalogItem(item),
+    [adminOverride, item],
+  );
+  const hasWatchAccess = isSecretContent ? isSecretVip : isVip;
   const [cachedMeta, setCachedMeta] = useState(() =>
     getCachedMediaMetadata("tv", item.id),
   );
@@ -1523,7 +1529,7 @@ export default function TVPage({
       }
       autoSelectKeyRef.current = key;
       setSelectedEp(ep);
-      if (isVip && !restricted && !isUnreleased(ep.air_date)) {
+      if (hasWatchAccess && !restricted && !isUnreleased(ep.air_date)) {
         setPlaying(true);
       }
     }
@@ -1535,7 +1541,7 @@ export default function TVPage({
     epTranslations,
     epTranslationsLoaded,
     selectedSeason,
-    isVip,
+    hasWatchAccess,
     restricted,
   ]);
 
@@ -2627,10 +2633,10 @@ export default function TVPage({
   }, [playing, gamepadEnabled, playerSource]);
 
   useEffect(() => {
-    if (!authLoading && !isVip && playing) {
+    if (!authLoading && !hasWatchAccess && playing) {
       setPlaying(false);
     }
-  }, [authLoading, isVip, playing]);
+  }, [authLoading, hasWatchAccess, playing]);
 
   const handleToggleEpisodeVisibility = useCallback(
     async (ep) => {
@@ -2688,9 +2694,9 @@ export default function TVPage({
         return;
       }
       setSelectedEp(ep);
-      if (!isVip) {
+      if (!hasWatchAccess) {
         setPlaying(false);
-        onOpenVip?.();
+        onOpenVip?.(isSecretContent ? "secret" : "standard");
         return;
       }
       setM3u8Url(null);
@@ -2710,7 +2716,16 @@ export default function TVPage({
       });
       // d and selectedSeason are stable within a season view; onHistory is useCallback in App
     },
-    [isAdmin, epTranslations, isVip, onOpenVip, d, selectedSeason, onHistory],
+    [
+      isAdmin,
+      epTranslations,
+      hasWatchAccess,
+      isSecretContent,
+      onOpenVip,
+      d,
+      selectedSeason,
+      onHistory,
+    ],
   );
 
   const nextEp = useMemo(() => {
@@ -3007,12 +3022,25 @@ export default function TVPage({
                     >
                       🔒 Хязгаарлагдсан
                     </button>
-                  ) : !isVip ? (
+                  ) : !hasWatchAccess ? (
                     <button
                       className="btn btn-primary"
-                      onClick={() => onOpenVip?.()}
+                      onClick={() =>
+                        onOpenVip?.(isSecretContent ? "secret" : "standard")
+                      }
+                      style={
+                        isSecretContent
+                          ? {
+                              background:
+                                "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                              border: "none",
+                            }
+                          : undefined
+                      }
                     >
-                      👑 VIP Эрхээр Үзэх
+                      {isSecretContent
+                        ? "🔥 Secret Эрхээр Үзэх"
+                        : "👑 VIP Эрхээр Үзэх"}
                     </button>
                   ) : !isAdmin &&
                     !loadingSeason &&
@@ -3361,25 +3389,49 @@ export default function TVPage({
             </div>
           </div>
 
-          {!isVip && !restricted && (
+          {!hasWatchAccess && !restricted && (
             <div className="section">
-              <div className="vip-player-gate">
-                <div className="vip-player-gate-icon">👑</div>
+              <div
+                className={`vip-player-gate${isSecretContent ? " vip-player-gate--secret" : ""}`}
+              >
+                <div className="vip-player-gate-icon">
+                  {isSecretContent ? "🔥" : "👑"}
+                </div>
                 <div className="vip-player-gate-title">
                   {selectedEp
-                    ? `${selectedSeason}-р бүлэг · ${selectedEp.episode_number}-р анги — VIP Эрх Шаардлагатай`
-                    : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
+                    ? `${selectedSeason}-р бүлэг · ${selectedEp.episode_number}-р анги — ${
+                        isSecretContent
+                          ? "Secret (18+) Эрх Шаардлагатай"
+                          : "VIP Эрх Шаардлагатай"
+                      }`
+                    : isSecretContent
+                      ? "Secret (18+) Эрхтэй Хэрэглэгчид Үзэх Боломжтой"
+                      : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
                 </div>
                 <div className="vip-player-gate-desc">
-                  Олон ангит драма болон кинонуудыг өндөр чанартай, монгол хадмалтайгаар
-                  шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү.
+                  {isSecretContent
+                    ? isVip
+                      ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
+                      : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                    : "Олон ангит драма болон кинонуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
                 </div>
                 <div className="vip-player-gate-actions">
                   <button
                     className="btn btn-primary"
-                    onClick={() => onOpenVip?.()}
+                    onClick={() =>
+                      onOpenVip?.(isSecretContent ? "secret" : "standard")
+                    }
+                    style={
+                      isSecretContent
+                        ? {
+                            background:
+                              "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                            border: "none",
+                          }
+                        : undefined
+                    }
                   >
-                    👑 VIP Эрх Авах
+                    {isSecretContent ? "🔥 Secret Багц Авах" : "👑 VIP Эрх Авах"}
                   </button>
                   {!user && (
                     <button
@@ -3394,7 +3446,7 @@ export default function TVPage({
             </div>
           )}
 
-          {isVip && playing && selectedEp && (() => {
+          {hasWatchAccess && playing && selectedEp && (() => {
             const curEpIdx = playableSeasonEpisodes.findIndex(
               (e) => e.episode_number === selectedEp.episode_number,
             );
@@ -4449,11 +4501,12 @@ export default function TVPage({
                         selectedSeason={selectedSeason}
                         epPct={progress[pk] || 0}
                         epWatched={!!watched?.[pk]}
-                        playing={isVip && playing}
+                        playing={hasWatchAccess && playing}
                         selectedEpNumber={selectedEp?.episode_number}
                         downloadsByEpisodeKey={downloadsByEpisodeKey}
                         restricted={restricted}
-                        isVip={isVip}
+                        isVip={hasWatchAccess}
+                        isSecretContent={isSecretContent}
                         isAdmin={isAdmin}
                         isHidden={epHidden}
                         hasMnSub={epHasMnSub}
@@ -4665,6 +4718,7 @@ export const EpisodeCard = memo(function EpisodeCard({
   downloadsByEpisodeKey,
   restricted,
   isVip,
+  isSecretContent = false,
   isAdmin = false,
   isHidden = false,
   hasMnSub = false,
@@ -4736,7 +4790,11 @@ export const EpisodeCard = memo(function EpisodeCard({
             Тоглож байна
           </div>
         ) : !isVip ? (
-          <div className="episode-vip-pill">👑 VIP</div>
+          <div
+            className={`episode-vip-pill${isSecretContent ? " episode-vip-pill--secret" : ""}`}
+          >
+            {isSecretContent ? "🔥 Secret" : "👑 VIP"}
+          </div>
         ) : (
           <div className="episode-thumb-play">
             <PlayIcon />
