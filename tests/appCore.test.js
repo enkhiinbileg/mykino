@@ -12,8 +12,10 @@ vi.mock("../src/utils/supabase.js", async (importOriginal) => {
 import {
   parseRoutePath,
   routeToPath,
+  syncBrowserUrl,
   fetchMediaItemForRoute,
 } from "../src/utils/router.js";
+import { getAuthRedirectUrl } from "../src/utils/auth.jsx";
 import {
   ADMIN_CATEGORIES,
   HIDDEN_CATEGORY_MARKER,
@@ -190,6 +192,43 @@ describe("router utilities", () => {
         episode: { season: 2, episode: 4 },
       }),
     ).toBe("/tv/1399?s=2&e=4");
+  });
+
+  it("normalizes OAuth redirect URLs with a trailing slash for Supabase allowlists", () => {
+    expect(getAuthRedirectUrl({ origin: "https://www.mykino.site" })).toBe(
+      "https://www.mykino.site/",
+    );
+    expect(getAuthRedirectUrl({ origin: "https://mykino.site/" })).toBe(
+      "https://mykino.site/",
+    );
+    expect(getAuthRedirectUrl({ origin: "http://localhost:3000" })).toBe(
+      "http://localhost:3000/",
+    );
+    expect(getAuthRedirectUrl({ origin: "null" })).toBeUndefined();
+    expect(getAuthRedirectUrl({ origin: "file://" })).toBeUndefined();
+  });
+
+  it("preserves Supabase OAuth ?code= and #access_token= params in syncBrowserUrl", () => {
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+
+    window.history.replaceState(null, "", "/?code=pkce_test_123");
+    pushSpy.mockClear();
+    replaceSpy.mockClear();
+    syncBrowserUrl({ page: "home", category: "all" });
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    window.history.replaceState(null, "", "/#access_token=abc&refresh_token=def");
+    pushSpy.mockClear();
+    replaceSpy.mockClear();
+    syncBrowserUrl({ page: "library" });
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    window.history.replaceState(null, "", "/");
+    pushSpy.mockRestore();
+    replaceSpy.mockRestore();
   });
 });
 

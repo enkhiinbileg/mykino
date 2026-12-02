@@ -17,6 +17,16 @@ export function isOwnerEmail(email = "") {
   return OWNER_EMAILS.has(String(email || "").trim().toLowerCase());
 }
 
+export function getAuthRedirectUrl(
+  loc = typeof window !== "undefined" ? window.location : null,
+) {
+  const origin = String(loc?.origin || "").trim();
+  if (!origin || origin === "null" || !/^https?:\/\//i.test(origin)) {
+    return undefined;
+  }
+  return origin.endsWith("/") ? origin : `${origin}/`;
+}
+
 export function isSecretPlan(plan) {
   if (!plan) return false;
   if (plan.is_nsfw) return true;
@@ -345,7 +355,7 @@ export function AuthProvider({ children }) {
         typeof window.electron?.openOAuthWindow === "function";
 
       if (isElectronPopup) {
-        const redirectTo = "http://localhost:3000";
+        const redirectTo = "http://localhost:3000/";
         const { data, error } = await sb.auth.signInWithOAuth({
           provider: "google",
           options: {
@@ -368,7 +378,7 @@ export function AuthProvider({ children }) {
 
         const popupRes = await window.electron.openOAuthWindow({
           url: data.url,
-          redirectPrefix: redirectTo,
+          redirectPrefix: "http://localhost:3000",
         });
 
         if (!popupRes?.ok) {
@@ -433,12 +443,11 @@ export function AuthProvider({ children }) {
       }
 
       // Standard Web Browser OAuth redirect
-      const redirectTo =
-        typeof window !== "undefined" ? window.location.origin : undefined;
+      const redirectTo = getAuthRedirectUrl();
       const { error } = await sb.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo,
+          ...(redirectTo ? { redirectTo } : {}),
           queryParams: {
             prompt: "select_account",
           },
@@ -493,10 +502,12 @@ export function AuthProvider({ children }) {
             .replace(/[^a-z0-9_]/g, "") ||
           `${cleanEmail.split("@")[0].toLowerCase().replace(/[^a-z0-9_]/g, "")}_${String(Date.now()).slice(-4)}`;
 
+        const emailRedirectTo = getAuthRedirectUrl();
         const { data, error } = await sb.auth.signUp({
           email: cleanEmail,
           password,
           options: {
+            ...(emailRedirectTo ? { emailRedirectTo } : {}),
             data: {
               full_name: cleanName,
               username: cleanUsername,
@@ -529,10 +540,9 @@ export function AuthProvider({ children }) {
     const sb = getSupabase();
     if (!sb) return { ok: false, error: "Supabase холболт алга байна." };
     try {
-      const redirectTo =
-        typeof window !== "undefined" ? window.location.origin : undefined;
+      const redirectTo = getAuthRedirectUrl();
       const { error } = await sb.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo,
+        ...(redirectTo ? { redirectTo } : {}),
       });
       if (error) {
         return { ok: false, error: translateAuthError(error.message) };
@@ -726,6 +736,132 @@ export async function fetchPricingPlans() {
   }
 }
 
+function createPlanUuid() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export async function adminSavePricingPlan(plan) {
+  const sb = getSupabase();
+  if (!sb) {
+    return { ok: false, error: "Supabase холболт тохируулаагүй байна." };
+  }
+  const rawId = String(plan?.id || "").trim();
+  const title = String(plan?.title || "").trim();
+  const price = Math.round(Number(plan?.price) || 0);
+  const durationValue = Math.max(1, Math.round(Number(plan?.duration_value) || 1));
+  const durationUnit = ["days", "months", "years"].includes(plan?.duration_unit)
+    ? plan.duration_unit
+    : "months";
+  const features = Array.isArray(plan?.features)
+    ? plan.features.map((f) => String(f || "").trim()).filter(Boolean)
+    : String(plan?.features || "")
+        .split(/\r?\n/)
+        .map((f) => f.trim())
+        .filter(Boolean);
+
+  if (!title) {
+    return { ok: false, error: "Багцын нэр заавал шаардлагатай." };
+  }
+  if (price < 100) {
+    return { ok: false, error: "Багцын үнэ хамгийн багадаа 100₮ байх ёстой." };
+  }
+
+  const effectiveId = rawId || createPlanUuid();
+  const isNsfw = Boolean(plan?.is_nsfw);
+  const baseRow = {
+    id: effectiveId,
+    title,
+    price,
+    duration_value: durationValue,
+    duration_unit: durationUnit,
+    features,
+    is_recommended: Boolean(plan?.is_recommended),
+    order_index: Number.isFinite(Number(plan?.order_index))
+      ? Math.round(Number(plan.order_index))
+      : 0,
+  };
+
+  async function tryUpsert(rowPayload) {
+    return sb
+      .from("streambert_pricing_plans")
+      .upsert(rowPayload, { onConflict: "id" })
+      .select("*")
+      .maybeSingle();
+  }
+
+  try {
+    let payload = { ...baseRow, is_nsfw: isNsfw };
+    let { data, error } = await tryUpsert(payload);
+
+    // Gracefully fall back if DB table does not have `is_nsfw` column yet
+    if (error && /is_nsfw/i.test(String(error.message || ""))) {
+      const safeTitle =
+        isNsfw && !/(secret|nsfw|18\+)/i.test(title)
+          ? `${title} Secret`
+          : title;
+      payload = { ...baseRow, title: safeTitle };
+      ({ data, error } = await tryUpsert(payload));
+    }
+
+    // Gracefully convert fallback slug IDs (e.g. "kat-secret-1m") when DB `id` column is uuid
+    if (
+      error &&
+      (error.code === "22P02" || /invalid input syntax for type uuid/i.test(String(error.message || "")))
+    ) {
+      payload = { ...payload, id: createPlanUuid() };
+      ({ data, error } = await tryUpsert(payload));
+    }
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("streambert:pricing-plans-changed"));
+    }
+    return { ok: true, plan: data || payload };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Багц хадгалахад алдаа гарлаа." };
+  }
+}
+
+export async function adminDeletePricingPlan(planId) {
+  const sb = getSupabase();
+  if (!sb || !planId) {
+    return { ok: false, error: "Багц олдсонгүй." };
+  }
+  try {
+    const { error } = await sb
+      .from("streambert_pricing_plans")
+      .delete()
+      .eq("id", planId);
+    if (error) {
+      if (
+        error.code === "22P02" ||
+        /invalid input syntax for type uuid/i.test(String(error.message || ""))
+      ) {
+        return {
+          ok: false,
+          error: "Энэ нь өгөгдмөл багц тул эхлээд хадгалаад дараа нь устгах боломжтой.",
+        };
+      }
+      return { ok: false, error: error.message };
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("streambert:pricing-plans-changed"));
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Багц устгахад алдаа гарлаа." };
+  }
+}
+
 export async function fetchUserPayments(userId) {
   const sb = getSupabase();
   if (!sb || !userId) return [];
@@ -776,11 +912,35 @@ export async function fetchUserPayments(userId) {
   }
 }
 
+async function getFreshAccessToken(sb) {
+  if (!sb) return "";
+  try {
+    const { data } = await sb.auth.getSession();
+    let session = data?.session || null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!session?.access_token || (session.expires_at && session.expires_at - nowSec < 60)) {
+      const refreshed = await sb.auth.refreshSession().catch(() => null);
+      if (refreshed?.data?.session?.access_token) {
+        session = refreshed.data.session;
+      }
+    }
+    return session?.access_token || "";
+  } catch {
+    return "";
+  }
+}
+
 async function callLocalQpayApi(endpoint, payload, sb) {
   try {
-    const headers = sb
-      ? await getSupabaseAuthHeaders({ "Content-Type": "application/json" })
-      : { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json" };
+    if (sb) {
+      const token = await getFreshAccessToken(sb);
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      } else {
+        Object.assign(headers, await getSupabaseAuthHeaders());
+      }
+    }
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -837,6 +997,11 @@ export async function validatePromoCode(code, planPrice) {
 
 export async function checkQpayStatus() {
   const sb = getSupabase();
+  const localRes = await callLocalQpayApi("/api/qpay/status", {}, null);
+  if (localRes?.configured) {
+    return localRes;
+  }
+
   if (sb) {
     try {
       const { data, error } = await sb.functions.invoke("qpay", {
@@ -848,11 +1013,7 @@ export async function checkQpayStatus() {
     } catch {}
   }
 
-  const localRes = await callLocalQpayApi("/api/qpay/status", {}, sb);
-  if (localRes?.configured) {
-    return localRes;
-  }
-  return { ok: true, configured: false };
+  return localRes || { ok: true, configured: false };
 }
 
 export async function createQpayInvoice(planId, promoCode = "") {
@@ -861,14 +1022,24 @@ export async function createQpayInvoice(planId, promoCode = "") {
     return { ok: false, error: "Supabase холболт тохируулаагүй байна." };
   }
   const cleanPromo = String(promoCode || "").trim().toUpperCase();
+  const apiPayload = cleanPromo ? { planId, promoCode: cleanPromo } : { planId };
+
+  // Prefer same-origin /api/qpay/create (Vercel Serverless & Vite Dev)
+  const localData = await callLocalQpayApi("/api/qpay/create", apiPayload, sb);
+  if (localData && (localData.ok || !localData.notConfigured)) {
+    return localData;
+  }
+
+  // Fallback to Supabase Edge Function (e.g. packaged Electron app)
   const reqBody = cleanPromo
     ? { action: "create_invoice", planId, promoCode: cleanPromo }
     : { action: "create_invoice", planId };
-
   let edgeErrBody = null;
   try {
+    const token = await getFreshAccessToken(sb);
     const { data, error } = await sb.functions.invoke("qpay", {
       body: reqBody,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!error && data?.ok) {
       return data;
@@ -882,17 +1053,11 @@ export async function createQpayInvoice(planId, promoCode = "") {
     }
   } catch {}
 
-  if (!edgeErrBody || edgeErrBody.notConfigured) {
-    const localData = await callLocalQpayApi(
-      "/api/qpay/create",
-      cleanPromo ? { planId, promoCode: cleanPromo } : { planId },
-      sb,
-    );
-    if (localData) return localData;
+  if (edgeErrBody && edgeErrBody.code !== "NOT_FOUND") {
+    return edgeErrBody;
   }
-
   return (
-    edgeErrBody || {
+    localData || {
       ok: false,
       error: "QPay нэхэмжлэх үүсгэж чадсангүй.",
     }
@@ -903,10 +1068,21 @@ export async function checkQpayPayment({ paymentId, qpayInvoiceId }) {
   const sb = getSupabase();
   if (!sb) return { ok: false, paid: false, error: "Supabase холболт алга." };
 
+  const localData = await callLocalQpayApi(
+    "/api/qpay/check",
+    { paymentId, qpayInvoiceId },
+    sb,
+  );
+  if (localData && (localData.ok || !localData.notConfigured)) {
+    return localData;
+  }
+
   let edgeErrBody = null;
   try {
+    const token = await getFreshAccessToken(sb);
     const { data, error } = await sb.functions.invoke("qpay", {
       body: { action: "check_payment", paymentId, qpayInvoiceId },
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!error && data?.ok) {
       return data;
@@ -920,17 +1096,11 @@ export async function checkQpayPayment({ paymentId, qpayInvoiceId }) {
     }
   } catch {}
 
-  if (!edgeErrBody || edgeErrBody.notConfigured) {
-    const localData = await callLocalQpayApi(
-      "/api/qpay/check",
-      { paymentId, qpayInvoiceId },
-      sb,
-    );
-    if (localData) return localData;
+  if (edgeErrBody && edgeErrBody.code !== "NOT_FOUND") {
+    return edgeErrBody;
   }
-
   return (
-    edgeErrBody || {
+    localData || {
       ok: false,
       paid: false,
       error: "QPay төлбөр шалгахад алдаа гарлаа.",

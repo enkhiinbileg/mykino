@@ -128,10 +128,14 @@ export function syncBrowserUrl(routeOpts, { replace = false } = {}) {
 
   const current = `${window.location.pathname}${window.location.search}`;
   // Preserve Supabase OAuth / recovery tokens in hash/search until Auth SDK reads them
+  const searchParams = new URLSearchParams(window.location.search);
+  const hasAuthHash =
+    window.location.hash.includes("access_token=") ||
+    window.location.hash.includes("refresh_token=") ||
+    window.location.hash.includes("type=recovery");
   if (
-    current === "/" &&
-    (window.location.hash.includes("access_token=") ||
-      window.location.search.includes("code="))
+    window.location.pathname === "/" &&
+    (hasAuthHash || searchParams.has("code"))
   ) {
     return;
   }

@@ -148,15 +148,19 @@ export default function VipModal({
       }
     });
 
+    const reloadPlans = () => {
+      fetchPricingPlans()
+        .then((list) => {
+          if (!mounted) return;
+          setPlans(list);
+        })
+        .finally(() => {
+          if (mounted) setLoadingPlans(false);
+        });
+    };
     setLoadingPlans(true);
-    fetchPricingPlans()
-      .then((list) => {
-        if (!mounted) return;
-        setPlans(list);
-      })
-      .finally(() => {
-        if (mounted) setLoadingPlans(false);
-      });
+    reloadPlans();
+    window.addEventListener("streambert:pricing-plans-changed", reloadPlans);
 
     if (user?.id) {
       fetchUserPayments(user.id).then((rows) => {
@@ -170,6 +174,7 @@ export default function VipModal({
         "streambert:vip-bank-config-changed",
         onBankChange,
       );
+      window.removeEventListener("streambert:pricing-plans-changed", reloadPlans);
     };
   }, [user?.id]);
 

@@ -475,18 +475,19 @@ Deno.serve(async (req: Request) => {
   if (!authHeader.startsWith("Bearer ")) {
     return jsonResponse({ ok: false, error: "Нэвтрэх шаардлагатай." }, 401);
   }
+  const jwt = authHeader.slice(7).trim();
+  if (!jwt) {
+    return jsonResponse({ ok: false, error: "Нэвтрэх шаардлагатай." }, 401);
+  }
 
-  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: authHeader } },
-  });
   const {
     data: { user },
     error: authErr,
-  } = await userClient.auth.getUser();
+  } = await adminDb.auth.getUser(jwt);
 
   if (authErr || !user) {
     return jsonResponse(
-      { ok: false, error: "Хэрэглэгчийн эрх баталгаажсангүй." },
+      { ok: false, error: "Нэвтрэлтийн хугацаа дууссан байна. Дахин нэвтэрнэ үү." },
       401,
     );
   }

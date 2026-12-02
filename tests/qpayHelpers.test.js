@@ -190,3 +190,47 @@ describe("applyPromoToPlan", () => {
     });
   });
 });
+
+describe("api/_shared/qpay runtime config", () => {
+  it("detects Supabase project ref mismatch between VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY", async () => {
+    const mod = await import("../api/_shared/qpay.js");
+    const qpay = mod.default || mod;
+    const makeJwt = (ref) => {
+      const h = Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify({ ref, role: "service_role" })).toString("base64url");
+      return `${h}.${p}.sig`;
+    };
+
+    const mismatch = qpay.getQpayRuntimeConfig({
+      VITE_SUPABASE_URL: "https://lbyvrpbvgfpffjrioppf.supabase.co",
+      SUPABASE_URL: "https://jtlwllzaxscxqtcoqpll.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: makeJwt("jtlwllzaxscxqtcoqpll"),
+      QPAY_CLIENT_ID: "cid",
+      QPAY_CLIENT_SECRET: "sec",
+      QPAY_INVOICE_CODE: "INV",
+    });
+    expect(mismatch.supabaseUrl).toBe("https://lbyvrpbvgfpffjrioppf.supabase.co");
+    expect(mismatch.projectMismatch).toBe(true);
+
+    const matched = qpay.getQpayRuntimeConfig({
+      VITE_SUPABASE_URL: "https://lbyvrpbvgfpffjrioppf.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: makeJwt("lbyvrpbvgfpffjrioppf"),
+      QPAY_CLIENT_ID: "cid",
+      QPAY_CLIENT_SECRET: "sec",
+      QPAY_INVOICE_CODE: "INV",
+    });
+    expect(matched.projectMismatch).toBe(false);
+    expect(matched.configured).toBe(true);
+    expect(qpay.FALLBACK_PLANS["kat-secret-1m"]?.is_nsfw).toBe(true);
+
+    const opaqueSecret = qpay.getQpayRuntimeConfig({
+      VITE_SUPABASE_URL: "https://lbyvrpbvgfpffjrioppf.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: "sb_secret_example_opaque_key",
+      QPAY_CLIENT_ID: "cid",
+      QPAY_CLIENT_SECRET: "sec",
+      QPAY_INVOICE_CODE: "INV",
+    });
+    expect(opaqueSecret.projectMismatch).toBe(false);
+    expect(opaqueSecret.configured).toBe(true);
+  });
+});

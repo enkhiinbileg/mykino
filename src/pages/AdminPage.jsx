@@ -16,6 +16,7 @@ import {
 } from "../utils/supabase";
 import GeminiKeyManagerPanel from "../components/GeminiKeyManagerPanel";
 import AdminOpsTab from "../components/AdminOpsTab";
+import AdminPlansTab from "../components/AdminPlansTab";
 import AdminAddTab from "../components/AdminAddTab";
 import AdminCatalogTab from "../components/AdminCatalogTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
@@ -782,6 +783,7 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               {[
                 { id: "users", label: "👥 Хэрэглэгчид & Эрх олгох" },
+                { id: "plans", label: "💎 Багц & Үнэ засах" },
                 {
                   id: "history",
                   label: `📜 Эрх олгосон түүх (${grantHistory.length})`,
@@ -2263,6 +2265,16 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
                 </div>
               )}
             </div>
+          )}
+
+          {/* ── TAB 2B: PRICING PLANS & PRICE EDITOR ── */}
+          {vipSubTab === "plans" && (
+            <AdminPlansTab
+              onToast={showToast}
+              onPlansUpdated={(list) => {
+                if (Array.isArray(list)) setVipPlans(list);
+              }}
+            />
           )}
 
           {/* ── TAB 3: BANK & PAYMENT SETTINGS (SYNCED TO SUPABASE) ── */}
