@@ -16,6 +16,7 @@ const {
   handleQpayCheck,
   handleQpayCallback,
 } = requireCjs("./api/_shared/qpay.js");
+const { handleSubtitleVtt } = requireCjs("./api/subtitles/vtt.js");
 
 function srtToVtt(srtText) {
   const normalized = (srtText || "")
@@ -948,6 +949,24 @@ function qpayServerPlugin(env) {
 
   const attachMiddlewares = (server) => {
     server.middlewares.use(async (req, res, next) => {
+      if (req.url && req.url.split("?")[0] === "/api/subtitles/vtt") {
+        const adaptedRes = {
+          setHeader: (k, v) => res.setHeader(k, v),
+          status(code) {
+            res.statusCode = code;
+            return adaptedRes;
+          },
+          end(body) {
+            res.end(body);
+          },
+        };
+        return handleSubtitleVtt(
+          { method: req.method, url: req.url, headers: req.headers },
+          adaptedRes,
+          mergedEnv,
+        );
+      }
+
       if (!req.url || !req.url.startsWith("/api/qpay/")) {
         return next();
       }

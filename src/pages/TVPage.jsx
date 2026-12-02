@@ -3757,6 +3757,8 @@ export default function TVPage({
                     src={customVideoUrl}
                     poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
                     initialPct={progress[currentProgressKey] || 0}
+                    subKey={`tv_${item.id}_s${selectedSeason}e${selectedEp.episode_number}`}
+                    subEnabled={Boolean(hasMnSub && mnSubEnabled)}
                     suppressNativeSubtitles={hasMnSub && mnSubEnabled}
                     playerWrapRef={playerWrapRef}
                     setPlayerFullscreen={setPlayerFullscreen}

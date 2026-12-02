@@ -2039,6 +2039,8 @@ export default function MoviePage({
                 src={customVideoUrl}
                 poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
                 initialPct={pct}
+                subKey={`movie_${item.id}`}
+                subEnabled={Boolean(hasMnSub && mnSubEnabled)}
                 suppressNativeSubtitles={hasMnSub && mnSubEnabled}
                 playerWrapRef={playerWrapRef}
                 setPlayerFullscreen={setPlayerFullscreen}

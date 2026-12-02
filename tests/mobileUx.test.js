@@ -447,4 +447,88 @@ describe("Mobile UX/UI components", () => {
     );
     expect(modalHtml).toContain("SECRET (18+)");
   });
+
+  it("converts SRT subtitles cleanly to WebVTT for native iOS fullscreen tracks", async () => {
+    const mod = await import("../api/subtitles/vtt.js");
+    const convertSrtToWebVtt = mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
+    const vtt = convertSrtToWebVtt(
+      "\uFEFF1\r\n00:00:36,200 --> 00:00:39,500\r\n{\\an8}Хөөе, та хоёр нэг л сэжигтэй байх чинь?\r\n",
+    );
+    expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(vtt).toContain("00:00:36.200 --> 00:00:39.500");
+    expect(vtt).toContain("Хөөе, та хоёр нэг л сэжигтэй байх чинь?");
+    expect(vtt).not.toContain("{\\an8}");
+  });
+
+  it("uses iPhone native webkitEnterFullscreen when div.requestFullscreen is absent, and auto-rotates CSS landscape fallback on portrait phones", async () => {
+    const {
+      toggleContainerFullscreen,
+      exitAnyFullscreen,
+    } = await import("../src/utils/playerFullscreen.js");
+
+    // 1. iPhone native video fullscreen path
+    const beforeNative = vi.fn();
+    const enterNativeVideoFs = vi.fn();
+    const wrapNoDivFs = document.createElement("div");
+    wrapNoDivFs.requestFullscreen = undefined;
+    wrapNoDivFs.webkitRequestFullscreen = undefined;
+    const mockVideo = {
+      readyState: 2,
+      webkitDisplayingFullscreen: false,
+      webkitEnterFullscreen: enterNativeVideoFs,
+    };
+
+    const entered = toggleContainerFullscreen({
+      wrapEl: wrapNoDivFs,
+      videoEl: mockVideo,
+      isCssFullscreen: false,
+      setCssFullscreen: vi.fn(),
+      onBeforeNativeVideoFullscreen: beforeNative,
+    });
+    expect(entered).toBe(true);
+    expect(beforeNative).toHaveBeenCalledTimes(1);
+    expect(enterNativeVideoFs).toHaveBeenCalledTimes(1);
+
+    // 2. Portrait phone CSS 90deg auto-rotated landscape fallback (when preferCssLandscape or iframe embed)
+    const origMatchMedia = window.matchMedia;
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true });
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+
+    try {
+      const setCss = vi.fn();
+      toggleContainerFullscreen({
+        wrapEl: wrapNoDivFs,
+        videoEl: mockVideo,
+        isCssFullscreen: false,
+        setCssFullscreen: setCss,
+        preferCssLandscape: true,
+      });
+      expect(setCss).toHaveBeenCalledWith(true);
+      expect(document.documentElement.getAttribute("data-player-fullscreen")).toBe("1");
+      expect(document.documentElement.getAttribute("data-player-rotated")).toBe("1");
+
+      exitAnyFullscreen(setCss);
+      expect(document.documentElement.getAttribute("data-player-fullscreen")).toBeNull();
+      expect(document.documentElement.getAttribute("data-player-rotated")).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+      Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+    }
+
+    // 3. NativeHlsPlayer renders same-origin WebVTT <track> when subKey & subEnabled are set
+    const htmlWithTrack = renderToStaticMarkup(
+      React.createElement(NativeHlsPlayer, {
+        src: "https://example.com/video.mp4",
+        subKey: "tv_12345_s1e1",
+        subEnabled: true,
+        playerWrapRef: { current: null },
+      }),
+    );
+    expect(htmlWithTrack).toContain("/api/subtitles/vtt?key=tv_12345_s1e1");
+    expect(htmlWithTrack).toContain('srcLang="mn"');
+  });
 });

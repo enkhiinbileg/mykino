@@ -3,6 +3,10 @@ import Hls from "hls.js";
 import {
   getFullscreenElement,
   toggleContainerFullscreen,
+  canUseNativeElementFullscreen,
+  isTouchMobileDevice,
+  isCssRotatedLandscape,
+  tryLockMobileLandscape,
 } from "../utils/playerFullscreen";
 import {
   PlayIcon,
@@ -76,6 +80,8 @@ export default function NativeHlsPlayer({
   src,
   poster = "",
   initialPct = 0,
+  subKey = "",
+  subEnabled = false,
   suppressNativeSubtitles = true,
   playerWrapRef = null,
   setPlayerFullscreen = null,
@@ -86,7 +92,9 @@ export default function NativeHlsPlayer({
   onFallbackToServer,
 }) {
   const videoRef = useRef(null);
+  const mnTrackRef = useRef(null);
   const hlsRef = useRef(null);
+  const nativeVideoFsRef = useRef(false);
   const restoredPosRef = useRef(false);
   const hideUiTimerRef = useRef(null);
   const seekBadgeTimerRef = useRef(null);
@@ -98,6 +106,13 @@ export default function NativeHlsPlayer({
   onPlaybackSyncRef.current = onPlaybackSync;
   const suppressNativeSubtitlesRef = useRef(suppressNativeSubtitles);
   suppressNativeSubtitlesRef.current = suppressNativeSubtitles;
+  const subEnabledRef = useRef(subEnabled);
+  subEnabledRef.current = subEnabled;
+
+  const nativeVttUrl =
+    subKey && subEnabled
+      ? `/api/subtitles/vtt?key=${encodeURIComponent(subKey)}`
+      : "";
 
   const [paused, setPaused] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -113,17 +128,64 @@ export default function NativeHlsPlayer({
   const [streamError, setStreamError] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const syncVideoTextTracks = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      const tracks = video.textTracks;
+      if (!tracks) return;
+      const mnTrackObj = mnTrackRef.current?.track || null;
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i];
+        const isMn =
+          (mnTrackObj && t === mnTrackObj) ||
+          t.language === "mn" ||
+          t.label === "Монгол";
+        if (isMn) {
+          const desired = !subEnabledRef.current
+            ? "disabled"
+            : nativeVideoFsRef.current
+              ? "showing"
+              : "hidden";
+          if (t.mode !== desired) t.mode = desired;
+        } else if (suppressNativeSubtitlesRef.current && t.mode !== "disabled") {
+          t.mode = "disabled";
+        }
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
+    const video = videoRef.current;
     const syncFs = () => {
       const nativeFs = Boolean(getFullscreenElement());
+      const videoFs = Boolean(
+        video?.webkitDisplayingFullscreen || nativeVideoFsRef.current,
+      );
       const cssFs =
         typeof document !== "undefined" &&
         document.documentElement.getAttribute("data-player-fullscreen") === "1";
-      setIsFullscreen(nativeFs || cssFs);
+      setIsFullscreen(nativeFs || videoFs || cssFs);
+      if (nativeFs && playerWrapRef?.current && getFullscreenElement() === playerWrapRef.current) {
+        tryLockMobileLandscape();
+      }
     };
+    const onWebkitBeginFs = () => {
+      nativeVideoFsRef.current = true;
+      syncVideoTextTracks();
+      syncFs();
+    };
+    const onWebkitEndFs = () => {
+      nativeVideoFsRef.current = false;
+      syncVideoTextTracks();
+      syncFs();
+    };
+
     syncFs();
     document.addEventListener("fullscreenchange", syncFs);
     document.addEventListener("webkitfullscreenchange", syncFs);
+    video?.addEventListener?.("webkitbeginfullscreen", onWebkitBeginFs);
+    video?.addEventListener?.("webkitendfullscreen", onWebkitEndFs);
     const mo =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver(syncFs)
@@ -131,15 +193,17 @@ export default function NativeHlsPlayer({
     if (mo && typeof document !== "undefined") {
       mo.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ["data-player-fullscreen"],
+        attributeFilter: ["data-player-fullscreen", "data-player-rotated"],
       });
     }
     return () => {
       document.removeEventListener("fullscreenchange", syncFs);
       document.removeEventListener("webkitfullscreenchange", syncFs);
+      video?.removeEventListener?.("webkitbeginfullscreen", onWebkitBeginFs);
+      video?.removeEventListener?.("webkitendfullscreen", onWebkitEndFs);
       mo?.disconnect();
     };
-  }, []);
+  }, [playerWrapRef, syncVideoTextTracks]);
 
   const revealUi = useCallback(() => {
     setUiVisible(true);
@@ -175,17 +239,7 @@ export default function NativeHlsPlayer({
       /\.m3u8(?:$|[?#])/i.test(src) || src.includes("/api/vidnest/m3u8");
 
     const disableVideoTextTracks = () => {
-      if (!suppressNativeSubtitlesRef.current) return;
-      try {
-        const tracks = video.textTracks;
-        if (tracks) {
-          for (let i = 0; i < tracks.length; i++) {
-            if (tracks[i].mode !== "disabled") {
-              tracks[i].mode = "disabled";
-            }
-          }
-        }
-      } catch {}
+      syncVideoTextTracks();
     };
 
     disableVideoTextTracks();
@@ -279,25 +333,16 @@ export default function NativeHlsPlayer({
     };
   }, [src]);
 
-  // Apply native subtitle suppression dynamically without tearing down the active video stream
+  // Apply native subtitle suppression & Mongolian track state dynamically without tearing down the video stream
   useEffect(() => {
-    if (!suppressNativeSubtitles) return;
-    const video = videoRef.current;
-    if (hlsRef.current) {
+    if (suppressNativeSubtitles && hlsRef.current) {
       try {
         hlsRef.current.subtitleDisplay = false;
         hlsRef.current.subtitleTrack = -1;
       } catch {}
     }
-    try {
-      const tracks = video?.textTracks;
-      if (tracks) {
-        for (let i = 0; i < tracks.length; i++) {
-          if (tracks[i].mode !== "disabled") tracks[i].mode = "disabled";
-        }
-      }
-    } catch {}
-  }, [suppressNativeSubtitles]);
+    syncVideoTextTracks();
+  }, [suppressNativeSubtitles, subEnabled, nativeVttUrl, syncVideoTextTracks]);
 
   useEffect(() => {
     return () => {
@@ -374,7 +419,9 @@ export default function NativeHlsPlayer({
   const handleSurfaceClick = (e) => {
     const now = Date.now();
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const relX = isCssRotatedLandscape()
+      ? (e.clientY - rect.top) / Math.max(1, rect.height)
+      : (e.clientX - rect.left) / Math.max(1, rect.width);
     const side = relX < 0.34 ? "left" : relX > 0.66 ? "right" : "center";
 
     if (
@@ -496,7 +543,18 @@ export default function NativeHlsPlayer({
           syncOverlay(e.currentTarget);
           onEnded?.();
         }}
-      />
+      >
+        {nativeVttUrl && (
+          <track
+            ref={mnTrackRef}
+            kind="subtitles"
+            srcLang="mn"
+            label="Монгол"
+            src={nativeVttUrl}
+            onLoad={syncVideoTextTracks}
+          />
+        )}
+      </video>
 
       <div className={`native-hls-top-scrim${hudVisible ? " visible" : ""}`} />
 
@@ -685,6 +743,45 @@ export default function NativeHlsPlayer({
                 <PipIcon size={16} />
               </button>
             )}
+            {playerWrapRef &&
+              isTouchMobileDevice() &&
+              !canUseNativeElementFullscreen(playerWrapRef.current) && (
+                <button
+                  type="button"
+                  className="native-hls-btn native-hls-btn--icon"
+                  onClick={() =>
+                    toggleContainerFullscreen({
+                      wrapEl: playerWrapRef.current,
+                      videoEl: videoRef.current,
+                      isCssFullscreen:
+                        typeof document !== "undefined" &&
+                        document.documentElement.getAttribute(
+                          "data-player-fullscreen",
+                        ) === "1",
+                      setCssFullscreen: setPlayerFullscreen,
+                      preferCssLandscape: true,
+                    })
+                  }
+                  title="Хэвтээ дэлгэцээр үзэх (Portrait Lock-той үед)"
+                  aria-label="Хэвтээ дэлгэц"
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="3" width="10" height="18" rx="2" transform="rotate(90 12 12)" />
+                    <path d="M16 4l2.5 2.5L16 9" />
+                    <path d="M18.5 6.5H14" />
+                  </svg>
+                </button>
+              )}
             {playerWrapRef && (
               <button
                 type="button"
@@ -692,12 +789,17 @@ export default function NativeHlsPlayer({
                 onClick={() =>
                   toggleContainerFullscreen({
                     wrapEl: playerWrapRef.current,
+                    videoEl: videoRef.current,
                     isCssFullscreen:
                       typeof document !== "undefined" &&
                       document.documentElement.getAttribute(
                         "data-player-fullscreen",
                       ) === "1",
                     setCssFullscreen: setPlayerFullscreen,
+                    onBeforeNativeVideoFullscreen: () => {
+                      nativeVideoFsRef.current = true;
+                      syncVideoTextTracks();
+                    },
                   })
                 }
                 title={isFullscreen ? "Жижгэрүүлэх" : "Бүтэн дэлгэц"}

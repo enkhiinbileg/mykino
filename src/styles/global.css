@@ -9989,3 +9989,89 @@ html[data-player-fullscreen="1"] body {
         bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
     }
 }
+
+/* ── Mobile CSS Fullscreen Scroll Lock & Auto-Rotated 90deg Landscape Mode ── */
+html[data-player-fullscreen="1"],
+html[data-player-fullscreen="1"] body {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+    background: #000 !important;
+}
+
+html[data-player-fullscreen="1"] .kat-navbar,
+html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
+    display: none !important;
+}
+
+@media (orientation: portrait) {
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen {
+        position: fixed !important;
+        top: 50% !important;
+        left: 50% !important;
+        right: auto !important;
+        bottom: auto !important;
+        inset: auto !important;
+        width: 100vh !important;
+        width: 100dvh !important;
+        height: 100vw !important;
+        max-width: none !important;
+        max-height: none !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        border: none !important;
+        z-index: 99999 !important;
+        background: #000 !important;
+        transform: translate(-50%, -50%) rotate(90deg) !important;
+        transform-origin: center center !important;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen iframe,
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .native-hls-player,
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .native-hls-video {
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .native-hls-controls {
+        padding: 16px max(18px, env(safe-area-inset-top, 0px)) 12px max(18px, env(safe-area-inset-bottom, 0px));
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .native-hls-desktop-only {
+        display: none !important;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-pause-overlay {
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: auto;
+        width: 100%;
+        max-width: 100%;
+        padding: 12px 24px 20px;
+        background: linear-gradient(
+            to bottom,
+            rgba(6, 6, 10, 0.9) 0%,
+            rgba(6, 6, 10, 0.45) 70%,
+            transparent 100%
+        );
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-pause-title {
+        font-size: 20px;
+        margin-bottom: 4px;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-pause-overview {
+        display: none;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-container {
+        bottom: 66px;
+    }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-container.mn-sub-container--controls-hidden {
+        bottom: 16px;
+    }
+}
