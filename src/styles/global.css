@@ -4764,6 +4764,116 @@ html[data-win-titlebar][data-maximized] .main {
     transform: translateY(-1px);
 }
 
+.kat-tier-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    border-radius: 999px;
+    font-family: var(--font-body);
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.1px;
+    white-space: nowrap;
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.kat-tier-pill--dual {
+    padding: 0 2px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.kat-tier-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+    transition: background 0.16s ease, opacity 0.16s ease;
+}
+
+.kat-tier-seg--vip {
+    color: #f5c518;
+}
+
+.kat-tier-seg--vip:hover {
+    background: rgba(245, 197, 24, 0.14);
+}
+
+.kat-tier-seg--secret {
+    color: #fb7185;
+}
+
+.kat-tier-seg--secret:hover {
+    background: rgba(244, 63, 94, 0.16);
+}
+
+.kat-tier-sep {
+    width: 1px;
+    height: 12px;
+    background: rgba(255, 255, 255, 0.15);
+    flex-shrink: 0;
+}
+
+.kat-tier-pill--vip {
+    gap: 4px;
+    padding: 0 10px;
+    cursor: pointer;
+    color: #f5c518;
+    background: rgba(245, 197, 24, 0.12);
+    border: 1px solid rgba(245, 197, 24, 0.34);
+}
+
+.kat-tier-pill--vip:hover {
+    background: rgba(245, 197, 24, 0.22);
+    border-color: rgba(245, 197, 24, 0.58);
+}
+
+.kat-tier-pill--secret {
+    gap: 4px;
+    padding: 0 10px;
+    cursor: pointer;
+    color: #fb7185;
+    background: rgba(244, 63, 94, 0.13);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+}
+
+.kat-tier-pill--secret:hover {
+    background: rgba(244, 63, 94, 0.22);
+    border-color: rgba(244, 63, 94, 0.6);
+}
+
+.kat-tier-pill--cta {
+    gap: 4px;
+    padding: 0 10px;
+    cursor: pointer;
+    color: var(--gold);
+    background: rgba(245, 197, 24, 0.1);
+    border: 1px solid rgba(245, 197, 24, 0.34);
+}
+
+.kat-tier-pill--cta:hover {
+    background: rgba(245, 197, 24, 0.2);
+    border-color: rgba(245, 197, 24, 0.6);
+}
+
+.kat-tier-ico {
+    font-size: 11px;
+    line-height: 1;
+}
+
+.kat-tier-compact {
+    display: none;
+}
+
 .kat-login-btn {
     display: inline-flex;
     align-items: center;
@@ -4899,6 +5009,19 @@ html[data-win-titlebar][data-maximized] .main {
     gap: 3px;
     background: linear-gradient(135deg, #f5c518, #ff8c00);
     color: #111;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    letter-spacing: 0.4px;
+}
+
+.kat-badge-secret {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: linear-gradient(135deg, #f43f5e, #be123c);
+    color: #fff;
     font-size: 10px;
     font-weight: 800;
     padding: 2px 7px;
@@ -5109,6 +5232,32 @@ html[data-win-titlebar][data-maximized] .main {
     line-height: 1.4;
 }
 
+.kat-vip-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(245, 197, 24, 0.22);
+}
+
+.kat-vip-section-head--secret {
+    border-bottom-color: rgba(244, 63, 94, 0.3);
+}
+
+.kat-vip-section-title {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
+}
+
+.kat-vip-section-sub {
+    font-size: 12px;
+    color: var(--text3);
+}
+
 .kat-vip-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -5137,6 +5286,21 @@ html[data-win-titlebar][data-maximized] .main {
     box-shadow: 0 8px 28px rgba(245, 197, 24, 0.12);
 }
 
+.kat-vip-card--secret {
+    border-color: rgba(244, 63, 94, 0.3);
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.06), var(--surface2));
+}
+
+.kat-vip-card--secret:hover {
+    border-color: rgba(244, 63, 94, 0.65);
+}
+
+.kat-vip-card--secret.recommended {
+    border-color: #f43f5e;
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.16), var(--surface2));
+    box-shadow: 0 8px 28px rgba(244, 63, 94, 0.18);
+}
+
 .kat-vip-popular {
     position: absolute;
     top: -10px;
@@ -5148,6 +5312,11 @@ html[data-win-titlebar][data-maximized] .main {
     padding: 3px 9px;
     border-radius: 999px;
     letter-spacing: 0.4px;
+}
+
+.kat-vip-popular--secret {
+    background: linear-gradient(135deg, #f43f5e, #be123c);
+    color: #fff;
 }
 
 .kat-vip-plan-title {
@@ -8427,6 +8596,40 @@ html[data-player-fullscreen="1"] body {
         min-height: 32px;
     }
 
+    .kat-tier-pill {
+        height: 26px;
+        font-size: 10.5px;
+    }
+
+    .kat-tier-pill--vip,
+    .kat-tier-pill--secret,
+    .kat-tier-pill--cta {
+        padding: 0 8px;
+        gap: 3px;
+    }
+
+    .kat-tier-seg {
+        height: 22px;
+        padding: 0 6px;
+        gap: 3px;
+    }
+
+    .kat-tier-ico {
+        font-size: 10px;
+    }
+
+    .kat-tier-sep {
+        height: 11px;
+    }
+
+    .kat-tier-full {
+        display: none;
+    }
+
+    .kat-tier-compact {
+        display: inline;
+    }
+
     .kat-user-pill {
         max-width: 132px;
         padding: 3px 10px 3px 3px;
@@ -9645,6 +9848,21 @@ html[data-player-fullscreen="1"] body {
     .kat-vip-nav-btn {
         padding: 5px 9px;
         font-size: 11px;
+    }
+
+    .kat-tier-pill {
+        height: 24px;
+        font-size: 10px;
+    }
+
+    .kat-tier-seg {
+        height: 20px;
+        padding: 0 5px;
+        gap: 2px;
+    }
+
+    .kat-tier-ico {
+        font-size: 9.5px;
     }
 
     .kat-nav-search-btn {

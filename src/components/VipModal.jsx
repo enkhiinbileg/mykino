@@ -98,7 +98,7 @@ export default function VipModal({
   onClose,
   onOpenAuth,
   onToast,
-  initialTab = "standard",
+  initialTab = "all",
 }) {
   const {
     user,
@@ -114,8 +114,12 @@ export default function VipModal({
   const [plans, setPlans] = useState([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [planTab, setPlanTab] = useState(() =>
-    initialTab === "secret" || initialTab === "nsfw" ? "secret" : "standard",
-  ); // "standard" | "secret"
+    initialTab === "secret" || initialTab === "nsfw"
+      ? "secret"
+      : initialTab === "standard"
+        ? "standard"
+        : "all",
+  ); // "all" | "standard" | "secret"
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [payments, setPayments] = useState([]);
   const [checkingPayment, setCheckingPayment] = useState(false);
@@ -306,9 +310,9 @@ export default function VipModal({
     };
   }, [qpayInvoice, user, payMethod, refreshProfile, onToast, selectedPlan]);
 
-  const filteredPlans = plans.filter((p) =>
-    planTab === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
-  );
+  const standardPlans = plans.filter((p) => !isSecretPlan(p));
+  const secretPlans = plans.filter((p) => isSecretPlan(p));
+  const hasSecretPlans = secretPlans.length > 0;
 
   const copyText = (text, label) => {
     if (!text) return;
@@ -422,6 +426,100 @@ export default function VipModal({
 
   const isViewingSecret =
     planTab === "secret" || (selectedPlan && isSecretPlan(selectedPlan));
+  const isViewingAll = !selectedPlan && planTab === "all" && hasSecretPlans;
+
+  const renderPlanCard = (plan) => {
+    const recommended = Boolean(plan.is_recommended);
+    const secret = isSecretPlan(plan);
+    const features = Array.isArray(plan.features)
+      ? plan.features.filter(Boolean)
+      : [];
+
+    return (
+      <div
+        key={plan.id}
+        className={`kat-vip-card${recommended ? " recommended" : ""}${secret ? " kat-vip-card--secret" : ""}`}
+      >
+        {recommended && (
+          <div className={`kat-vip-popular${secret ? " kat-vip-popular--secret" : ""}`}>
+            🔥 САНАЛ БОЛГОХ
+          </div>
+        )}
+
+        <div className="kat-vip-plan-title">
+          {secret ? "🔥 " : "👑 "}
+          {plan.title}
+        </div>
+
+        <div className="kat-vip-price">
+          <span style={secret ? { color: "#fb7185" } : undefined}>
+            {Number(plan.price).toLocaleString()}₮
+          </span>
+          <small>
+            / {plan.duration_value}{" "}
+            {plan.duration_unit === "years"
+              ? "жил"
+              : plan.duration_unit === "months"
+                ? "сар"
+                : "хоног"}
+          </small>
+        </div>
+
+        <ul className="kat-vip-features">
+          {(features.length > 0
+            ? features
+            : secret
+              ? [
+                  "Бүх 18+ Порн болон Хентай хязгааргүй үзэх",
+                  "1080p Full HD чанар",
+                  "Secret 18+ тусгай эрх",
+                ]
+              : [
+                  "Бүх VIP кино болон драма үзэх",
+                  "1080p Full HD чанар",
+                  "VIP тэмдэг ба цол",
+                ]
+          ).map((feat, idx) => (
+            <li key={idx}>
+              <span style={{ color: secret ? "#fb7185" : "#3ecf8e" }}>✓</span>{" "}
+              {feat}
+            </li>
+          ))}
+        </ul>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            if (!user) {
+              onClose?.();
+              onOpenAuth?.("login");
+              return;
+            }
+            setSelectedPlan(plan);
+          }}
+          style={{
+            width: "100%",
+            justifyContent: "center",
+            marginTop: "auto",
+            padding: "11px",
+            background: secret
+              ? recommended
+                ? "linear-gradient(135deg, #f43f5e, #be123c)"
+                : "rgba(244, 63, 94, 0.22)"
+              : recommended
+                ? "linear-gradient(135deg, #f5c518, #ff8c00)"
+                : undefined,
+            color: secret ? "#fff" : recommended ? "#111" : undefined,
+            fontWeight: 700,
+            border: secret && !recommended ? "1px solid rgba(244, 63, 94, 0.55)" : "none",
+          }}
+        >
+          Сонгох
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="kat-modal-backdrop" onClick={onClose}>
@@ -459,8 +557,12 @@ export default function VipModal({
               marginBottom: 10,
             }}
           >
-            <span>{isViewingSecret ? "🔥" : "👑"}</span>{" "}
-            {isViewingSecret ? "MyKino SECRET 18+" : "MyKino PREMIUM VIP"}
+            <span>{isViewingSecret ? "🔥" : isViewingAll ? "💎" : "👑"}</span>{" "}
+            {isViewingSecret
+              ? "MyKino SECRET 18+"
+              : isViewingAll
+                ? "MyKino VIP & SECRET 18+"
+                : "MyKino PREMIUM VIP"}
           </div>
           <h2
             style={{
@@ -473,20 +575,24 @@ export default function VipModal({
           >
             {isViewingSecret
               ? "SECRET (18+) БАГЦ АВАХ"
-              : "VIP ЭРХ АВАХ & СУНГАХ"}
+              : isViewingAll
+                ? "VIP & SECRET БАГЦ СОНГОХ"
+                : "VIP ЭРХ АВАХ & СУНГАХ"}
           </h2>
           <p
             style={{
               color: "var(--text2)",
               fontSize: 13.5,
               marginTop: 6,
-              maxWidth: 520,
+              maxWidth: 540,
               marginInline: "auto",
             }}
           >
             {isViewingSecret
               ? "18+ Порн болон Хентай хэсгийн бүх контентыг өндөр чанартай, монгол хадмалтай үзэх тусгай Secret багцаа сонгоно уу."
-              : "Бүх кино, Солонгос болон Хятад драма, анимэ, цувралуудыг өндөр чанартай, зар сурталчилгаагүй үзэх VIP багцаа сонгоно уу."}
+              : isViewingAll
+                ? "Кино, драма, анимэ үзэх Энгийн VIP эсвэл 18+ Порн & Хентай үзэх тусгай Secret багцаа нэг дороос сонгоно уу."
+                : "Бүх кино, Солонгос болон Хятад драма, анимэ, цувралуудыг өндөр чанартай, зар сурталчилгаагүй үзэх VIP багцаа сонгоно уу."}
           </p>
         </div>
 
@@ -1241,46 +1347,68 @@ export default function VipModal({
           </div>
         ) : (
           <>
-            {/* Plan Category Tabs */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "center",
-                gap: 10,
-                marginBottom: 20,
-                flexWrap: "wrap",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setPlanTab("standard")}
+            {/* Plan Category Filter Pills */}
+            {hasSecretPlans && (
+              <div
                 style={{
-                  padding: "9px 18px",
-                  borderRadius: 999,
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  border:
-                    planTab === "standard"
-                      ? "1px solid var(--gold)"
-                      : "1px solid var(--border)",
-                  background:
-                    planTab === "standard"
-                      ? "rgba(245, 197, 24, 0.16)"
-                      : "var(--surface2)",
-                  color: planTab === "standard" ? "var(--gold)" : "var(--text2)",
+                  display: "flex",
+                  justifyContent: "center",
+                  gap: 8,
+                  marginBottom: 20,
+                  flexWrap: "wrap",
                 }}
               >
-                👑 Энгийн VIP
-              </button>
-              {plans.some((p) => isSecretPlan(p)) && (
+                <button
+                  type="button"
+                  onClick={() => setPlanTab("all")}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 999,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    border:
+                      planTab === "all"
+                        ? "1px solid rgba(255, 255, 255, 0.5)"
+                        : "1px solid var(--border)",
+                    background:
+                      planTab === "all"
+                        ? "rgba(255, 255, 255, 0.12)"
+                        : "var(--surface2)",
+                    color: planTab === "all" ? "#fff" : "var(--text2)",
+                  }}
+                >
+                  ✨ Бүгд ({standardPlans.length + secretPlans.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlanTab("standard")}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 999,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    border:
+                      planTab === "standard"
+                        ? "1px solid var(--gold)"
+                        : "1px solid var(--border)",
+                    background:
+                      planTab === "standard"
+                        ? "rgba(245, 197, 24, 0.16)"
+                        : "var(--surface2)",
+                    color: planTab === "standard" ? "var(--gold)" : "var(--text2)",
+                  }}
+                >
+                  👑 Энгийн VIP
+                </button>
                 <button
                   type="button"
                   onClick={() => setPlanTab("secret")}
                   style={{
-                    padding: "9px 18px",
+                    padding: "8px 16px",
                     borderRadius: 999,
-                    fontSize: 13,
+                    fontSize: 12.5,
                     fontWeight: 700,
                     cursor: "pointer",
                     border:
@@ -1300,8 +1428,8 @@ export default function VipModal({
                 >
                   🔥 Secret (18+ Порн & Хентай)
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Pricing Cards Grid */}
             {loadingPlans ? (
@@ -1314,81 +1442,43 @@ export default function VipModal({
               >
                 Багцуудыг ачааллаж байна…
               </div>
+            ) : planTab === "all" && hasSecretPlans ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 26 }}>
+                {/* Standard VIP Section */}
+                <div>
+                  <div className="kat-vip-section-head">
+                    <span className="kat-vip-section-title" style={{ color: "var(--gold)" }}>
+                      👑 Энгийн VIP багцууд
+                    </span>
+                    <span className="kat-vip-section-sub">
+                      Бүх кино, драма, анимэ & цувралууд
+                    </span>
+                  </div>
+                  <div className="kat-vip-grid">
+                    {standardPlans.map(renderPlanCard)}
+                  </div>
+                </div>
+
+                {/* Secret 18+ Section */}
+                <div>
+                  <div className="kat-vip-section-head kat-vip-section-head--secret">
+                    <span className="kat-vip-section-title" style={{ color: "#fb7185" }}>
+                      🔥 Secret (18+ Порн & Хентай) багцууд
+                    </span>
+                    <span className="kat-vip-section-sub">
+                      18+ Порн болон Хентай хэсгийн тусгай эрх
+                    </span>
+                  </div>
+                  <div className="kat-vip-grid">
+                    {secretPlans.map(renderPlanCard)}
+                  </div>
+                </div>
+              </div>
             ) : (
               <div className="kat-vip-grid">
-                {filteredPlans.map((plan) => {
-                  const recommended = Boolean(plan.is_recommended);
-                  const features = Array.isArray(plan.features)
-                    ? plan.features.filter(Boolean)
-                    : [];
-
-                  return (
-                    <div
-                      key={plan.id}
-                      className={`kat-vip-card${recommended ? " recommended" : ""}`}
-                    >
-                      {recommended && (
-                        <div className="kat-vip-popular">🔥 САНАЛ БОЛГОХ</div>
-                      )}
-
-                      <div className="kat-vip-plan-title">{plan.title}</div>
-
-                      <div className="kat-vip-price">
-                        <span>{Number(plan.price).toLocaleString()}₮</span>
-                        <small>
-                          / {plan.duration_value}{" "}
-                          {plan.duration_unit === "years"
-                            ? "жил"
-                            : plan.duration_unit === "months"
-                              ? "сар"
-                              : "хоног"}
-                        </small>
-                      </div>
-
-                      <ul className="kat-vip-features">
-                        {(features.length > 0
-                          ? features
-                          : [
-                              "Бүх VIP кино болон драма үзэх",
-                              "1080p Full HD чанар",
-                              "VIP тэмдэг ба цол",
-                            ]
-                        ).map((feat, idx) => (
-                          <li key={idx}>
-                            <span style={{ color: "#3ecf8e" }}>✓</span> {feat}
-                          </li>
-                        ))}
-                      </ul>
-
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => {
-                          if (!user) {
-                            onClose?.();
-                            onOpenAuth?.("login");
-                            return;
-                          }
-                          setSelectedPlan(plan);
-                        }}
-                        style={{
-                          width: "100%",
-                          justifyContent: "center",
-                          marginTop: "auto",
-                          padding: "11px",
-                          background: recommended
-                            ? "linear-gradient(135deg, #f5c518, #ff8c00)"
-                            : undefined,
-                          color: recommended ? "#111" : undefined,
-                          fontWeight: 700,
-                          border: "none",
-                        }}
-                      >
-                        Сонгох
-                      </button>
-                    </div>
-                  );
-                })}
+                {(planTab === "secret" ? secretPlans : standardPlans).map(
+                  renderPlanCard,
+                )}
               </div>
             )}
 

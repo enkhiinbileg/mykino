@@ -109,9 +109,15 @@ function AppShell() {
   );
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [authModalMode, setAuthModalMode] = useState(null); // null | "login" | "signup" | "profile"
-  const [vipModalTab, setVipModalTab] = useState(null); // null | "standard" | "secret"
-  const openVipModal = useCallback((tab = "standard") => {
-    setVipModalTab(tab === "secret" || tab === "nsfw" ? "secret" : "standard");
+  const [vipModalTab, setVipModalTab] = useState(null); // null | "all" | "standard" | "secret"
+  const openVipModal = useCallback((tab = "all") => {
+    setVipModalTab(
+      tab === "secret" || tab === "nsfw"
+        ? "secret"
+        : tab === "standard"
+          ? "standard"
+          : "all",
+    );
   }, []);
   const [platform, setPlatform] = useState(null);
 

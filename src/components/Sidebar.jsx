@@ -34,7 +34,16 @@ export default function Sidebar({
   onOpenVip,
   vipModalOpen = false,
 }) {
-  const { user, profile, isVip, vipDaysLeft, isAdmin, signOut } = useAuth();
+  const {
+    user,
+    profile,
+    isVip,
+    isSecretVip,
+    vipDaysLeft,
+    secretVipDaysLeft,
+    isAdmin,
+    signOut,
+  } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [catSheetOpen, setCatSheetOpen] = useState(false);
   const menuRef = useRef(null);
@@ -141,24 +150,75 @@ export default function Sidebar({
       </nav>
 
       <div className="kat-navbar-right">
-        {/* VIP Button */}
-        <button
-          type="button"
-          className={`kat-vip-nav-btn${isVip ? " active" : ""}`}
-          onClick={() => onOpenVip?.()}
-          title={
-            isVip
-              ? `VIP эрх идэвхтэй (${vipDaysLeft ? `${vipDaysLeft} хоног` : "Хугацаагүй"})`
-              : "VIP эрх авах"
-          }
-        >
-          <span>{isVip ? "👑" : "💎"}</span>
-          <span>
-            {isVip
-              ? `VIP${vipDaysLeft ? ` · ${vipDaysLeft}х` : ""}`
-              : "VIP Авах"}
-          </span>
-        </button>
+        {/* Compact Unified VIP & Secret Status Pill */}
+        {isVip && isSecretVip ? (
+          <div
+            className="kat-tier-pill kat-tier-pill--dual"
+            role="group"
+            aria-label="VIP болон Secret эрх"
+          >
+            <button
+              type="button"
+              className="kat-tier-seg kat-tier-seg--vip"
+              onClick={() => onOpenVip?.()}
+              title={`VIP эрх идэвхтэй (${vipDaysLeft ? `${vipDaysLeft} хоног` : "Хугацаагүй"})`}
+            >
+              <span className="kat-tier-ico">👑</span>
+              <span className="kat-tier-full">
+                {`VIP${vipDaysLeft ? ` · ${vipDaysLeft}х` : ""}`}
+              </span>
+              <span className="kat-tier-compact">
+                {vipDaysLeft ? `${vipDaysLeft}х` : "VIP"}
+              </span>
+            </button>
+            <span className="kat-tier-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="kat-tier-seg kat-tier-seg--secret"
+              onClick={() => onOpenVip?.("secret")}
+              title={`Secret (18+) эрх идэвхтэй (${secretVipDaysLeft ? `${secretVipDaysLeft} хоног` : "Хугацаагүй"})`}
+            >
+              <span className="kat-tier-ico">🔥</span>
+              <span className="kat-tier-full">
+                {`Secret${secretVipDaysLeft ? ` · ${secretVipDaysLeft}х` : ""}`}
+              </span>
+              <span className="kat-tier-compact">
+                {secretVipDaysLeft ? `${secretVipDaysLeft}х` : "18+"}
+              </span>
+            </button>
+          </div>
+        ) : isVip ? (
+          <button
+            type="button"
+            className="kat-tier-pill kat-tier-pill--vip"
+            onClick={() => onOpenVip?.()}
+            title={`VIP эрх идэвхтэй (${vipDaysLeft ? `${vipDaysLeft} хоног` : "Хугацаагүй"})`}
+          >
+            <span className="kat-tier-ico">👑</span>
+            <span>{`VIP${vipDaysLeft ? ` · ${vipDaysLeft}х` : ""}`}</span>
+          </button>
+        ) : isSecretVip ? (
+          <button
+            type="button"
+            className="kat-tier-pill kat-tier-pill--secret"
+            onClick={() => onOpenVip?.("secret")}
+            title={`Secret (18+) эрх идэвхтэй (${secretVipDaysLeft ? `${secretVipDaysLeft} хоног` : "Хугацаагүй"})`}
+          >
+            <span className="kat-tier-ico">🔥</span>
+            <span>{`Secret${secretVipDaysLeft ? ` · ${secretVipDaysLeft}х` : ""}`}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="kat-tier-pill kat-tier-pill--cta"
+            onClick={() => onOpenVip?.()}
+            title="VIP & Secret багц авах"
+          >
+            <span className="kat-tier-ico">💎</span>
+            <span className="kat-tier-full">VIP Авах</span>
+            <span className="kat-tier-compact">VIP</span>
+          </button>
+        )}
 
         <button
           className="kat-nav-icon-btn kat-nav-search-btn"
@@ -225,10 +285,14 @@ export default function Sidebar({
                       display: "flex",
                       alignItems: "center",
                       gap: 6,
+                      flexWrap: "wrap",
                     }}
                   >
                     <span>{displayName}</span>
                     {isVip && <span className="kat-badge-vip">VIP</span>}
+                    {isSecretVip && (
+                      <span className="kat-badge-secret">🔥 SECRET</span>
+                    )}
                     {isAdmin && <span className="kat-badge-admin">ADMIN</span>}
                   </div>
                   <div
@@ -275,7 +339,10 @@ export default function Sidebar({
                     onOpenVip?.();
                   }}
                 >
-                  <span>👑</span> {isVip ? "VIP эрх сунгах" : "VIP эрх авах"}
+                  <span>👑</span>{" "}
+                  {isVip || isSecretVip
+                    ? "VIP & Secret багц сунгах"
+                    : "VIP & Secret багц авах"}
                 </button>
 
                 <button
