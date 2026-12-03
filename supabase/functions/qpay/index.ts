@@ -572,7 +572,7 @@ Deno.serve(async (req: Request) => {
           invoice_code: qpayCfg.invoiceCode,
           sender_invoice_no: senderInvoiceNo,
           invoice_receiver_code: "terminal",
-          invoice_description: `MYKINO ${plan.title} (${profile?.unique_id || user.email || user.id})`,
+          invoice_description: `UZVERSE ${plan.title} (${profile?.unique_id || user.email || user.id})`,
           amount,
           callback_url: callbackUrl,
         }),

@@ -5,7 +5,7 @@ export const R2_WORKER_URL_STORAGE_KEY = "r2WorkerUrl";
 export const DEFAULT_R2_WORKER_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_R2_WORKER_URL) ||
   "https://mykino-r2-media.erka050719.workers.dev";
-export const DEFAULT_R2_PUBLIC_URL = "https://cdn.mykino.site";
+export const DEFAULT_R2_PUBLIC_URL = "https://cdn.uzverse.site";
 
 export const SINGLE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024; // 20 MB
 export const MULTIPART_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB per part

@@ -862,15 +862,15 @@ function AppShell() {
     if (!apiKeyLoaded || !routeHydratedRef.current) return;
     const itemTitle = selected?.customTitle || selected?.title || selected?.name;
     if ((page === "movie" || page === "tv") && itemTitle) {
-      document.title = `${itemTitle} — MyKino`;
+      document.title = `${itemTitle} — UZVERSE`;
     } else if (page === "library") {
-      document.title = "Миний жагсаалт — MyKino";
+      document.title = "Миний жагсаалт — UZVERSE";
     } else if (page === "settings") {
-      document.title = "Тохиргоо — MyKino";
+      document.title = "Тохиргоо — UZVERSE";
     } else if (page === "admin") {
-      document.title = "Админ самбар — MyKino";
+      document.title = "Админ самбар — UZVERSE";
     } else {
-      document.title = "MyKino — Кино, Драма, Анимэ Онлайн";
+      document.title = "UZVERSE — Кино, Драма, Анимэ Онлайн";
     }
 
     const baseKey = `${page}:${activeCategory}:${selected?.id || ""}`;
@@ -1513,7 +1513,7 @@ function AppShell() {
               color: "#fff",
             }}
           >
-            <span>🎉 MyKino v{updateBanner.latest} is available!</span>
+            <span>🎉 UZVERSE v{updateBanner.latest} is available!</span>
             <button
               onClick={() => setShowUpdateModal(true)}
               style={{

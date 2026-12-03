@@ -111,7 +111,7 @@ function injectTitlebar() {
     whiteSpace: "nowrap",
     textOverflow: "ellipsis",
   });
-  label.textContent = "MyKino";
+  label.textContent = "UZVERSE";
   bar.appendChild(label);
 
   // -- Buttons ---------------------------------------------------------------

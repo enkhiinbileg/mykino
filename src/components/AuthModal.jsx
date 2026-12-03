@@ -536,11 +536,11 @@ export default function AuthModal({
           >
             <img
               src={`${import.meta.env.BASE_URL}logo.svg`}
-              alt="MyKino"
+              alt="UZVERSE"
               className="kat-brand-logo kat-brand-logo--lg"
             />
             <span className="kat-brand-text" style={{ fontSize: 20 }}>
-              MyKino
+              UZVERSE
             </span>
           </div>
           <div style={{ fontSize: 13.5, color: "var(--text2)" }}>

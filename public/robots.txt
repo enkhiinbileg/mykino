@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /category/hentai
+Disallow: /category/adult
+
+Sitemap: https://www.uzverse.site/sitemap.xml

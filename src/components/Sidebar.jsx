@@ -101,10 +101,10 @@ export default function Sidebar({
         >
           <img
             src={`${import.meta.env.BASE_URL}logo.svg`}
-            alt="MyKino"
+            alt="UZVERSE"
             className="kat-brand-logo"
           />
-          <span className="kat-brand-text">MyKino</span>
+          <span className="kat-brand-text">UZVERSE</span>
         </div>
       </div>
 

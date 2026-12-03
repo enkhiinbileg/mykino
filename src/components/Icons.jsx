@@ -1,7 +1,7 @@
 export const StreambertLogo = ({ style }) => (
   <img
     src={`${import.meta.env.BASE_URL || "./"}logo.svg`}
-    alt="MyKino"
+    alt="UZVERSE"
     width="56"
     height="38"
     style={{

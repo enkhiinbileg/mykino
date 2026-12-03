@@ -559,10 +559,10 @@ export default function VipModal({
           >
             <span>{isViewingSecret ? "🔥" : isViewingAll ? "💎" : "👑"}</span>{" "}
             {isViewingSecret
-              ? "MyKino SECRET 18+"
+              ? "UZVERSE SECRET 18+"
               : isViewingAll
-                ? "MyKino VIP & SECRET 18+"
-                : "MyKino PREMIUM VIP"}
+                ? "UZVERSE VIP & SECRET 18+"
+                : "UZVERSE PREMIUM VIP"}
           </div>
           <h2
             style={{

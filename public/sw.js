@@ -1,4 +1,4 @@
-const CACHE_NAME = "mykino-shell-v2";
+const CACHE_NAME = "uzverse-shell-v1";
 const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest", "/logo.svg", "/icon.png"];
 
 self.addEventListener("install", (event) => {

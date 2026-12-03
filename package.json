@@ -1,7 +1,7 @@
 {
   "name": "streambert",
   "version": "2.7.0",
-  "description": "MyKino Desktop App",
+  "description": "UZVERSE Desktop App",
   "author": {
     "name": "truelockmc",
     "email": "anonyson@proton.me"
@@ -45,7 +45,7 @@
   },
   "build": {
     "appId": "com.truelockmc.streambert",
-    "productName": "MyKino",
+    "productName": "UZVERSE",
     "asar": true,
     "compression": "normal",
     "directories": {
@@ -100,7 +100,7 @@
       "createStartMenuShortcut": true,
       "selectPerMachineByDefault": false,
       "license": "LICENSE",
-      "uninstallDisplayName": "Uninstall MyKino",
+      "uninstallDisplayName": "Uninstall UZVERSE",
       "installerSidebar": "public/installer-sidebar.bmp"
     },
     "win": {
@@ -166,11 +166,11 @@
       "icon": "public/sized",
       "desktop": {
         "entry": {
-          "Name": "MyKino",
-          "Comment": "MyKino Desktop App",
+          "Name": "UZVERSE",
+          "Comment": "UZVERSE Desktop App",
           "Categories": "AudioVideo;Video;Player;Multimedia;Internet;",
           "Icon": "streambert",
-          "StartupWMClass": "MyKino"
+          "StartupWMClass": "UZVERSE"
         }
       }
     },

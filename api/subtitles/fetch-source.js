@@ -90,7 +90,7 @@ module.exports = async function handler(req, res) {
 
         const searchRes = await fetchWithTimeout(
           `https://sub.wyzie.io/search?${params}`,
-          { headers: { "User-Agent": "MyKino/2.7" } },
+          { headers: { "User-Agent": "UZVERSE/2.7" } },
           12_000,
         );
         if (searchRes.ok) {
@@ -109,7 +109,7 @@ module.exports = async function handler(req, res) {
             try {
               const subRes = await fetchWithTimeout(
                 fullUrl,
-                { headers: { "User-Agent": "MyKino/2.7" } },
+                { headers: { "User-Agent": "UZVERSE/2.7" } },
                 12_000,
               );
               if (!subRes.ok) continue;
@@ -156,7 +156,7 @@ module.exports = async function handler(req, res) {
 
         const osRes = await fetchWithTimeout(
           stremioUrl,
-          { headers: { "User-Agent": "MyKino/2.7" } },
+          { headers: { "User-Agent": "UZVERSE/2.7" } },
           12_000,
         );
         if (osRes.ok) {
@@ -178,7 +178,7 @@ module.exports = async function handler(req, res) {
             try {
               const dlRes = await fetchWithTimeout(
                 cand.url,
-                { headers: { "User-Agent": "MyKino/2.7" } },
+                { headers: { "User-Agent": "UZVERSE/2.7" } },
                 12_000,
               );
               if (!dlRes.ok) continue;
@@ -223,7 +223,7 @@ module.exports = async function handler(req, res) {
 
         const sRes = await fetchWithTimeout(
           `https://api.subdl.com/api/v1/subtitles?${params}`,
-          { headers: { "User-Agent": "MyKino/2.7" } },
+          { headers: { "User-Agent": "UZVERSE/2.7" } },
           12_000,
         );
         if (sRes.ok) {
@@ -233,7 +233,7 @@ module.exports = async function handler(req, res) {
             try {
               const zipRes = await fetchWithTimeout(
                 `https://dl.subdl.com${sub.url}`,
-                { headers: { "User-Agent": "MyKino/2.7" } },
+                { headers: { "User-Agent": "UZVERSE/2.7" } },
                 12_000,
               );
               if (!zipRes.ok) continue;

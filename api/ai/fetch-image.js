@@ -19,7 +19,7 @@ module.exports = async function handler(req, res) {
     let imgRes;
     try {
       imgRes = await safeFetchExternal(rawUrl, {
-        headers: { "User-Agent": "MyKino/2.7" },
+        headers: { "User-Agent": "UZVERSE/2.7" },
       });
     } catch (e) {
       const isForbidden = /Forbidden/i.test(e.message || "");

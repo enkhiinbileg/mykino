@@ -20,7 +20,7 @@
     }
   ],
   "vars": {
-    "PUBLIC_BASE_URL": "https://cdn.mykino.site",
+    "PUBLIC_BASE_URL": "https://cdn.uzverse.site",
     "SUPABASE_URL": "https://lbyvrpbvgfpffjrioppf.supabase.co",
     "SUPABASE_ANON_KEY": "sb_publishable_2y9oHEzEJ1STAblWsUz_zg_VKMFI1K4"
   }

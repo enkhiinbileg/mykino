@@ -74,7 +74,7 @@ export default function WindowTitlebar() {
           alt=""
           style={{ height: 15, width: "auto", objectFit: "contain", flexShrink: 0 }}
         />
-        <span>MyKino</span>
+        <span>UZVERSE</span>
       </div>
 
       {/* Window control buttons, NOT draggable */}

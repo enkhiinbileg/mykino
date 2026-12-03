@@ -132,7 +132,7 @@ export default function SetupScreen({ onSave, onSkip }) {
         <div className="apikey-logo">
           <StreambertLogo />
         </div>
-        <div className="apikey-title">MyKino</div>
+        <div className="apikey-title">UZVERSE</div>
         <p className="apikey-sub">
           Эхлэхийн тулд өөрийн <strong>үнэгүй</strong> TMDB{" "}
           <strong>API түлхүүр</strong> эсвэл токеноо оруулна уу.

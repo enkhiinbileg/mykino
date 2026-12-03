@@ -540,7 +540,7 @@ async function handleQpayCreate(req, res, envSource = process.env) {
         invoice_code: cfg.qpayInvoiceCode,
         sender_invoice_no: senderInvoiceNo,
         invoice_receiver_code: "terminal",
-        invoice_description: `MyKino ${plan.title} (${profile?.unique_id || user.email || user.id})`,
+        invoice_description: `UZVERSE ${plan.title} (${profile?.unique_id || user.email || user.id})`,
         amount,
         callback_url: callbackUrl,
       }),

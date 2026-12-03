@@ -1820,7 +1820,7 @@ function StartPageSection() {
           lineHeight: 1.6,
         }}
       >
-        Choose which page opens when you launch MyKino.
+        Choose which page opens when you launch UZVERSE.
       </div>
       <div
         style={{
@@ -2454,7 +2454,7 @@ function DiscordRpcSection() {
         />
         <ToggleRow
           label="Show cover art"
-          description="Uses the movie/show poster as the large image. When off, only the MyKino icon is shown."
+          description="Uses the movie/show poster as the large image. When off, only the UZVERSE icon is shown."
           value={showCover}
           onChange={setShowCover}
           disabled={!enabled}
@@ -2468,7 +2468,7 @@ function DiscordRpcSection() {
         />
         <ToggleRow
           label="Show GitHub button"
-          description="Adds a button linking to the MyKino GitHub repository."
+          description="Adds a button linking to the UZVERSE GitHub repository."
           value={showButton}
           onChange={setShowButton}
           disabled={!enabled}
@@ -3612,7 +3612,7 @@ export default function SettingsPage({
         {/* Page title */}
         <div className="settings-page-title">ТОХИРГОО</div>
         <div style={{ color: "var(--text3)", fontSize: 14, marginBottom: 48 }}>
-          MyKino вэбсайтын ерөнхий тохиргоо
+          UZVERSE вэбсайтын ерөнхий тохиргоо
         </div>
 
         {/* ══════════════════════════════════════════════════════════════════ */}
