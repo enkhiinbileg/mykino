@@ -18,19 +18,19 @@ import {
 
 const SHIELD_MODE_OPTIONS = [
   {
-    id: "auto",
-    label: "🛡️ Ухаалаг",
-    desc: "Vidfast, VidSrc болон тусгай линкүүд дээр popup-ийг автоматаар хаана",
+    id: "off",
+    label: "Унтраалттай (Зөвлөмж)",
+    desc: "Бүх embed сервер (Vidrift, Vidfast, VidSrc) гацахгүй хэвийн тоглоно.",
+  },
+  {
+    id: "custom",
+    label: "Зөвхөн тусгай линк",
+    desc: "Зөвхөн админы нэмсэн гаднын embed линкүүдэд popup хаагч асаана.",
   },
   {
     id: "strict",
-    label: "🔒 Бүрэн хаалт",
-    desc: "Бүх embed сервер дээр popup/redirect-ийг хүчээр хаана (зарим сервер тоглохгүй байж болно)",
-  },
-  {
-    id: "off",
-    label: "Унтраах",
-    desc: "Хэрэв ямар нэг сервер sandbox хориглож тоглохгүй байвал түр унтраана",
+    label: "Туршилтын хаалт",
+    desc: "Бүх серверт sandbox хүчээр асаана (Vidfast/VidSrc зэрэг зарим сервер «Disable Sandbox» гэж хааж болно).",
   },
 ];
 
@@ -42,8 +42,8 @@ const DEVICE_TABS = [
 
 /**
  * Modal showing blocked ad/tracker stats in Electron, or the full cross-platform
- * ad & popup protection suite (built-in Sandbox Popup Shield + 30s Desktop /
- * Android Private DNS / iPhone setup guide) in web browsers.
+ * 30-second ad-protection guide (Desktop AdBlock/uBlock/Brave, Android Private DNS,
+ * iPhone Brave/AdGuard DNS) + optional Sandbox controls in web browsers.
  */
 export default function BlockedStatsModal({
   sessionDomains = [],
@@ -51,8 +51,6 @@ export default function BlockedStatsModal({
   alltimeTotal = 0,
   isElectron = false,
   sandboxActive = false,
-  canSwitchToSafeServer = false,
-  onSwitchToSafeServer = null,
   initialPlatform = null,
   onClose,
 }) {
@@ -103,7 +101,7 @@ export default function BlockedStatsModal({
           <div className="blocked-modal-title">
             <ShieldBlockIcon size={15} />
             {showWebGuide
-              ? "Сурталчилгаа хаах & Popup Хамгаалалт"
+              ? "Сурталчилгаа хаах (30 сек заавар)"
               : "Ads & Trackers Blocked"}
           </div>
           <button
@@ -118,56 +116,7 @@ export default function BlockedStatsModal({
         {showWebGuide ? (
           <>
             <div className="web-adblock-modal-body">
-              {/* Built-in Player Popup Shield (Sandbox) */}
-              <div className="adshield-card">
-                <div className="adshield-card__head">
-                  <span className="adshield-card__title">
-                    🛡️ Тоглуулагчийн Popup Хаагч (Sandbox)
-                  </span>
-                  <span
-                    className={`adshield-status-pill${sandboxActive ? " active" : ""}`}
-                  >
-                    {sandboxActive ? "Идэвхтэй" : "Унтраалттай"}
-                  </span>
-                </div>
-                <div className="adshield-mode-group" role="radiogroup" aria-label="Popup хаагчийн горим">
-                  {SHIELD_MODE_OPTIONS.map((opt) => {
-                    const active = shieldMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`adshield-mode-btn${active ? " active" : ""}`}
-                        onClick={() => handleSelectShieldMode(opt.id)}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="adshield-card__hint">
-                  {
-                    SHIELD_MODE_OPTIONS.find((o) => o.id === shieldMode)?.desc
-                  }
-                </p>
-                {canSwitchToSafeServer && onSwitchToSafeServer && (
-                  <button
-                    type="button"
-                    className="adshield-switch-btn"
-                    onClick={() => {
-                      handleSelectShieldMode("auto");
-                      onSwitchToSafeServer();
-                      onClose?.();
-                    }}
-                  >
-                    🛡️ Popup-гүй сервер (Vidfast) руу шууд шилжих →
-                  </button>
-                )}
-              </div>
-
-              {/* 30-Second Device Setup Tabs */}
+              {/* 30-Second Device Setup Tabs (Primary — works 100% on ALL servers) */}
               <div className="adshield-tabs" role="tablist">
                 {DEVICE_TABS.map((t) => (
                   <button
@@ -187,7 +136,7 @@ export default function BlockedStatsModal({
                 <div className="adshield-guide-panel">
                   <p className="web-adblock-modal-copy">
                     Chrome / Edge дээр доорх өргөтгөлүүдийн нэгийг 1 удаа суулгахад
-                    бүх серверийн сурталчилгаа <strong>99% алга болно</strong>:
+                    бүх серверийн сурталчилгаа болон popup <strong>99% алга болно</strong>:
                   </p>
                   <div className="web-adblock-modal-actions">
                     <a
@@ -302,6 +251,44 @@ export default function BlockedStatsModal({
                   </div>
                 </div>
               )}
+
+              {/* Optional Advanced Sandbox Toggle */}
+              <div className="adshield-card">
+                <div className="adshield-card__head">
+                  <span className="adshield-card__title">
+                    🛡️ Нэмэлт: Тоглуулагчийн Sandbox горим
+                  </span>
+                  <span
+                    className={`adshield-status-pill${sandboxActive ? " active" : ""}`}
+                  >
+                    {sandboxActive ? "Идэвхтэй" : "Унтраалттай"}
+                  </span>
+                </div>
+                <div
+                  className="adshield-mode-group"
+                  role="radiogroup"
+                  aria-label="Popup хаагчийн горим"
+                >
+                  {SHIELD_MODE_OPTIONS.map((opt) => {
+                    const active = shieldMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`adshield-mode-btn${active ? " active" : ""}`}
+                        onClick={() => handleSelectShieldMode(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="adshield-card__hint">
+                  {SHIELD_MODE_OPTIONS.find((o) => o.id === shieldMode)?.desc}
+                </p>
+              </div>
 
               {hintDismissed && (
                 <button

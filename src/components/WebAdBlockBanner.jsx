@@ -31,7 +31,7 @@ export function setAdblockHintDismissed(dismissed) {
 }
 
 /**
- * Pure visibility check: only show the extension recommendation on web browser
+ * Pure visibility check: only show the ad-protection banner on web browser
  * sessions using third-party iframe embeds (never inside Electron or NativeHlsPlayer).
  */
 export function shouldShowWebAdblockBanner({
@@ -43,16 +43,15 @@ export function shouldShowWebAdblockBanner({
 }
 
 /**
- * Dismissible ad-protection bar above the web player with built-in Popup Shield
- * awareness and platform-tailored setup (Desktop AdBlock, Android Private DNS,
- * iPhone Brave / AdGuard DNS).
+ * Dismissible ad-protection bar above the web player with platform-tailored
+ * 30-second setup (Desktop AdBlock, Android Private DNS, iPhone Brave / AdGuard DNS)
+ * and a 1-click disable button whenever optional Sandbox mode is active.
  */
 export default function WebAdBlockBanner({
   isElectron = false,
   usingNativeHls = false,
   sandboxActive = false,
-  canSwitchToSafeServer = false,
-  onSwitchToSafeServer = null,
+  onDisableSandbox = null,
   onOpenGuide = null,
   platform: platformOverride = null,
 }) {
@@ -91,33 +90,36 @@ export default function WebAdBlockBanner({
     }
   };
 
+  const handleTurnOffSandbox = () => {
+    setPopupShieldMode("off");
+    onDisableSandbox?.();
+  };
+
   const titleText = sandboxActive
-    ? "🛡️ Popup хаагч идэвхтэй — шинэ таб / үсрэх цонх хаагдсан"
+    ? "🛡️ Sandbox Popup хаагч идэвхтэй байна"
     : "Сурталчилгаа болон өөр хуудас руу үсрэхээс хамгаалах";
 
-  const descContent =
-    platform === "android" ? (
-      <>
-        Android дээр <strong>Private DNS → {ADGUARD_DNS_HOST}</strong> тавьбал
-        30 сек дотор бүх сурталчилгаа хаагдана.
-      </>
-    ) : platform === "ios" ? (
-      <>
-        iPhone/iPad дээр <strong>Brave хөтөч</strong> эсвэл{" "}
-        <strong>AdGuard DNS</strong> ашиглавал popup сурталчилгаа гарахгүй.
-      </>
-    ) : sandboxActive ? (
-      <>
-        Нэмэлтээр <strong>AdBlock</strong> суулгавал дотоод баннер сурталчилгаа ч
-        бүрэн алга болно (тоглохгүй бол Popup хаагчаа түр унтраагаарай).
-      </>
-    ) : (
-      <>
-        Кино үзэхэд сурталчилгаа гаргахгүйн тулд{" "}
-        <strong>AdBlock</strong> суулгах эсвэл{" "}
-        <strong>Popup-гүй сервер</strong> сонгоорой.
-      </>
-    );
+  const descContent = sandboxActive ? (
+    <>
+      Хэрэв тоглуулагч <strong>“Please Disable Sandbox”</strong> гэж гарвал
+      баруун талын <strong>Sandbox унтраах</strong> товчийг дарна уу.
+    </>
+  ) : platform === "android" ? (
+    <>
+      Android дээр <strong>Private DNS → {ADGUARD_DNS_HOST}</strong> тавьбал
+      30 сек дотор бүх серверийн сурталчилгаа хаагдана.
+    </>
+  ) : platform === "ios" ? (
+    <>
+      iPhone/iPad дээр <strong>Brave хөтөч</strong> эсвэл{" "}
+      <strong>AdGuard DNS</strong> ашиглавал popup сурталчилгаа огт гарахгүй.
+    </>
+  ) : (
+    <>
+      Кино үзэхэд сурталчилгаа гаргахгүйн тулд{" "}
+      <strong>AdBlock</strong> өргөтгөлийг суулгаарай (Chrome / Edge — 100% үнэгүй).
+    </>
+  );
 
   return (
     <div
@@ -136,17 +138,14 @@ export default function WebAdBlockBanner({
       </div>
 
       <div className="web-adblock-banner__actions">
-        {!sandboxActive && canSwitchToSafeServer && onSwitchToSafeServer && (
+        {sandboxActive && (
           <button
             type="button"
             className="web-adblock-secondary-btn"
-            onClick={() => {
-              setPopupShieldMode("auto");
-              onSwitchToSafeServer();
-            }}
-            title="Popup хаагч (Sandbox) дэмждэг Vidfast сервер рүү шилжих"
+            onClick={handleTurnOffSandbox}
+            title="Sandbox горимыг унтрааж видеог хэвийн тоглуулах"
           >
-            🛡️ Popup-гүй сервер
+            Sandbox унтраах
           </button>
         )}
 

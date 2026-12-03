@@ -33,7 +33,6 @@ import {
   sourceIsForeignDub,
   sourceSupportsPostMessageSync,
   sourceSupportsNativeSubControl,
-  SANDBOX_RECOMMENDED_SOURCE,
   getPlayerSourceLabel,
   saveManualPlayerSource,
 } from "../utils/api";
@@ -417,22 +416,13 @@ export default function MoviePage({
   const usingNativeHls = usingCustomVideo && isDirectVideoUrl(customVideoUrl);
   const iframeSandbox = resolveIframeSandbox({
     mode: popupShieldMode,
-    sourceId: playerSource,
     usingCustomVideo,
     isElectron,
     usingNativeHls,
   });
-  const togglePopupShieldQuick = () => {
-    const next = iframeSandbox ? "off" : "strict";
-    setPopupShieldModeState(setPopupShieldMode(next));
+  const disableSandboxQuick = () => {
+    setPopupShieldModeState(setPopupShieldMode("off"));
     setWebviewLoading(true);
-  };
-  const switchToPopupSafeServer = () => {
-    setPopupShieldModeState(setPopupShieldMode("auto"));
-    applyPlayerSourceChange(SANDBOX_RECOMMENDED_SOURCE, {
-      persist: true,
-      clearFailover: true,
-    });
   };
 
   useEffect(() => {
@@ -1924,10 +1914,7 @@ export default function MoviePage({
             isElectron={isElectron}
             usingNativeHls={usingNativeHls}
             sandboxActive={Boolean(iframeSandbox)}
-            canSwitchToSafeServer={
-              !usingCustomVideo && playerSource !== SANDBOX_RECOMMENDED_SOURCE
-            }
-            onSwitchToSafeServer={switchToPopupSafeServer}
+            onDisableSandbox={disableSandboxQuick}
             onOpenGuide={() => {
               setShowSourceMenu(false);
               setShowBlockedModal(true);
@@ -2322,22 +2309,6 @@ export default function MoviePage({
                 {dubMode === "sub" ? "SUB" : "DUB"}
               </button>
             )}
-            {/* Built-in Web Popup Shield (Sandbox) 1-click toggle */}
-            {!isElectron && !usingNativeHls && (
-              <button
-                type="button"
-                className={`player-overlay-btn${iframeSandbox ? " player-overlay-btn--shield-on" : ""}`}
-                onClick={togglePopupShieldQuick}
-                title={
-                  iframeSandbox
-                    ? "Popup хаагч (Sandbox) АСААЛТТАЙ — хэрэв видео тоглохгүй бол дарж түр унтраана уу"
-                    : "Popup хаагч (Sandbox) асааж өөр сайт руу үсрэх цонхыг хаах"
-                }
-              >
-                <ShieldBlockIcon size={14} />
-                {iframeSandbox ? "Popup хаагч ✓" : "Popup хаагч"}
-              </button>
-            )}
             {/* Blocked ads & trackers button */}
             <button
               className="player-overlay-btn"
@@ -2575,10 +2546,6 @@ export default function MoviePage({
           alltimeTotal={blockedAlltime}
           isElectron={isElectron}
           sandboxActive={Boolean(iframeSandbox)}
-          canSwitchToSafeServer={
-            !usingCustomVideo && playerSource !== SANDBOX_RECOMMENDED_SOURCE
-          }
-          onSwitchToSafeServer={switchToPopupSafeServer}
           onClose={() => setShowBlockedModal(false)}
         />
       )}

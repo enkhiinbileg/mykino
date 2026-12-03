@@ -155,7 +155,6 @@ export const PLAYER_SOURCES = [
     label: "VidSrc",
     tag: null,
     note: null,
-    sandboxFriendly: true,
     supportsProgress: true,
     progressViaFrames: true, // video is in a nested iframe, needs main-process frame query
     supportsPostMessageSync: false,
@@ -173,7 +172,6 @@ export const PLAYER_SOURCES = [
     label: "Vidfast",
     tag: null,
     note: null,
-    sandboxFriendly: true,
     supportsProgress: true,
     supportsPostMessageSync: true,
     cleanUserAgent: true,

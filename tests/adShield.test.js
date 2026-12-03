@@ -10,66 +10,53 @@ import {
   resolveIframeSandbox,
   detectAdShieldPlatform,
 } from "../src/utils/adShield";
-import { sourceSupportsSandbox, SANDBOX_RECOMMENDED_SOURCE } from "../src/utils/api";
 import WebAdBlockBanner, { ADBLOCK_EXTENSION_URL } from "../src/components/WebAdBlockBanner";
 import BlockedStatsModal from "../src/components/BlockedStatsModal";
 import { storage, STORAGE_KEYS } from "../src/utils/storage";
 
-describe("Smart Popup Shield (iframe sandbox) & cross-platform ad protection", () => {
+describe("Opt-in Sandbox Shield & cross-platform ad protection", () => {
   beforeEach(() => {
     storage.remove(STORAGE_KEYS.POPUP_SHIELD_MODE);
     storage.remove(STORAGE_KEYS.ADBLOCK_HINT_DISMISSED);
   });
 
-  it("applies popup-blocking sandbox selectively in auto mode and universally in strict mode", () => {
-    expect(sourceSupportsSandbox("vidfast")).toBe(true);
-    expect(sourceSupportsSandbox("vidsrc")).toBe(true);
-    expect(sourceSupportsSandbox("vidrift")).toBe(false);
-    expect(SANDBOX_RECOMMENDED_SOURCE).toBe("vidfast");
+  it("defaults to off so anti-sandbox embeds never break, and supports custom/strict opt-in", () => {
+    // Default (off) and legacy "auto" both resolve to undefined (no sandbox)
+    expect(resolveIframeSandbox({ mode: "off" })).toBeUndefined();
+    expect(resolveIframeSandbox({ mode: "auto" })).toBeUndefined();
 
-    // Auto mode: protects sandbox-friendly sources & custom iframes, skips anti-sandbox vidrift
+    // Custom mode only sandboxes custom embed iframes
     expect(
-      resolveIframeSandbox({ mode: "auto", sourceId: "vidfast" }),
-    ).toBe(IFRAME_POPUP_SHIELD_SANDBOX);
-    expect(
-      resolveIframeSandbox({ mode: "auto", sourceId: "vidsrc" }),
-    ).toBe(IFRAME_POPUP_SHIELD_SANDBOX);
-    expect(
-      resolveIframeSandbox({ mode: "auto", sourceId: "vidrift" }),
+      resolveIframeSandbox({ mode: "custom", usingCustomVideo: false }),
     ).toBeUndefined();
     expect(
-      resolveIframeSandbox({ mode: "auto", sourceId: "vidrift", usingCustomVideo: true }),
+      resolveIframeSandbox({ mode: "custom", usingCustomVideo: true }),
     ).toBe(IFRAME_POPUP_SHIELD_SANDBOX);
 
-    // Strict mode: protects every web embed iframe
+    // Strict opt-in sandboxes all web embeds, never Electron or NativeHlsPlayer
+    expect(resolveIframeSandbox({ mode: "strict" })).toBe(
+      IFRAME_POPUP_SHIELD_SANDBOX,
+    );
     expect(
-      resolveIframeSandbox({ mode: "strict", sourceId: "vidrift" }),
-    ).toBe(IFRAME_POPUP_SHIELD_SANDBOX);
-
-    // Off mode / Electron / NativeHlsPlayer: never sets sandbox
-    expect(
-      resolveIframeSandbox({ mode: "off", sourceId: "vidfast" }),
+      resolveIframeSandbox({ mode: "strict", isElectron: true }),
     ).toBeUndefined();
     expect(
-      resolveIframeSandbox({ mode: "strict", sourceId: "vidfast", isElectron: true }),
-    ).toBeUndefined();
-    expect(
-      resolveIframeSandbox({ mode: "strict", sourceId: "vidfast", usingNativeHls: true }),
+      resolveIframeSandbox({ mode: "strict", usingNativeHls: true }),
     ).toBeUndefined();
 
-    // Ensure allow-popups and allow-top-navigation are NEVER included in sandbox string
+    // Ensure allow-popups and allow-top-navigation are NEVER included
     expect(IFRAME_POPUP_SHIELD_SANDBOX).not.toContain("allow-popups");
     expect(IFRAME_POPUP_SHIELD_SANDBOX).not.toContain("allow-top-navigation");
   });
 
   it("persists popup shield mode in storage and detects mobile/desktop platforms accurately", () => {
-    expect(getPopupShieldMode()).toBe("auto");
+    expect(getPopupShieldMode()).toBe("off");
+    setPopupShieldMode("custom");
+    expect(getPopupShieldMode()).toBe("custom");
     setPopupShieldMode("strict");
     expect(getPopupShieldMode()).toBe("strict");
-    setPopupShieldMode("off");
+    setPopupShieldMode("auto");
     expect(getPopupShieldMode()).toBe("off");
-    setPopupShieldMode("invalid_value");
-    expect(getPopupShieldMode()).toBe("auto");
 
     expect(
       detectAdShieldPlatform(
@@ -88,37 +75,34 @@ describe("Smart Popup Shield (iframe sandbox) & cross-platform ad protection", (
     ).toBe("desktop");
   });
 
-  it("renders platform-tailored guidance in WebAdBlockBanner and BlockedStatsModal", () => {
+  it("renders platform-tailored guidance and 1-click Sandbox disable button when active", () => {
     const androidBanner = renderToStaticMarkup(
       React.createElement(WebAdBlockBanner, {
         platform: "android",
         sandboxActive: false,
-        canSwitchToSafeServer: true,
-        onSwitchToSafeServer: () => {},
       }),
     );
     expect(androidBanner).toContain(ADGUARD_DNS_HOST);
-    expect(androidBanner).toContain("Popup-гүй сервер");
 
-    const iosBanner = renderToStaticMarkup(
+    const shieldedBanner = renderToStaticMarkup(
       React.createElement(WebAdBlockBanner, {
         platform: "ios",
         sandboxActive: true,
       }),
     );
-    expect(iosBanner).toContain("Popup хаагч идэвхтэй");
-    expect(iosBanner).toContain(BRAVE_DOWNLOAD_URL);
+    expect(shieldedBanner).toContain("Sandbox унтраах");
+    expect(shieldedBanner).toContain(BRAVE_DOWNLOAD_URL);
 
     const desktopModal = renderToStaticMarkup(
       React.createElement(BlockedStatsModal, {
         isElectron: false,
         initialPlatform: "desktop",
-        sandboxActive: true,
+        sandboxActive: false,
         onClose: () => {},
       }),
     );
     expect(desktopModal).toContain(ADBLOCK_EXTENSION_URL);
-    expect(desktopModal).toContain("Тоглуулагчийн Popup Хаагч (Sandbox)");
+    expect(desktopModal).toContain("Тоглуулагчийн Sandbox горим");
 
     const androidModal = renderToStaticMarkup(
       React.createElement(BlockedStatsModal, {

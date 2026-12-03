@@ -1,5 +1,4 @@
 import { storage, STORAGE_KEYS } from "./storage";
-import { sourceSupportsSandbox } from "./api";
 
 /**
  * Standard W3C iframe sandbox tokens that allow HTML5 video playback, scripts,
@@ -9,7 +8,7 @@ import { sourceSupportsSandbox } from "./api";
 export const IFRAME_POPUP_SHIELD_SANDBOX =
   "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
 
-export const POPUP_SHIELD_MODES = ["auto", "strict", "off"];
+export const POPUP_SHIELD_MODES = ["off", "custom", "strict"];
 export const POPUP_SHIELD_CHANGED_EVENT = "streambert:popup-shield-changed";
 
 export const ADGUARD_DNS_HOST = "dns.adguard-dns.com";
@@ -21,8 +20,10 @@ export const UBLOCK_LITE_EXTENSION_URL =
 
 export function normalizePopupShieldMode(raw) {
   const val = String(raw || "").trim().toLowerCase();
-  if (val === "strict" || val === "off" || val === "auto") return val;
-  return "auto";
+  if (val === "strict" || val === "custom" || val === "off") return val;
+  // Default (and any legacy "auto" value) is "off" so embed servers that enforce
+  // "Please Disable Sandbox" (Vidfast, VidSrc, Vidrift) always play cleanly.
+  return "off";
 }
 
 export function getPopupShieldMode() {
@@ -43,15 +44,12 @@ export function setPopupShieldMode(mode) {
 /**
  * Computes the HTML iframe `sandbox` attribute for a web player embed.
  * - Electron and NativeHlsPlayer never use iframe sandbox.
- * - "auto" (default): protects sandbox-friendly sources (Vidfast, VidSrc) and
- *   custom embed iframes automatically without breaking anti-sandbox servers
- *   like Vidrift.
- * - "strict": enforces popup-blocking sandbox on all third-party iframes.
- * - "off": disables sandbox completely.
+ * - "off" (default): never sets sandbox so third-party embeds don't show "Please Disable Sandbox".
+ * - "custom": only sandboxes custom third-party embed iframes.
+ * - "strict": opt-in experimental popup-blocking sandbox for all embed iframes.
  */
 export function resolveIframeSandbox({
-  mode = "auto",
-  sourceId = "",
+  mode = "off",
   usingCustomVideo = false,
   isElectron = false,
   usingNativeHls = false,
@@ -60,7 +58,7 @@ export function resolveIframeSandbox({
   const resolvedMode = normalizePopupShieldMode(mode);
   if (resolvedMode === "off") return undefined;
   if (resolvedMode === "strict") return IFRAME_POPUP_SHIELD_SANDBOX;
-  if (usingCustomVideo || sourceSupportsSandbox(sourceId)) {
+  if (resolvedMode === "custom" && usingCustomVideo) {
     return IFRAME_POPUP_SHIELD_SANDBOX;
   }
   return undefined;
