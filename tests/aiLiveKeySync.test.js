@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { createRequire } from "module";
 import {
   checkServerGeminiStatus,
   getServerGeminiKeyCount,
   hasAnyGeminiKey,
+  parseGeminiApiKeys,
   saveGeminiSubtitleConfig,
 } from "../src/utils/aiSubtitleTranslator";
+
+const require = createRequire(import.meta.url);
+const geminiHandler = require("../api/ai/gemini.js");
 
 describe("Live server Gemini key detection after pre-login 401", () => {
   afterEach(() => {
@@ -41,5 +46,44 @@ describe("Live server Gemini key detection after pre-login 401", () => {
     expect(afterLogin).toBe(true);
     expect(getServerGeminiKeyCount()).toBe(7);
     expect(hasAnyGeminiKey()).toBe(true);
+  });
+
+  it("strips accidental env var prefixes and quotes in both client and server key parsers", () => {
+    const pasted = 'GEMINI_API_KEYS="AQ.Ab1234567890abcd,AQ.Ab9876543210wxyz"';
+    expect(parseGeminiApiKeys(pasted)).toEqual([
+      "AQ.Ab1234567890abcd",
+      "AQ.Ab9876543210wxyz",
+    ]);
+    expect(geminiHandler._parseKeys(pasted)).toEqual([
+      "AQ.Ab1234567890abcd",
+      "AQ.Ab9876543210wxyz",
+    ]);
+  });
+
+  it("normalizes thinkingLevel=minimal on 3.8/3.7 fallback models, adds BLOCK_NONE safety, and rotates on HTTP 400 invalid key", () => {
+    const prepared38 = geminiHandler._prepareBodyForModel(
+      {
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } },
+      },
+      "gemini-3.8-flash",
+      false,
+    );
+    expect(prepared38.generationConfig.thinkingConfig.thinkingLevel).toBe("low");
+    expect(Array.isArray(prepared38.safetySettings)).toBe(true);
+    expect(prepared38.safetySettings.length).toBe(4);
+
+    expect(
+      geminiHandler._isInvalidApiKeyResponse(
+        400,
+        '{"error":{"message":"API key not valid. Please pass a valid API key."}}',
+      ),
+    ).toBe(true);
+    expect(
+      geminiHandler._isInvalidApiKeyResponse(
+        400,
+        '{"error":{"message":"Invalid JSON payload"}}',
+      ),
+    ).toBe(false);
   });
 });

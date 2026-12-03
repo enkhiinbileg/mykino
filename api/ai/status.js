@@ -5,7 +5,12 @@ function parseKeys(raw) {
   const seen = new Set();
   const out = [];
   for (const line of String(raw).split(/\r?\n/)) {
-    const clean = line.replace(/#.*$/, "").trim();
+    const clean = line
+      .replace(/#.*$/, "")
+      .trim()
+      .replace(/^(?:export\s+)?[A-Z][A-Z0-9_]{2,}\s*=\s*/i, "")
+      .trim()
+      .replace(/^["']|["']$/g, "");
     if (!clean) continue;
     for (const part of clean.split(/[,;\s]+/)) {
       const k = part.trim().replace(/^["']|["']$/g, "");

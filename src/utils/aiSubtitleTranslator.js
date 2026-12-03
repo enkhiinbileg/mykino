@@ -175,7 +175,12 @@ export function parseGeminiApiKeys(rawInput) {
   for (const item of rawList) {
     const lines = String(item || "").split(/\r?\n/);
     for (const line of lines) {
-      const withoutComment = line.replace(/#.*$/, "").trim();
+      const withoutComment = line
+        .replace(/#.*$/, "")
+        .trim()
+        .replace(/^(?:export\s+)?[A-Z][A-Z0-9_]{2,}\s*=\s*/i, "")
+        .trim()
+        .replace(/^["']|["']$/g, "");
       if (!withoutComment) continue;
       const parts = withoutComment.split(/[,;\s]+/);
       for (const part of parts) {
@@ -290,6 +295,13 @@ export function resolveTaskGeminiModel(
  * Attach valid thinkingConfig for Gemini 3.x/4.x text requests (dramatically cutting latency & output token cost)
  * and strip incompatible thinking fields on image or older 2.x models.
  */
+const DEFAULT_GEMINI_SAFETY_SETTINGS = [
+  { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+];
+
 export function applyGeminiThinkingConfig(
   rawBody = {},
   modelName = "",
@@ -302,9 +314,14 @@ export function applyGeminiThinkingConfig(
       rawBody.generationConfig.responseModalities.includes("IMAGE"));
 
   const baseGenCfg = { ...(rawBody?.generationConfig || {}) };
+  const withSafety =
+    !isImageRequest && !Array.isArray(rawBody?.safetySettings)
+      ? { ...rawBody, safetySettings: DEFAULT_GEMINI_SAFETY_SETTINGS }
+      : { ...rawBody };
+
   if (isImageRequest || !/^gemini-[34]/i.test(cleanModel)) {
     delete baseGenCfg.thinkingConfig;
-    return { ...rawBody, generationConfig: baseGenCfg };
+    return { ...withSafety, generationConfig: baseGenCfg };
   }
 
   const requestedLevel =
@@ -319,7 +336,7 @@ export function applyGeminiThinkingConfig(
       : requestedLevel;
 
   return {
-    ...rawBody,
+    ...withSafety,
     generationConfig: {
       ...baseGenCfg,
       thinkingConfig: { thinkingLevel: safeLevel },
@@ -1653,7 +1670,10 @@ export async function callGeminiGenerateContent({
     "Content-Type": "application/json",
   });
   const proxyBody = applyGeminiThinkingConfig(body, targetModel, thinkingLevel);
-  const proxyTimeout = _createTimeoutFetchSignal(signal, effectiveTimeoutMs);
+  // Server proxy (/api/ai/gemini) may try multiple fallback models & keys within its 50s budget,
+  // so give the client fetch at least 55s instead of aborting early at 16s.
+  const proxyTimeoutMs = Math.max(effectiveTimeoutMs, 55_000);
+  const proxyTimeout = _createTimeoutFetchSignal(signal, proxyTimeoutMs);
   try {
     const res = await fetch("/api/ai/gemini", {
       method: "POST",
@@ -3442,7 +3462,7 @@ export async function translateMediaMetadataWithGemini({
   const cfg = getGeminiSubtitleConfig();
   const finalKey = (apiKey || cfg.apiKey || "").trim();
   const finalModel = resolveTaskGeminiModel("metadata", model, cfg);
-  const serverHasKey = !finalKey ? await checkServerGeminiStatus() : true;
+  const serverHasKey = !finalKey ? await checkServerGeminiStatus(true) : true;
   if (!finalKey && !serverHasKey) {
     throw new Error("Gemini API Key оруулаагүй байна.");
   }
@@ -3645,7 +3665,21 @@ export async function translateMediaMetadataWithGemini({
   }
 
   const data = await res.json();
-  const rawText = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "{}")
+  const rawPartText = String(
+    data?.candidates?.[0]?.content?.parts?.[0]?.text || "",
+  ).trim();
+  if (!rawPartText) {
+    const blockReason =
+      data?.promptFeedback?.blockReason ||
+      data?.candidates?.[0]?.finishReason ||
+      "";
+    throw new Error(
+      blockReason
+        ? `Gemini хариу буцаасангүй (${blockReason})`
+        : "Gemini хоосон хариу буцаалаа",
+    );
+  }
+  const rawText = rawPartText
     .replace(/^```json?\s*/i, "")
     .replace(/```$/i, "")
     .trim();
@@ -4605,7 +4639,7 @@ export async function translateSeasonEpisodesWithGemini({
     const cfg = getGeminiSubtitleConfig();
     const finalKey = (apiKey || cfg.apiKey || "").trim();
     const finalModel = resolveTaskGeminiModel("metadata", model, cfg);
-    const serverHasKey = !finalKey ? await checkServerGeminiStatus() : true;
+    const serverHasKey = !finalKey ? await checkServerGeminiStatus(true) : true;
 
     if (!finalKey && !serverHasKey) {
       if (throwOnError) {

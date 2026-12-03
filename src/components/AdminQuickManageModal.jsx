@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { imgUrl, tmdbFetch } from "../utils/api";
 import {
   ADMIN_CATEGORIES,
@@ -181,6 +181,7 @@ export default function AdminQuickManageModal({
   const [autoPrepStatus, setAutoPrepStatus] = useState(null);
   const [autoPrepError, setAutoPrepError] = useState(false);
   const [autoPrepNeedsKey, setAutoPrepNeedsKey] = useState(false);
+  const autoPrepMetaOutcomeRef = useRef(null);
   const [globalAiJob, setGlobalAiJob] = useState(() => getAiSubtitleJobState());
   const isThisItemAiRunning =
     Boolean(globalAiJob?.running) &&
@@ -228,8 +229,41 @@ export default function AdminQuickManageModal({
         );
       }
     };
+    const syncMetaFromStores = () => {
+      const latestAdmin = getAdminItem(mt, item?.id);
+      const latestCached = getCachedMediaMetadata(mt, item?.id);
+      const latestRich = getCachedRichMediaMeta(mt, item?.id);
+      const bestTitle =
+        latestAdmin?.customTitle || latestCached?.title || latestRich?.title || "";
+      const bestOverview =
+        latestAdmin?.customOverview ||
+        latestCached?.overview ||
+        latestRich?.overview ||
+        "";
+      if (bestTitle && isTranslatedCyrillicValue(bestTitle)) {
+        setCustomTitle(bestTitle);
+      }
+      if (bestOverview && hasCyrillicText(bestOverview)) {
+        setCustomOverview(bestOverview);
+      }
+      if (latestRich?.tagline) setTaglineInput(latestRich.tagline);
+      if (latestRich?.collectionName) setCollectionInput(latestRich.collectionName);
+      if (latestRich?.status) setStatusInput(latestRich.status);
+      if (latestRich?.genres && Object.keys(latestRich.genres).length > 0) {
+        setGenreOverrides((prev) => ({ ...prev, ...latestRich.genres }));
+      }
+    };
+    const onDataUpdated = (e) => {
+      if (
+        Number(e?.detail?.tmdbId) === Number(item?.id) &&
+        (e?.detail?.jobKind === "full_meta" || e?.detail?.jobKind === "main_meta")
+      ) {
+        syncMetaFromStores();
+      }
+    };
     window.addEventListener("streambert:mongol-subs-changed", syncSubs);
     window.addEventListener("streambert:ep-meta-changed", onEpMetaChanged);
+    window.addEventListener("streambert:data-updated", onDataUpdated);
     const unsubPool = subscribeGeminiKeyPool(setKeyPoolStatus);
     const unsubJob = subscribeAiSubtitleJob((nextJob) => {
       setGlobalAiJob(nextJob);
@@ -243,30 +277,74 @@ export default function AdminQuickManageModal({
           );
         } else if (!nextJob.running && nextJob.errorMsg) {
           setAutoPrepFinishedAt(nextJob.finishedAt || Date.now());
+          if (nextJob.jobKind && nextJob.jobKind !== "subtitles") {
+            autoPrepMetaOutcomeRef.current = {
+              ok: false,
+              error: nextJob.errorMsg,
+            };
+          }
+          const metaOut = autoPrepMetaOutcomeRef.current;
+          const combinedErr =
+            nextJob.jobKind === "subtitles" && metaOut && !metaOut.ok
+              ? `Мета алдаа: ${metaOut.error} • Хадмал: ${nextJob.errorMsg}`
+              : nextJob.errorMsg;
           setAutoPrepError(true);
-          setAutoPrepNeedsKey(/api\s*key|түлхүүр/i.test(nextJob.errorMsg));
-          setAutoPrepStatus(`⚠️ ${nextJob.errorMsg}`);
+          setAutoPrepNeedsKey(/api\s*key|түлхүүр|401|403/i.test(combinedErr));
+          setAutoPrepStatus(`⚠️ ${combinedErr}`);
         } else if (!nextJob.running && nextJob.summary) {
           setAutoPrepFinishedAt(nextJob.finishedAt || Date.now());
           const failedFirst = nextJob.summary.failedList?.[0];
-          if (
+          if (nextJob.summary.jobKind && nextJob.summary.jobKind !== "subtitles") {
+            autoPrepMetaOutcomeRef.current = { ok: true };
+            syncMetaFromStores();
+            setAutoPrepError(false);
+            setAutoPrepNeedsKey(false);
+            setAutoPrepStatus(
+              "✓ Бүх мэдээлэл Монгол руу амжилттай бэлдэгдлээ!",
+            );
+          } else if (
             nextJob.summary.jobKind === "subtitles" &&
             nextJob.summary.completedCount === 0 &&
             failedFirst
           ) {
-            setAutoPrepError(true);
-            setAutoPrepNeedsKey(false);
-            setAutoPrepStatus(
-              `⚠️ Хадмал: ${failedFirst.label ? `${failedFirst.label} — ` : ""}${failedFirst.error || "Эх хадмал олдсонгүй"}`,
-            );
+            const metaOut = autoPrepMetaOutcomeRef.current;
+            const subMsg = `${failedFirst.label ? `${failedFirst.label} — ` : ""}${failedFirst.error || "Эх хадмал олдсонгүй"}`;
+            if (metaOut && !metaOut.ok) {
+              setAutoPrepError(true);
+              setAutoPrepNeedsKey(
+                /api\s*key|түлхүүр|401|403/i.test(metaOut.error),
+              );
+              setAutoPrepStatus(
+                `⚠️ Мета алдаа: ${metaOut.error} • Хадмал: ${subMsg}`,
+              );
+            } else if (metaOut && metaOut.ok) {
+              setAutoPrepError(true);
+              setAutoPrepNeedsKey(false);
+              setAutoPrepStatus(
+                `✓ Мета Монгол боллоо • ⚠️ Хадмал: ${subMsg} (гараар .SRT оруулна уу)`,
+              );
+            } else {
+              setAutoPrepError(true);
+              setAutoPrepNeedsKey(false);
+              setAutoPrepStatus(`⚠️ Хадмал: ${subMsg}`);
+            }
           } else {
-            setAutoPrepError(false);
-            setAutoPrepNeedsKey(false);
-            setAutoPrepStatus(
-              nextJob.summary.jobKind === "subtitles"
-                ? `✓ Дууслаа: Шинээр ${nextJob.summary.completedCount} • Алгассан ${nextJob.summary.skippedCount}`
-                : "✓ Бүх мэдээлэл Монгол руу амжилттай бэлдэгдлээ!",
-            );
+            const metaOut = autoPrepMetaOutcomeRef.current;
+            if (metaOut && !metaOut.ok) {
+              setAutoPrepError(true);
+              setAutoPrepNeedsKey(
+                /api\s*key|түлхүүр|401|403/i.test(metaOut.error),
+              );
+              setAutoPrepStatus(
+                `⚠️ Мета алдаа: ${metaOut.error} • ✓ Хадмал: Шинээр ${nextJob.summary.completedCount}`,
+              );
+            } else {
+              setAutoPrepError(false);
+              setAutoPrepNeedsKey(false);
+              setAutoPrepStatus(
+                `✓ Дууслаа: Шинээр ${nextJob.summary.completedCount} • Алгассан ${nextJob.summary.skippedCount}`,
+              );
+            }
           }
         }
       }
@@ -284,10 +362,11 @@ export default function AdminQuickManageModal({
       activeMount = false;
       window.removeEventListener("streambert:mongol-subs-changed", syncSubs);
       window.removeEventListener("streambert:ep-meta-changed", onEpMetaChanged);
+      window.removeEventListener("streambert:data-updated", onDataUpdated);
       unsubPool();
       unsubJob();
     };
-  }, [item?.id]);
+  }, [item?.id, mt]);
 
   // Fetch remote episode translations + TMDB details if missing
   useEffect(() => {
@@ -641,6 +720,7 @@ export default function AdminQuickManageModal({
 
   const handleOneClickAutoPrepare = async () => {
     if (autoPreparing) return;
+    autoPrepMetaOutcomeRef.current = null;
     setCheckingKeysForPrep(true);
     setAutoPrepError(false);
     setAutoPrepNeedsKey(false);

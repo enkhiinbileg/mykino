@@ -7,6 +7,12 @@ const RESILIENT_SERVER_FALLBACK_MODELS = [
   "gemini-3.1-flash-lite",
   "gemini-3.7-flash",
 ];
+const DEFAULT_SAFETY_SETTINGS = [
+  { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+  { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+];
 let _rrIndex = 0;
 const _cooldownMap = new Map();
 
@@ -15,7 +21,12 @@ function parseKeys(raw) {
   const seen = new Set();
   const out = [];
   for (const line of String(raw).split(/\r?\n/)) {
-    const clean = line.replace(/#.*$/, "").trim();
+    const clean = line
+      .replace(/#.*$/, "")
+      .trim()
+      .replace(/^(?:export\s+)?[A-Z][A-Z0-9_]{2,}\s*=\s*/i, "")
+      .trim()
+      .replace(/^["']|["']$/g, "");
     if (!clean) continue;
     for (const part of clean.split(/[,;\s]+/)) {
       const k = part.trim().replace(/^["']|["']$/g, "");
@@ -26,6 +37,48 @@ function parseKeys(raw) {
     }
   }
   return out;
+}
+
+function prepareBodyForModel(rawBody = {}, candidateModel = "", isImageModel = false) {
+  const cleanModel = String(candidateModel || "").toLowerCase();
+  const baseGenCfg = { ...(rawBody?.generationConfig || {}) };
+  const nextBody = {
+    ...(rawBody || {}),
+    generationConfig: baseGenCfg,
+  };
+
+  if (!isImageModel && !Array.isArray(nextBody.safetySettings)) {
+    nextBody.safetySettings = DEFAULT_SAFETY_SETTINGS;
+  }
+
+  if (isImageModel || !/^gemini-[34]/i.test(cleanModel)) {
+    delete baseGenCfg.thinkingConfig;
+    return nextBody;
+  }
+
+  if (baseGenCfg.thinkingConfig?.thinkingLevel) {
+    const lvl = String(baseGenCfg.thinkingConfig.thinkingLevel).toLowerCase();
+    const safeLevel =
+      lvl === "minimal" &&
+      (cleanModel.includes("3.8") ||
+        cleanModel.includes("3.7") ||
+        cleanModel.includes("3.6"))
+        ? "low"
+        : lvl;
+    baseGenCfg.thinkingConfig = {
+      ...baseGenCfg.thinkingConfig,
+      thinkingLevel: safeLevel,
+    };
+  }
+  return nextBody;
+}
+
+function isInvalidApiKeyResponse(status, text = "") {
+  if (status === 401 || status === 403) return true;
+  if (status === 400) {
+    return /api\s*key|api_key_invalid|invalid_api_key/i.test(String(text || ""));
+  }
+  return false;
 }
 
 function getOrderedKeys(keys) {
@@ -105,21 +158,55 @@ module.exports = async function handler(req, res) {
     for (const apiKey of candidates) {
       if (Date.now() >= deadlineAt) break;
       let keyErrorStatus = 0;
+      let keyInvalid = false;
       for (const candidateModel of modelsToTry) {
         const remainingMs = deadlineAt - Date.now();
         if (remainingMs < 3_000) break;
+        const attemptTimeoutMs = Math.min(perAttemptTimeoutMs, remainingMs);
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const preparedBody = prepareBodyForModel(
+          payload.body || {},
+          candidateModel,
+          isImageModel,
+        );
         try {
-          const gRes = await fetchWithTimeout(
+          let gRes = await fetchWithTimeout(
             endpoint,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload.body || {}),
+              body: JSON.stringify(preparedBody),
             },
-            Math.min(perAttemptTimeoutMs, remainingMs),
+            attemptTimeoutMs,
           );
-          const text = await gRes.text();
+          let text = await gRes.text();
+
+          // If a fallback model rejects thinkingConfig with HTTP 400, retry once without thinkingConfig
+          if (
+            gRes.status === 400 &&
+            preparedBody?.generationConfig?.thinkingConfig &&
+            /thinking/i.test(text)
+          ) {
+            const strippedGen = { ...(preparedBody.generationConfig || {}) };
+            delete strippedGen.thinkingConfig;
+            const retryRemaining = deadlineAt - Date.now();
+            if (retryRemaining >= 3_000) {
+              gRes = await fetchWithTimeout(
+                endpoint,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    ...preparedBody,
+                    generationConfig: strippedGen,
+                  }),
+                },
+                Math.min(perAttemptTimeoutMs, retryRemaining),
+              );
+              text = await gRes.text();
+            }
+          }
+
           lastStatus = gRes.status;
           lastText = text;
 
@@ -134,6 +221,12 @@ module.exports = async function handler(req, res) {
             continue;
           }
 
+          if (isInvalidApiKeyResponse(gRes.status, text)) {
+            keyInvalid = true;
+            keyErrorStatus = gRes.status;
+            break;
+          }
+
           keyErrorStatus = gRes.status;
           break;
         } catch (fetchErr) {
@@ -142,7 +235,7 @@ module.exports = async function handler(req, res) {
           lastText = JSON.stringify({
             error: {
               message: isTimeout
-                ? `${candidateModel} timeout (45s)`
+                ? `${candidateModel} timeout (${Math.round(attemptTimeoutMs / 1000)}s)`
                 : fetchErr?.message || "Gemini network error",
             },
           });
@@ -151,6 +244,7 @@ module.exports = async function handler(req, res) {
       }
 
       if (
+        keyInvalid ||
         keyErrorStatus === 429 ||
         keyErrorStatus === 401 ||
         keyErrorStatus === 402 ||
@@ -172,3 +266,7 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: { message: err.message } });
   }
 };
+
+module.exports._parseKeys = parseKeys;
+module.exports._prepareBodyForModel = prepareBodyForModel;
+module.exports._isInvalidApiKeyResponse = isInvalidApiKeyResponse;
