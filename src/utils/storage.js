@@ -106,6 +106,8 @@ export const STORAGE_KEYS = {
   GAMEPAD_ENABLED: "gamepadEnabled",
   // Dismissed state for the web-browser AdBlock extension recommendation banner
   ADBLOCK_HINT_DISMISSED: "adblockHintDismissed",
+  // Built-in iframe popup shield (sandbox) mode: "auto" | "strict" | "off"
+  POPUP_SHIELD_MODE: "popupShieldMode",
 };
 
 export const DEFAULT_TMDB_API_KEY =

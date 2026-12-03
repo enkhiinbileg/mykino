@@ -21,6 +21,7 @@ import { AdminSrtUploadButton } from "./MongolSubtitleOverlay";
 import AiSubtitleBatchPanel from "./AiSubtitleBatchPanel";
 import AdminImageEditor from "./AdminImageEditor";
 import AdminSrtEditorPanel from "./AdminSrtEditorPanel";
+import AdminSrtDownloadPanel from "./AdminSrtDownloadPanel";
 import AdminEpisodesEditorTab from "./AdminEpisodesEditorTab";
 import AdminCastEditorTab from "./AdminCastEditorTab";
 import GeminiKeyManagerPanel from "./GeminiKeyManagerPanel";
@@ -1766,6 +1767,17 @@ export default function AdminQuickManageModal({
                     compact
                   />
                 )}
+
+                <AdminSrtDownloadPanel
+                  item={baseItem}
+                  mediaType={mt}
+                  title={customTitle || origMainTitle}
+                  tmdbApiKey={apiKey}
+                  tvMeta={tvMeta}
+                  selectedSeason={subSeason}
+                  selectedEpisode={subEp}
+                  onShowToast={notify}
+                />
 
                 <AiSubtitleBatchPanel
                   item={baseItem}

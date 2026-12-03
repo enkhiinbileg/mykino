@@ -17,6 +17,10 @@ import {
   setEpisodesVisibilityBatch,
 } from "../utils/aiSubtitleTranslator";
 import { getSubKey, hasMongolSubtitle } from "../utils/mongolSubtitles";
+import {
+  downloadSingleEpisodeSrt,
+  downloadBatchEpisodesSrt,
+} from "../utils/srtDownloader";
 import R2VideoUploadButton from "./R2VideoUploadButton";
 
 export default function AdminEpisodesEditorTab({
@@ -48,6 +52,7 @@ export default function AdminEpisodesEditorTab({
   const [bulkVideoText, setBulkVideoText] = useState("");
   const [savingBulkVideos, setSavingBulkVideos] = useState(false);
   const [aiBusyKey, setAiBusyKey] = useState(null); // "season" | "season_force" | "all" | "s1e1"
+  const [downloadingSrtKey, setDownloadingSrtKey] = useState(null); // null | "season_zip" | "s1e1"
   const [subTick, setSubTick] = useState(0);
 
   useEffect(() => {
@@ -306,6 +311,77 @@ export default function AdminEpisodesEditorTab({
       }
     } finally {
       setBulkVisBusy(false);
+    }
+  };
+
+  const handleDownloadSingleEpisodeSrt = async (ep) => {
+    if (downloadingSrtKey) return;
+    const epNum = Number(ep.episode_number ?? ep.episode);
+    const key = `s${effectiveSeasonNum}e${epNum}`;
+    const subKey = getSubKey("tv", tmdbId, effectiveSeasonNum, epNum);
+    setDownloadingSrtKey(key);
+    try {
+      const res = await downloadSingleEpisodeSrt({
+        tmdbId,
+        tmdbApiKey,
+        title: seriesTitle || `TV_${tmdbId}`,
+        mediaType: "tv",
+        season: effectiveSeasonNum,
+        episode: epNum,
+        subKey,
+        sourceMode: "mn_or_source",
+        sourceLang: "en",
+      });
+      if (res.ok) {
+        onShowToast?.(`✓ Татагдлаа: ${res.fileName}`);
+      } else {
+        onShowToast?.(`⚠️ ${res.error || "Хадмал олдсонгүй."}`);
+      }
+    } catch (err) {
+      onShowToast?.(`⚠️ Татах алдаа: ${err?.message || "алдаа"}`);
+    } finally {
+      setDownloadingSrtKey(null);
+    }
+  };
+
+  const handleDownloadSeasonSrtFolder = async () => {
+    if (downloadingSrtKey || rawEpisodes.length === 0) return;
+    setDownloadingSrtKey("season_zip");
+    try {
+      const targets = rawEpisodes.map((ep) => {
+        const epNum = Number(ep.episode_number ?? ep.episode);
+        return {
+          season: effectiveSeasonNum,
+          episode: epNum,
+          subKey: getSubKey("tv", tmdbId, effectiveSeasonNum, epNum),
+          label: `S${effectiveSeasonNum}E${epNum}`,
+        };
+      });
+      const res = await downloadBatchEpisodesSrt({
+        tmdbId,
+        tmdbApiKey,
+        title: seriesTitle || `TV_${tmdbId}`,
+        mediaType: "tv",
+        season: effectiveSeasonNum,
+        scope: "season",
+        targets,
+        sourceMode: "mn_or_source",
+        sourceLang: "en",
+        deliveryMode: "zip",
+      });
+      if (res.ok) {
+        const missNote =
+          res.missing > 0 ? ` (${res.missing} анги олдсонгүй)` : "";
+        onShowToast?.(
+          `✓ ${res.downloaded}/${res.total} ангийн .SRT «${res.zipFileName}» (1 фолдер) татагдлаа!${missNote}`,
+        );
+      } else {
+        onShowToast?.(`⚠️ ${res.error || "Хадмал олдсонгүй."}`);
+      }
+    } catch (err) {
+      onShowToast?.(`⚠️ Бөөнөөр татах алдаа: ${err?.message || "алдаа"}`);
+    } finally {
+      setDownloadingSrtKey(null);
     }
   };
 
@@ -706,6 +782,24 @@ export default function AdminEpisodesEditorTab({
             {aiBusyKey === "all"
               ? "⏳ Бүх бүлгийг орчуулж байна…"
               : "🌐 Бүх бүлгийн ангийг орчуулах"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={Boolean(downloadingSrtKey) || rawEpisodes.length === 0}
+            onClick={handleDownloadSeasonSrtFolder}
+            style={{
+              padding: "6px 12px",
+              fontSize: 12,
+              borderColor: "rgba(56, 189, 248, 0.55)",
+              color: "#7dd3fc",
+              background: "rgba(14, 165, 233, 0.1)",
+            }}
+            title="Энэ бүлгийн бүх ангийн .SRT хадмалыг 1 фолдер (.ZIP) болгож татах"
+          >
+            {downloadingSrtKey === "season_zip"
+              ? "⏳ .SRT фолдер бэлдэж байна…"
+              : `📁 ${effectiveSeasonNum}-р бүлгийн бүх .SRT (1 фолдер)`}
           </button>
           <button
             type="button"
@@ -1169,6 +1263,21 @@ export default function AdminEpisodesEditorTab({
                     title="Зөвхөн энэ ангийн нэр ба тайлбарыг AI-аар орчуулах"
                   >
                     {isBusyThis ? "⏳ AI…" : "🤖 AI Орчуулах"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={Boolean(downloadingSrtKey)}
+                    onClick={() => handleDownloadSingleEpisodeSrt(ep)}
+                    style={{
+                      padding: "4px 9px",
+                      fontSize: 11.5,
+                      borderColor: "rgba(56, 189, 248, 0.5)",
+                      color: "#bae6fd",
+                    }}
+                    title="Зөвхөн энэ ангийн .SRT хадмалыг дангаар нь татах (Монгол байхгүй бол эх хадмал татна)"
+                  >
+                    {downloadingSrtKey === key ? "⏳ .SRT…" : "⬇ .SRT"}
                   </button>
                   <button
                     type="button"

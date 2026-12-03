@@ -155,6 +155,7 @@ export const PLAYER_SOURCES = [
     label: "VidSrc",
     tag: null,
     note: null,
+    sandboxFriendly: true,
     supportsProgress: true,
     progressViaFrames: true, // video is in a nested iframe, needs main-process frame query
     supportsPostMessageSync: false,
@@ -172,6 +173,7 @@ export const PLAYER_SOURCES = [
     label: "Vidfast",
     tag: null,
     note: null,
+    sandboxFriendly: true,
     supportsProgress: true,
     supportsPostMessageSync: true,
     cleanUserAgent: true,
@@ -575,6 +577,11 @@ export const sourceSupportsPostMessageSync = (sourceId) =>
 /** Check whether a browser iframe player supports programmatically turning off built-in subtitles. */
 export const sourceSupportsNativeSubControl = (sourceId) =>
   Boolean(PLAYER_SOURCES.find((s) => s.id === sourceId)?.supportsNativeSubControl);
+
+export const sourceSupportsSandbox = (sourceId) =>
+  Boolean(PLAYER_SOURCES.find((s) => s.id === sourceId)?.sandboxFriendly);
+
+export const SANDBOX_RECOMMENDED_SOURCE = "vidfast";
 
 /** Return a human-readable label for a player source ID. */
 export const getPlayerSourceLabel = (sourceId) =>
