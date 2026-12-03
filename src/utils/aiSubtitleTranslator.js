@@ -22,6 +22,9 @@ import { addOrUpdateAdminItem, getAdminItem } from "./adminCatalog";
 const GEMINI_CONFIG_KEY = "geminiAiSubtitleConfig";
 const GEMINI_IDB_BACKUP_KEY = "__gemini_config_backup_v2__";
 const DEFAULT_KEY_COOLDOWN_MS = 60_000;
+const _isTestRuntime =
+  (typeof import.meta !== "undefined" && import.meta?.env?.MODE === "test") ||
+  (typeof process !== "undefined" && Boolean(process?.env?.VITEST));
 
 export const GEMINI_MODELS = [
   {
@@ -412,16 +415,25 @@ export function removeGeminiApiKey(keyToRemove) {
 }
 
 let _hydratedPromise = null;
+let _hydratedWithAuth = false;
 /**
- * Automatically restore Gemini API keys from IndexedDB or Server (.env.local)
- * if localStorage was cleared or opened on a new port/window.
+ * Automatically restore Gemini API keys from IndexedDB or Server (.env.local / Vercel)
+ * if localStorage was cleared or opened on a new domain/port/window.
+ * Re-checks cleanly after Supabase sign-in if the initial pre-login probe got 401.
  */
-export async function hydrateGeminiConfigFromBackups() {
-  if (_hydratedPromise) return _hydratedPromise;
-  _hydratedPromise = (async () => {
+export async function hydrateGeminiConfigFromBackups({ force = false } = {}) {
+  if (
+    !force &&
+    _hydratedPromise &&
+    (_hydratedWithAuth || getGeminiSubtitleConfig().apiKeys.length > 0)
+  ) {
+    return _hydratedPromise;
+  }
+  const run = (async () => {
     const current = getGeminiSubtitleConfig();
     let mergedKeys = [...current.apiKeys];
     let serverKeys = [];
+    let statusSucceeded = false;
 
     // 1. Check IndexedDB backup
     try {
@@ -439,23 +451,52 @@ export async function hydrateGeminiConfigFromBackups() {
       }
     } catch {}
 
-    // 2. Check Server keys
-    try {
-      const headers = await getSupabaseAuthHeaders();
-      const res = await fetch("/api/ai/status", { headers });
-      if (res.ok) {
-        const data = await res.json();
-        _serverHasKeyCache = !!data?.hasKey;
-        _serverKeyCountCache =
-          Number(data?.keyCount) || (_serverHasKeyCache ? 1 : 0);
-        if (Array.isArray(data?.keys) && data.keys.length > 0) {
-          serverKeys = parseGeminiApiKeys(data.keys);
-          for (const k of serverKeys) {
-            if (!mergedKeys.includes(k)) mergedKeys.push(k);
+    // 2. Check Server keys (requires Admin Bearer JWT on live Vercel; bounded 4s timeout)
+    if (force || mergedKeys.length === 0) {
+      const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => controller.abort(), 4_000)
+        : null;
+      try {
+        const headers = await getSupabaseAuthHeaders();
+        const res = await fetch("/api/ai/status", {
+          headers,
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          statusSucceeded = true;
+          const prevHas = _serverHasKeyCache;
+          const prevCount = _serverKeyCountCache;
+          _serverHasKeyCache = !!data?.hasKey;
+          _serverKeyCountCache =
+            Number(data?.keyCount) || (_serverHasKeyCache ? 1 : 0);
+          if (Array.isArray(data?.keys) && data.keys.length > 0) {
+            serverKeys = parseGeminiApiKeys(data.keys);
+            for (const k of serverKeys) {
+              if (!mergedKeys.includes(k)) mergedKeys.push(k);
+            }
+          }
+          if (
+            typeof window !== "undefined" &&
+            (prevHas !== _serverHasKeyCache || prevCount !== _serverKeyCountCache)
+          ) {
+            window.dispatchEvent(
+              new CustomEvent("streambert:gemini-config-changed", {
+                detail: getGeminiSubtitleConfig(),
+              }),
+            );
           }
         }
+      } catch {} finally {
+        if (timer) clearTimeout(timer);
       }
-    } catch {}
+    }
+
+    if (statusSucceeded) {
+      _hydratedWithAuth = true;
+    }
 
     const serverSet = new Set(serverKeys);
     const serverNeedsSync = mergedKeys.some((k) => !serverSet.has(k));
@@ -478,12 +519,26 @@ export async function hydrateGeminiConfigFromBackups() {
     }
     return getGeminiSubtitleConfig();
   })();
-  return _hydratedPromise;
+  _hydratedPromise = run;
+  return run;
 }
 
-if (typeof window !== "undefined") {
+if (!_isTestRuntime && typeof window !== "undefined") {
   setTimeout(() => {
     hydrateGeminiConfigFromBackups().catch(() => {});
+    try {
+      const sb = getSupabase();
+      sb?.auth?.onAuthStateChange?.((event, session) => {
+        if (
+          session?.access_token &&
+          (event === "INITIAL_SESSION" ||
+            event === "SIGNED_IN" ||
+            event === "TOKEN_REFRESHED")
+        ) {
+          hydrateGeminiConfigFromBackups({ force: true }).catch(() => {});
+        }
+      });
+    } catch {}
   }, 150);
 }
 
@@ -1091,8 +1146,11 @@ export async function checkServerGeminiStatus(force = false) {
     const res = await fetch("/api/ai/status", { headers });
     if (res.ok) {
       const data = await res.json();
+      const prevHas = _serverHasKeyCache;
+      const prevCount = _serverKeyCountCache;
       _serverHasKeyCache = !!data?.hasKey;
       _serverKeyCountCache = Number(data?.keyCount) || (_serverHasKeyCache ? 1 : 0);
+      _hydratedWithAuth = true;
       if (Array.isArray(data?.keys) && data.keys.length > 0) {
         const current = getGeminiSubtitleConfig();
         if (current.apiKeys.length === 0) {
@@ -1102,11 +1160,21 @@ export async function checkServerGeminiStatus(force = false) {
           );
         }
       }
+      if (
+        typeof window !== "undefined" &&
+        (prevHas !== _serverHasKeyCache || prevCount !== _serverKeyCountCache)
+      ) {
+        window.dispatchEvent(
+          new CustomEvent("streambert:gemini-config-changed", {
+            detail: getGeminiSubtitleConfig(),
+          }),
+        );
+      }
       return _serverHasKeyCache;
     }
+    // Do NOT poison cache on 401/403 (e.g. before Supabase Auth session finishes restoring)
+    return false;
   } catch {}
-  _serverHasKeyCache = false;
-  _serverKeyCountCache = 0;
   return false;
 }
 
@@ -1569,7 +1637,7 @@ export async function callGeminiGenerateContent({
     }
 
     // If all client keys were exhausted, check if server proxy has keys before returning error
-    const srvHasKey = await checkServerGeminiStatus();
+    const srvHasKey = await checkServerGeminiStatus(true);
     if (!srvHasKey) {
       if (lastResponse) return lastResponse;
       throw lastNetworkError || new Error("Gemini сүлжээний холболт амжилтгүй боллоо");
@@ -2582,7 +2650,7 @@ export async function runAiSubtitlePipeline({
   signal,
 }) {
   const cfg = getGeminiSubtitleConfig();
-  const serverHasKey = !cfg.apiKey ? await checkServerGeminiStatus() : true;
+  const serverHasKey = !cfg.apiKey ? await checkServerGeminiStatus(true) : true;
   if (!cfg.apiKey && !serverHasKey) {
     throw new Error("Gemini API Key оруулаагүй байна.");
   }
@@ -5391,9 +5459,11 @@ export async function translateAllForAdminMedia({
   if (!id) throw new Error("TMDB ID олдсонгүй");
   if (signal?.aborted) throw new Error("Орчуулгыг зогсоолоо");
 
-  await hydrateGeminiConfigFromBackups();
+  if (getGeminiSubtitleConfig().apiKeys.length === 0) {
+    await hydrateGeminiConfigFromBackups({ force: true });
+  }
   const cfg = getGeminiSubtitleConfig();
-  const hasKey = Boolean(cfg.apiKey) || (await checkServerGeminiStatus());
+  const hasKey = Boolean(cfg.apiKey) || (await checkServerGeminiStatus(true));
   if (!hasKey) {
     throw new Error("Gemini API Key тохируулаагүй байна.");
   }
@@ -5686,10 +5756,6 @@ export async function translateAllForAdminMedia({
 // Keeps AI metadata & subtitle translation running even if the Admin modal
 // is closed or the user navigates to another page, and prioritizes full
 // metadata/cast/episode translation ahead of heavy .srt subtitle batches.
-const _isTestRuntime =
-  (typeof import.meta !== "undefined" && import.meta?.env?.MODE === "test") ||
-  (typeof process !== "undefined" && Boolean(process?.env?.VITEST));
-
 const PENDING_AI_JOBS_STORAGE_KEY = "pendingAiTranslationJobs_v1";
 const AI_SYNC_CHANNEL_NAME = "streambert_ai_job_sync";
 const _syncTabId =

@@ -21,7 +21,12 @@ function parseKeys(raw) {
 module.exports = async function handler(req, res) {
   const admin = await requireAdminUser(req, res, { max: 60, windowMs: 60_000 });
   if (!admin) return;
-  const raw = [process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY]
+  const raw = [
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEYS,
+    process.env.VITE_GEMINI_API_KEY,
+  ]
     .filter(Boolean)
     .join("\n");
   const keys = parseKeys(raw);

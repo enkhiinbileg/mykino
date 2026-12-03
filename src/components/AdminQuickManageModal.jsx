@@ -40,6 +40,11 @@ import {
   getCachedRichMediaMeta,
   saveRichMediaMeta,
   getAiSubtitleJobState,
+  subscribeAiSubtitleJob,
+  checkServerGeminiStatus,
+  getServerGeminiKeyCount,
+  hydrateGeminiConfigFromBackups,
+  getGeminiSubtitleConfig,
   resolveAllTvSeasonEntries,
   translateGenreToMongolian,
   translateTvStatusToMongolian,
@@ -158,6 +163,9 @@ export default function AdminQuickManageModal({
   const [keyPoolStatus, setKeyPoolStatus] = useState(() =>
     getGeminiKeyPoolStatus(),
   );
+  const [serverKeyCount, setServerKeyCount] = useState(() =>
+    getServerGeminiKeyCount(),
+  );
 
   // Source subtitle API keys (Wyzie / SubDL)
   const [wyzieKey, setWyzieKey] = useState("");
@@ -167,14 +175,21 @@ export default function AdminQuickManageModal({
   // 1-Click Auto-Prepare
   const [prepPoster, setPrepPoster] = useState(false);
   const [prepSubs, setPrepSubs] = useState(true);
-  const [autoPreparing, setAutoPreparing] = useState(false);
+  const [checkingKeysForPrep, setCheckingKeysForPrep] = useState(false);
   const [autoPrepStartedAt, setAutoPrepStartedAt] = useState(null);
   const [autoPrepFinishedAt, setAutoPrepFinishedAt] = useState(null);
   const [autoPrepStatus, setAutoPrepStatus] = useState(null);
+  const [autoPrepError, setAutoPrepError] = useState(false);
+  const [autoPrepNeedsKey, setAutoPrepNeedsKey] = useState(false);
+  const [globalAiJob, setGlobalAiJob] = useState(() => getAiSubtitleJobState());
+  const isThisItemAiRunning =
+    Boolean(globalAiJob?.running) &&
+    Number(globalAiJob?.tmdbId) === Number(item?.id);
+  const autoPreparing = checkingKeysForPrep || isThisItemAiRunning;
   const autoPrepElapsedMs = useElapsedMs(
     autoPreparing,
-    autoPrepStartedAt,
-    autoPrepFinishedAt,
+    isThisItemAiRunning ? globalAiJob.startedAt || autoPrepStartedAt : autoPrepStartedAt,
+    isThisItemAiRunning ? null : autoPrepFinishedAt,
   );
 
   const notify = useCallback(
@@ -216,10 +231,61 @@ export default function AdminQuickManageModal({
     window.addEventListener("streambert:mongol-subs-changed", syncSubs);
     window.addEventListener("streambert:ep-meta-changed", onEpMetaChanged);
     const unsubPool = subscribeGeminiKeyPool(setKeyPoolStatus);
+    const unsubJob = subscribeAiSubtitleJob((nextJob) => {
+      setGlobalAiJob(nextJob);
+      if (Number(nextJob?.tmdbId) === Number(item?.id)) {
+        if (nextJob.running && nextJob.progress?.stage) {
+          const pctVal = Number(nextJob.progress.overallPct) || 0;
+          setAutoPrepError(false);
+          setAutoPrepNeedsKey(false);
+          setAutoPrepStatus(
+            `⏳ ${pctVal > 0 ? `${pctVal}% • ` : ""}${nextJob.progress.stage}`,
+          );
+        } else if (!nextJob.running && nextJob.errorMsg) {
+          setAutoPrepFinishedAt(nextJob.finishedAt || Date.now());
+          setAutoPrepError(true);
+          setAutoPrepNeedsKey(/api\s*key|түлхүүр/i.test(nextJob.errorMsg));
+          setAutoPrepStatus(`⚠️ ${nextJob.errorMsg}`);
+        } else if (!nextJob.running && nextJob.summary) {
+          setAutoPrepFinishedAt(nextJob.finishedAt || Date.now());
+          const failedFirst = nextJob.summary.failedList?.[0];
+          if (
+            nextJob.summary.jobKind === "subtitles" &&
+            nextJob.summary.completedCount === 0 &&
+            failedFirst
+          ) {
+            setAutoPrepError(true);
+            setAutoPrepNeedsKey(false);
+            setAutoPrepStatus(
+              `⚠️ Хадмал: ${failedFirst.label ? `${failedFirst.label} — ` : ""}${failedFirst.error || "Эх хадмал олдсонгүй"}`,
+            );
+          } else {
+            setAutoPrepError(false);
+            setAutoPrepNeedsKey(false);
+            setAutoPrepStatus(
+              nextJob.summary.jobKind === "subtitles"
+                ? `✓ Дууслаа: Шинээр ${nextJob.summary.completedCount} • Алгассан ${nextJob.summary.skippedCount}`
+                : "✓ Бүх мэдээлэл Монгол руу амжилттай бэлдэгдлээ!",
+            );
+          }
+        }
+      }
+    });
+    let activeMount = true;
+    hydrateGeminiConfigFromBackups({ force: true })
+      .then(() => checkServerGeminiStatus(true))
+      .then(() => {
+        if (!activeMount) return;
+        setServerKeyCount(getServerGeminiKeyCount());
+        setKeyPoolStatus(getGeminiKeyPoolStatus());
+      })
+      .catch(() => {});
     return () => {
+      activeMount = false;
       window.removeEventListener("streambert:mongol-subs-changed", syncSubs);
       window.removeEventListener("streambert:ep-meta-changed", onEpMetaChanged);
       unsubPool();
+      unsubJob();
     };
   }, [item?.id]);
 
@@ -573,44 +639,75 @@ export default function AdminQuickManageModal({
     onClose?.();
   };
 
-  const handleOneClickAutoPrepare = () => {
+  const handleOneClickAutoPrepare = async () => {
     if (autoPreparing) return;
+    setCheckingKeysForPrep(true);
+    setAutoPrepError(false);
+    setAutoPrepNeedsKey(false);
     setAutoPrepStartedAt(Date.now());
     setAutoPrepFinishedAt(null);
-    persistCurrentItem();
+    setAutoPrepStatus("🔑 AI түлхүүр шалгаж байна…");
 
-    const wantPoster =
-      prepPoster &&
-      Boolean(baseItem.originalPosterPath || customPosterPath || baseItem.poster_path) &&
-      hasAnyGeminiKey();
+    try {
+      await hydrateGeminiConfigFromBackups({ force: true });
+      const srvHasKey = await checkServerGeminiStatus(true);
+      const srvCount = getServerGeminiKeyCount();
+      setServerKeyCount(srvCount);
+      setKeyPoolStatus(getGeminiKeyPoolStatus());
 
-    enqueueMediaAutoTranslateJob({
-      item: {
-        ...baseItem,
-        media_type: mt,
-        title: customTitle || baseItem.title || baseItem.name || "",
-        name: customTitle || baseItem.name || baseItem.title || "",
-        originalTitle:
-          baseItem.originalTitle || baseItem.title || baseItem.name || "",
-      },
-      tmdbId: item.id,
-      mediaType: mt,
-      tmdbApiKey: apiKey,
-      translateMetadata: true,
-      translateSubtitles: prepSubs,
-      localizePoster: wantPoster,
-      tvMeta,
-      onMetadataTranslated: (metaRes) => {
-        if (metaRes?.title) setCustomTitle(metaRes.title.trim());
-        if (metaRes?.overview) setCustomOverview(metaRes.overview.trim());
-        applyTranslatedMetadata(metaRes, { autoSave: true });
-      },
-      onCompleteToast: notify,
-    });
-    setAutoPrepStatus(
-      "🤖 Арын дараалалд орлоо — цонхыг хаасан эсвэл өөр хуудас руу орсон ч үргэлжилнэ!",
-    );
-    notify("🤖 AI бүрэн бэлдэх процесс эхэллээ!");
+      const clientKeys = getGeminiSubtitleConfig().apiKeys;
+      const hasKey = clientKeys.length > 0 || srvHasKey || hasAnyGeminiKey();
+      if (!hasKey) {
+        setAutoPrepError(true);
+        setAutoPrepNeedsKey(true);
+        const msg =
+          "Live сайт дээр Gemini API түлхүүр алга байна — «🔑 AI Түлхүүр» таб руу орж түлхүүрээ нэмнэ үү (эсвэл Vercel дээр GEMINI_API_KEYS тохируулна уу).";
+        setAutoPrepStatus(`⚠️ ${msg}`);
+        notify(`⚠️ ${msg}`);
+        return;
+      }
+
+      persistCurrentItem();
+
+      const wantPoster =
+        prepPoster &&
+        Boolean(
+          baseItem.originalPosterPath ||
+            customPosterPath ||
+            baseItem.poster_path,
+        ) &&
+        hasKey;
+
+      enqueueMediaAutoTranslateJob({
+        item: {
+          ...baseItem,
+          media_type: mt,
+          title: customTitle || baseItem.title || baseItem.name || "",
+          name: customTitle || baseItem.name || baseItem.title || "",
+          originalTitle:
+            baseItem.originalTitle || baseItem.title || baseItem.name || "",
+        },
+        tmdbId: item.id,
+        mediaType: mt,
+        tmdbApiKey: apiKey,
+        translateMetadata: true,
+        translateSubtitles: prepSubs,
+        localizePoster: wantPoster,
+        tvMeta,
+        onMetadataTranslated: (metaRes) => {
+          if (metaRes?.title) setCustomTitle(metaRes.title.trim());
+          if (metaRes?.overview) setCustomOverview(metaRes.overview.trim());
+          applyTranslatedMetadata(metaRes, { autoSave: true });
+        },
+        onCompleteToast: notify,
+      });
+      setAutoPrepStatus(
+        "🤖 Арын дараалалд орлоо — цонхыг хаасан эсвэл өөр хуудас руу орсон ч үргэлжилнэ!",
+      );
+      notify("🤖 AI бүрэн бэлдэх процесс эхэллээ!");
+    } finally {
+      setCheckingKeysForPrep(false);
+    }
   };
 
   const handleBulkSrtFiles = async (fileList) => {
@@ -730,7 +827,12 @@ export default function AdminQuickManageModal({
     { id: "images", label: "🖼️ Постер & Зураг" },
     {
       id: "keys",
-      label: `🔑 AI Түлхүүр (${keyPoolStatus.readyCount}/${keyPoolStatus.total})`,
+      label:
+        keyPoolStatus.total > 0
+          ? `🔑 AI Түлхүүр (${keyPoolStatus.readyCount}/${keyPoolStatus.total})`
+          : serverKeyCount > 0
+            ? `🔑 AI Түлхүүр (Сервер: ${serverKeyCount})`
+            : `🔑 AI Түлхүүр (0)`,
     },
   ];
 
@@ -956,12 +1058,28 @@ export default function AdminQuickManageModal({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 8,
+                  flexWrap: "wrap",
                   fontSize: 11.5,
-                  color: "#a7f3d0",
+                  color: autoPrepError ? "#fca5a5" : "#a7f3d0",
                 }}
               >
-                <span>{autoPrepStatus}</span>
-                {autoPrepStartedAt && (
+                <span style={{ flex: 1, minWidth: 180 }}>{autoPrepStatus}</span>
+                {autoPrepNeedsKey && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setActiveTab("keys")}
+                    style={{
+                      padding: "3px 10px",
+                      fontSize: 11,
+                      borderColor: "rgba(251, 191, 36, 0.65)",
+                      color: "#fde047",
+                    }}
+                  >
+                    🔑 AI Түлхүүр оруулах →
+                  </button>
+                )}
+                {autoPrepStartedAt && !autoPrepNeedsKey && (
                   <AiElapsedTimerBadge
                     elapsedMs={autoPrepElapsedMs}
                     running={autoPreparing}

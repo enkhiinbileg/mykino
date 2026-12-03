@@ -57,7 +57,12 @@ module.exports = async function handler(req, res) {
     const payload = parseJsonBody(req);
     const clientKeys = parseKeys(payload.apiKey || "");
     const serverKeys = parseKeys(
-      [process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY]
+      [
+        process.env.GEMINI_API_KEYS,
+        process.env.GEMINI_API_KEY,
+        process.env.VITE_GEMINI_API_KEYS,
+        process.env.VITE_GEMINI_API_KEY,
+      ]
         .filter(Boolean)
         .join("\n"),
     );
@@ -81,17 +86,28 @@ module.exports = async function handler(req, res) {
       });
     }
 
+    const isImageModel =
+      rawModel.includes("image") ||
+      (Array.isArray(payload.body?.generationConfig?.responseModalities) &&
+        payload.body.generationConfig.responseModalities.includes("IMAGE"));
     const candidates = getOrderedKeys(allKeys);
-    const modelsToTry = [
-      rawModel,
-      ...RESILIENT_SERVER_FALLBACK_MODELS.filter((m) => m !== rawModel),
-    ];
+    const modelsToTry = isImageModel
+      ? [rawModel]
+      : [
+          rawModel,
+          ...RESILIENT_SERVER_FALLBACK_MODELS.filter((m) => m !== rawModel),
+        ];
+    const perAttemptTimeoutMs = isImageModel ? 42_000 : 18_000;
+    const deadlineAt = Date.now() + 50_000;
     let lastStatus = 500;
     let lastText = "{}";
 
     for (const apiKey of candidates) {
+      if (Date.now() >= deadlineAt) break;
       let keyErrorStatus = 0;
       for (const candidateModel of modelsToTry) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 3_000) break;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
         try {
           const gRes = await fetchWithTimeout(
@@ -101,7 +117,7 @@ module.exports = async function handler(req, res) {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(payload.body || {}),
             },
-            45_000,
+            Math.min(perAttemptTimeoutMs, remainingMs),
           );
           const text = await gRes.text();
           lastStatus = gRes.status;

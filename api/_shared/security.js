@@ -43,18 +43,22 @@ function checkRateLimit(bucketKey, maxRequests = 30, windowMs = 60_000) {
   return { allowed: true, remaining: maxRequests - entry.count };
 }
 
+const DEFAULT_SUPABASE_URL = "https://lbyvrpbvgfpffjrioppf.supabase.co";
+const DEFAULT_SUPABASE_ANON_KEY =
+  "sb_publishable_2y9oHEzEJ1STAblWsUz_zg_VKMFI1K4";
+
 function getSupabaseServerConfig() {
   const url = (
     process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
-    ""
+    DEFAULT_SUPABASE_URL
   )
     .trim()
     .replace(/\/+$/, "");
   const anonKey = (
     process.env.SUPABASE_ANON_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
-    ""
+    DEFAULT_SUPABASE_ANON_KEY
   ).trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
   return { url, anonKey, serviceRoleKey };
