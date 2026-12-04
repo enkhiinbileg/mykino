@@ -36,19 +36,34 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
   const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState("all"); // "all" | "populated" | "customized"
   const [saving, setSaving] = useState(false);
+  const [syncError, setSyncError] = useState("");
   const [remoteSynced, setRemoteSynced] = useState(() =>
     hasRemoteCategoryLabelsSynced(),
   );
 
-  // Pull freshest Supabase overrides when opening tab
+  // Pull freshest Supabase overrides when opening tab; if remote has none yet
+  // but this browser already has unsynced local translations, auto-upload them.
   useEffect(() => {
     let active = true;
-    void syncHentaiCategoryLabelsFromSupabase().then((remote) => {
+    void (async () => {
+      const remote = await syncHentaiCategoryLabelsFromSupabase();
       if (!active) return;
+      const isSynced = hasRemoteCategoryLabelsSynced();
       setSavedOverrides(remote);
       setDrafts(buildDraftMap(remote));
-      setRemoteSynced(hasRemoteCategoryLabelsSynced());
-    });
+      setRemoteSynced(isSynced);
+      if (!isSynced && Object.keys(remote || {}).length > 0) {
+        const res = await saveHentaiCategoryLabelOverrides(remote);
+        if (!active) return;
+        setRemoteSynced(Boolean(res.synced));
+        if (res.synced) {
+          setSyncError("");
+          onToast?.("☁️ Таны орчуулгууд Supabase руу автоматаар хадгалагдлаа!");
+        } else if (res.error) {
+          setSyncError(res.error);
+        }
+      }
+    })();
     return () => {
       active = false;
     };
@@ -172,14 +187,16 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
       setDrafts(buildDraftMap(res.overrides));
       if (res.synced) {
         setRemoteSynced(true);
+        setSyncError("");
         onToast?.(
           "✓ Ангиллын Монгол орчуулгууд Supabase-д хадгалагдаж бүх хэрэглэгчдэд шинэчлэгдлээ!",
         );
       } else {
         setRemoteSynced(false);
+        const errText = res.error || "Supabase холболт эсвэл эрх амжилтгүй";
+        setSyncError(errText);
         onToast?.(
-          "⚠ Зөвхөн энэ төхөөрөмж дээр хадгалагдлаа — Supabase алдаа: " +
-            (res.error || "холболт амжилтгүй"),
+          "⚠ Зөвхөн энэ төхөөрөмж дээр хадгалагдлаа — Supabase алдаа: " + errText,
         );
       }
     } finally {
@@ -303,6 +320,66 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
                 type="button"
                 className="btn btn-ghost"
                 disabled={saving}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      JSON.stringify(pendingOverrides, null, 2),
+                    );
+                    onToast?.("📋 Орчуулгын JSON хуулагдлаа");
+                  } catch {
+                    onToast?.("⚠ Хуулж чадсангүй");
+                  }
+                }}
+                style={{ padding: "8px 11px", fontSize: 12 }}
+                title="Бүх өөрчилсөн орчуулгыг JSON хэлбэрээр хуулах"
+              >
+                📋 JSON хуулах
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={saving}
+              onClick={async () => {
+                const raw =
+                  typeof window !== "undefined"
+                    ? window.prompt("Хуулсан ангиллын JSON-оо энд буулгана уу:")
+                    : null;
+                if (!raw) return;
+                try {
+                  const parsed = JSON.parse(raw);
+                  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    onToast?.("⚠ Буруу JSON формат байна");
+                    return;
+                  }
+                  setSaving(true);
+                  const res = await saveHentaiCategoryLabelOverrides(parsed);
+                  setSavedOverrides(res.overrides);
+                  setDrafts(buildDraftMap(res.overrides));
+                  setRemoteSynced(Boolean(res.synced));
+                  setSyncError(res.synced ? "" : res.error || "");
+                  onToast?.(
+                    res.synced
+                      ? "✓ Орчуулгууд орж Supabase-д хадгалагдлаа!"
+                      : "⚠ Энэ төхөөрөмжид орсон ч Supabase алдаа: " +
+                          (res.error || "холболт амжилтгүй"),
+                  );
+                } catch {
+                  onToast?.("⚠ JSON уншиж чадсангүй");
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              style={{ padding: "8px 11px", fontSize: 12 }}
+              title="JSON-оос орчуулга шууд оруулах"
+            >
+              📥 JSON оруулах
+            </button>
+            {customizedCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={saving}
                 onClick={handleResetAll}
                 style={{ padding: "8px 13px", fontSize: 12.5 }}
               >
@@ -334,6 +411,22 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
             </button>
           </div>
         </div>
+
+        {syncError && (
+          <div
+            style={{
+              padding: "10px 14px",
+              borderRadius: 10,
+              background: "rgba(239, 68, 68, 0.14)",
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              color: "#fca5a5",
+              fontSize: 12.5,
+              lineHeight: 1.5,
+            }}
+          >
+            <strong>⚠ Supabase хадгалалтын алдаа:</strong> {syncError}
+          </div>
+        )}
 
         {/* Search + Filter Chips */}
         <div

@@ -65,6 +65,9 @@ import {
   filterItemsToAdminCatalog,
   syncAdminCatalogFromSupabase,
   syncHentaiCategoryLabelsFromSupabase,
+  getHentaiCategoryLabelOverrides,
+  hasRemoteCategoryLabelsSynced,
+  saveHentaiCategoryLabelOverrides,
   ensureAdminCatalogSynced,
   getCatalogItemKey,
   isHentaiOnlyMode,
@@ -181,6 +184,24 @@ function AppShell() {
   useEffect(() => {
     void syncHentaiCategoryLabelsFromSupabase();
   }, []);
+
+  // If an admin has locally saved category translations that aren't in Supabase yet,
+  // automatically push them to Supabase so live site & all devices see them immediately.
+  useEffect(() => {
+    if (authLoading || !isAdmin) return;
+    let cancelled = false;
+    void (async () => {
+      await syncHentaiCategoryLabelsFromSupabase();
+      if (cancelled || hasRemoteCategoryLabelsSynced()) return;
+      const localOverrides = getHentaiCategoryLabelOverrides();
+      if (Object.keys(localOverrides).length > 0) {
+        await saveHentaiCategoryLabelOverrides(localOverrides);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, isAdmin, user?.id]);
 
   const prevAuthRoleKeyRef = useRef(null);
   useEffect(() => {
