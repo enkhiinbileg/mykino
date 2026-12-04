@@ -1444,16 +1444,16 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
     };
 
     try {
-      // 1. Inline "- A / - B" splits across TOP and BOTTOM of screen
+      // 1. Inline "- A / - B" puts MAIN speaker 1 at BOTTOM and 2nd speaker at TOP
       await renderAt(2.0);
       let topBox = container.querySelector(".mn-sub-top-container");
       let bottomBox = container.querySelector(".mn-sub-container");
       expect(topBox).toBeTruthy();
       expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
         "- Түр азнаарай.",
       ]);
-      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
         "- Юу болов?",
       ]);
 
@@ -1467,39 +1467,72 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
         "Ганц хүний яриа\nхоёр дахь мөрөнд.",
       ]);
 
-      // 3. Staggered simultaneous overlapping cues keep speaker 1 anchored at BOTTOM and place overlapping speaker 2 at TOP
+      // 3. Staggered simultaneous overlapping cues keep MAIN speaker at BOTTOM and place overlapping background speaker at TOP
       await renderAt(13.5);
       topBox = container.querySelector(".mn-sub-top-container");
       bottomBox = container.querySelector(".mn-sub-container");
       expect(topBox).toBeTruthy();
       expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
-        "Хоёр дахь хүн давхар ярьж байна.",
-      ]);
       expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
         "Эхний хүн ярьж байна.",
       ]);
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Хоёр дахь хүн давхар ярьж байна.",
+      ]);
 
-      // 4. Non-dashed narrator + speaker 2-line cue splits across TOP and BOTTOM of screen
+      // 4. Non-dashed main speaker + background narrator puts MAIN speaker at BOTTOM and narrator at TOP
       await renderAt(98.0);
       topBox = container.querySelector(".mn-sub-top-container");
       bottomBox = container.querySelector(".mn-sub-container");
       expect(topBox).toBeTruthy();
       expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
         "Одоо больчих л доо!",
       ]);
-      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
         "Ногами ховсны үзүүлбэр",
       ]);
 
-      // Also check splitSubtitleSlots for simultaneous identical-start cues
+      // 5. Verify splitSubtitleSlots puts main speaker at BOTTOM and background/caption/lowercase narrator at TOP
+      // 5a. Identical-start simultaneous cues -> longer/main cue at BOTTOM, short background at TOP
       const sameStartSlots = splitSubtitleSlots([
-        { start: 5, end: 8, text: "Дээд яриа" },
-        { start: 5, end: 7, text: "Доод яриа" },
+        { start: 5, end: 8.5, text: "Хайртай хүнтэйгээ л хамт байхыг хүсэж байна." },
+        { start: 5, end: 6.6, text: "Зүгээр дээ." },
       ]);
-      expect(sameStartSlots.topItems.map((i) => i.text)).toEqual(["Дээд яриа"]);
-      expect(sameStartSlots.bottomItems.map((i) => i.text)).toEqual(["Доод яриа"]);
+      expect(sameStartSlots.bottomItems.map((i) => i.text)).toEqual([
+        "Хайртай хүнтэйгээ л хамт байхыг хүсэж байна.",
+      ]);
+      expect(sameStartSlots.topItems.map((i) => i.text)).toEqual(["Зүгээр дээ."]);
+
+      // 5b. Short background shout starting slightly before long MAIN speaker -> MAIN at BOTTOM, background at TOP
+      const bgFirstSlots = splitSubtitleSlots([
+        { start: 9.0, end: 10.5, text: "Хөөе, битгий түлх!" },
+        { start: 10.2, end: 13.9, text: "өнөөдөр та нараас тусламж хүсэх гэсэн юм." },
+      ]);
+      expect(bgFirstSlots.bottomItems.map((i) => i.text)).toEqual([
+        "өнөөдөр та нараас тусламж хүсэх гэсэн юм.",
+      ]);
+      expect(bgFirstSlots.topItems.map((i) => i.text)).toEqual(["Хөөе, битгий түлх!"]);
+
+      // 5c. Nameplate / timecard always stays at TOP while dialogue stays at BOTTOM
+      const nameplateSlots = splitSubtitleSlots([
+        { start: 1, end: 4, text: "Ногами Изүми\nНаад царай чинь ямар гоё гээч." },
+      ]);
+      expect(nameplateSlots.topItems.map((i) => i.text)).toEqual(["Ногами Изүми"]);
+      expect(nameplateSlots.bottomItems.map((i) => i.text)).toEqual([
+        "Наад царай чинь ямар гоё гээч.",
+      ]);
+
+      // 5d. Lowercase narrator continuation + uppercase main character shout -> narrator TOP, main character BOTTOM
+      const narratorContSlots = splitSubtitleSlots([
+        { start: 1, end: 4, text: "үзүүлбэр үзүүлэхээр...\nОгт болохгүй байна шүү дээ!" },
+      ]);
+      expect(narratorContSlots.topItems.map((i) => i.text)).toEqual([
+        "үзүүлбэр үзүүлэхээр...",
+      ]);
+      expect(narratorContSlots.bottomItems.map((i) => i.text)).toEqual([
+        "Огт болохгүй байна шүү дээ!",
+      ]);
     } finally {
       await act(async () => {
         root.unmount();
@@ -1515,12 +1548,12 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
     const convertSrtToWebVtt =
       mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
     const vtt = convertSrtToWebVtt(
-      "1\n00:00:05,000 --> 00:00:08,000\n- Муу новш чинь! - Дуугаа тат.\n\n2\n00:00:09,000 --> 00:00:11,000\nЯРИЛЦЛАГА — 2015\n\n3\n00:00:12,000 --> 00:00:16,000\nЭхний хүн.\n\n4\n00:00:12,500 --> 00:00:15,000\nДавхар хүн.\n",
+      "1\n00:00:05,000 --> 00:00:08,000\n- Муу новш чинь! - Дуугаа тат.\n\n2\n00:00:09,000 --> 00:00:11,000\nЯРИЛЦЛАГА — 2015\n\n3\n00:00:12,000 --> 00:00:16,000\nЭхний гол хүн ярьж байна.\n\n4\n00:00:12,500 --> 00:00:14,500\nДавхар хүн.\n",
     );
-    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000 line:8%\n- Муу новш чинь!");
-    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000\n- Дуугаа тат.");
+    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000\n- Муу новш чинь!");
+    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000 line:8%\n- Дуугаа тат.");
     expect(vtt).toContain("00:00:09.000 --> 00:00:11.000\nЯРИЛЦЛАГА — 2015");
-    expect(vtt).toContain("00:00:12.500 --> 00:00:15.000 line:8%\nДавхар хүн.");
+    expect(vtt).toContain("00:00:12.500 --> 00:00:14.500 line:8%\nДавхар хүн.");
 
     // Verify Gemini translation prompt includes two-speaker rule and normalizes inline output
     let capturedSystem = "";

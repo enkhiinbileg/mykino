@@ -326,5 +326,53 @@
     "updatedAt": 1796303271742,
     "srtUrl": "/subtitles/tv_326395_s1e1.srt",
     "vttUrl": "/subtitles/tv_326395_s1e1.vtt"
+  },
+  "tv_130802_s1e1": {
+    "key": "tv_130802_s1e1",
+    "fileName": "Imaizumi_Episode_01.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E1",
+    "updatedAt": 1796365496467,
+    "srtUrl": "/subtitles/tv_130802_s1e1.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e1.vtt"
+  },
+  "tv_130802_s1e2": {
+    "key": "tv_130802_s1e2",
+    "fileName": "Imaizumi_Episode_02.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E2",
+    "updatedAt": 1796365497025,
+    "srtUrl": "/subtitles/tv_130802_s1e2.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e2.vtt"
+  },
+  "tv_130802_s1e3": {
+    "key": "tv_130802_s1e3",
+    "fileName": "Imaizumi_Episode_03.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E3",
+    "updatedAt": 1796365497368,
+    "srtUrl": "/subtitles/tv_130802_s1e3.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e3.vtt"
+  },
+  "tv_130802_s1e4": {
+    "key": "tv_130802_s1e4",
+    "fileName": "Imaizumi_Episode_04.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E4",
+    "updatedAt": 1796365497718,
+    "srtUrl": "/subtitles/tv_130802_s1e4.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e4.vtt"
+  },
+  "tv_130802_s1e5": {
+    "key": "tv_130802_s1e5",
+    "fileName": "Imaizumi_Episode_05.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E5",
+    "updatedAt": 1796365498036,
+    "srtUrl": "/subtitles/tv_130802_s1e5.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e5.vtt"
+  },
+  "tv_130802_s1e6": {
+    "key": "tv_130802_s1e6",
+    "fileName": "Imaizumi_Episode_06.mn.srt",
+    "title": "Имайзүмигийн гэр галуудын цугларах газар болсон нь S1E6",
+    "updatedAt": 1796365498449,
+    "srtUrl": "/subtitles/tv_130802_s1e6.srt",
+    "vttUrl": "/subtitles/tv_130802_s1e6.vtt"
   }
 }

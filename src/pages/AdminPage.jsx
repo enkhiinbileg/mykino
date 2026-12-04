@@ -25,6 +25,7 @@ import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import {
   getGeminiKeyPoolStatus,
   subscribeGeminiKeyPool,
+  pushLocalEpisodeTranslationsToSupabase,
 } from "../utils/aiSubtitleTranslator";
 import {
   useAuth,
@@ -457,6 +458,7 @@ export default function AdminPage({
       if (res.ok) {
         await pushLocalCatalogToSupabase();
         await pushLocalSubtitlesToSupabase();
+        await pushLocalEpisodeTranslationsToSupabase();
         await syncAdminCatalogFromSupabase();
         await syncMongolSubsManifest();
         const updatedStatus = await testSupabaseConnection();
@@ -479,6 +481,7 @@ export default function AdminPage({
     try {
       await pushLocalCatalogToSupabase();
       await pushLocalSubtitlesToSupabase();
+      await pushLocalEpisodeTranslationsToSupabase();
       await syncAdminCatalogFromSupabase();
       await syncMongolSubsManifest();
       const res = await testSupabaseConnection();

@@ -388,9 +388,54 @@ function pickNextServerKeys(keys) {
   return [...ordered, ...cooling.map((c) => c.k)];
 }
 
-function mongolSubtitleServerPlugin() {
+function mongolSubtitleServerPlugin(env = {}) {
   const subDir = path.resolve(process.cwd(), "public", "subtitles");
   const manifestPath = path.join(subDir, "manifest.json");
+  const supabaseUrl = (
+    env.SUPABASE_URL ||
+    env.VITE_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const supabaseServiceRoleKey = (
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    ""
+  ).trim();
+
+  const mirrorEpisodeMetaToSupabase = async (safeId, translations) => {
+    if (!supabaseUrl || !supabaseServiceRoleKey || !safeId) return false;
+    const subKey = `__config_ep_meta_${safeId}`;
+    try {
+      const r = await serverFetchWithTimeout(
+        `${supabaseUrl}/rest/v1/streambert_subtitles?on_conflict=sub_key`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: supabaseServiceRoleKey,
+            Authorization: `Bearer ${supabaseServiceRoleKey}`,
+            Prefer: "resolution=merge-duplicates,return=minimal",
+          },
+          body: JSON.stringify({
+            sub_key: subKey,
+            file_name: `${subKey}.json`,
+            title: `Episode Meta ${safeId}`,
+            srt_content: JSON.stringify(translations),
+            srt_url: "",
+            updated_at: Date.now(),
+          }),
+        },
+        6000,
+      );
+      return r.ok;
+    } catch {
+      return false;
+    }
+  };
 
   const ensureDir = () => {
     if (!fs.existsSync(subDir)) {
@@ -701,11 +746,29 @@ function mongolSubtitleServerPlugin() {
         ) {
           try {
             const urlObj = new URL(req.url, "http://localhost");
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            if (urlObj.searchParams.get("list") === "1") {
+              ensureDir();
+              const items = {};
+              for (const fname of fs.readdirSync(subDir)) {
+                const m = fname.match(/^ep_meta_(\d+)\.json$/);
+                if (!m) continue;
+                try {
+                  const parsed = JSON.parse(
+                    fs.readFileSync(path.join(subDir, fname), "utf8") || "{}",
+                  );
+                  if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+                    items[m[1]] = parsed;
+                  }
+                } catch {}
+              }
+              res.end(JSON.stringify({ ok: true, items }));
+              return;
+            }
             const safeId = String(urlObj.searchParams.get("tmdbId") || "").replace(
               /[^0-9]/g,
               "",
             );
-            res.setHeader("Content-Type", "application/json; charset=utf-8");
             if (!safeId) {
               res.statusCode = 400;
               res.end(JSON.stringify({ ok: false, error: "Invalid tmdbId" }));
@@ -734,7 +797,7 @@ function mongolSubtitleServerPlugin() {
           req.on("data", (chunk) => {
             body += chunk;
           });
-          req.on("end", () => {
+          req.on("end", async () => {
             try {
               const payload = JSON.parse(body || "{}");
               const safeId = String(payload.tmdbId || "").replace(/[^0-9]/g, "");
@@ -768,8 +831,13 @@ function mongolSubtitleServerPlugin() {
                 }
               }
               fs.writeFileSync(metaPath, JSON.stringify(merged, null, 2), "utf8");
+              let persisted = "local";
+              if (payload.syncSupabase !== false) {
+                const sbOk = await mirrorEpisodeMetaToSupabase(safeId, merged);
+                if (sbOk) persisted = "streambert_subtitles";
+              }
               res.setHeader("Content-Type", "application/json; charset=utf-8");
-              res.end(JSON.stringify({ ok: true, translations: merged }));
+              res.end(JSON.stringify({ ok: true, persisted, translations: merged }));
             } catch (err) {
               res.statusCode = 500;
               res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -1049,7 +1117,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       react(),
-      mongolSubtitleServerPlugin(),
+      mongolSubtitleServerPlugin(env),
       qpayServerPlugin(env),
       webRootHtmlPlugin,
     ],

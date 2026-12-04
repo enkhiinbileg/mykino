@@ -15,7 +15,20 @@ const VTT_SPEAKER_LABEL_RE =
 const VTT_NAMEPLATE_LINE_RE =
   /^[А-ЯЁӨҮA-Z][а-яёөүa-z-]+(?:\s+[А-ЯЁӨҮA-Z][а-яёөүa-z-]+){1,2}$/;
 const VTT_TIMECARD_LINE_RE =
-  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)$/;
+  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)[.…!]*$/i;
+const VTT_EPISODE_HEADER_RE = /^(?:№\s*\d+[.)\s]|Бүлэг\s+\d+|Анги\s+\d+)/i;
+const VTT_LOWER_START_RE = /^[«"'(\[]?[а-яёөүa-z]/;
+
+function isTopVttCaptionText(text) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.includes("\n")) return false;
+  if (VTT_NAMEPLATE_LINE_RE.test(clean)) return true;
+  if (VTT_TIMECARD_LINE_RE.test(clean)) return true;
+  if (VTT_EPISODE_HEADER_RE.test(clean)) return true;
+  const upperCount = (clean.match(/[А-ЯЁӨҮA-Z]/g) || []).length;
+  const lowerCount = (clean.match(/[а-яёөүa-z]/g) || []).length;
+  return upperCount >= 4 && lowerCount === 0;
+}
 
 function parseVttTimestampSec(ts) {
   const clean = String(ts || "").trim().replace(",", ".");
@@ -145,7 +158,7 @@ function convertSrtToWebVtt(rawText = "") {
 
   const rawBlocks = normalized.split(/\n\s*\n/);
   const outBlocks = [];
-  let activeBottomEnd = -1;
+  let activeBottom = null;
 
   for (const block of rawBlocks) {
     const lines = block.split("\n");
@@ -169,29 +182,78 @@ function convertSrtToWebVtt(rawText = "") {
 
     if (turns.length >= 2) {
       const splitAt = Math.ceil(turns.length / 2);
-      const topText = turns.slice(0, splitAt).join("\n");
-      const bottomText = turns.slice(splitAt).join("\n");
+      const firstText = turns.slice(0, splitAt).join("\n");
+      const secondText = turns.slice(splitAt).join("\n");
+      const firstBelongsTop =
+        (isTopVttCaptionText(firstText) && !isTopVttCaptionText(secondText)) ||
+        (VTT_LOWER_START_RE.test(firstText) && VTT_UPPER_START_RE.test(secondText));
+      const topText = firstBelongsTop ? firstText : secondText;
+      const bottomText = firstBelongsTop ? secondText : firstText;
       const topCue = `${withVttTopPosition(timeLine)}\n${topText}`;
       const bottomCue =
         prefixLines.length > 0
           ? `${prefixLines.join("\n")}\n${timeLine}\n${bottomText}`
           : `${timeLine}\n${bottomText}`;
-      outBlocks.push(topCue, bottomCue);
-      activeBottomEnd = Math.max(activeBottomEnd, endSec);
+      outBlocks.push(bottomCue, topCue);
+      activeBottom = {
+        outIndex: outBlocks.length - 2,
+        startSec,
+        endSec,
+        text: bottomText,
+        prefixLines,
+        timeLine,
+      };
       continue;
     }
 
-    const overlapsActiveBottom = activeBottomEnd - startSec > 0.08;
-    const finalTimeLine = overlapsActiveBottom
-      ? withVttTopPosition(timeLine)
-      : timeLine;
+    const cueText = turns[0];
+    const curIsCaption = isTopVttCaptionText(cueText);
+    const overlapsActiveBottom =
+      activeBottom && activeBottom.endSec - startSec > 0.08;
+
+    let placeOnTop = false;
+    if (overlapsActiveBottom) {
+      const prevIsCaption = isTopVttCaptionText(activeBottom.text);
+      const prevLen = activeBottom.text.replace(/\s+/g, " ").trim().length;
+      const curLen = cueText.replace(/\s+/g, " ").trim().length;
+      const prevDur = Math.max(0.1, activeBottom.endSec - activeBottom.startSec);
+      const curDur = Math.max(0.1, endSec - startSec);
+      const overlapTail = activeBottom.endSec - startSec;
+      const curTakesBottom =
+        !curIsCaption &&
+        (prevIsCaption ||
+          (curLen >= prevLen * 1.6 && curDur >= prevDur * 0.8) ||
+          (curDur >= prevDur * 1.45 && curLen >= prevLen * 1.1) ||
+          (overlapTail <= 0.6 && endSec > activeBottom.endSec + 0.5 && curLen >= prevLen * 0.8));
+
+      if (curTakesBottom) {
+        // Move the previous short/caption cue to TOP and place the main cue at BOTTOM
+        const prevHeader =
+          activeBottom.prefixLines.length > 0
+            ? `${activeBottom.prefixLines.join("\n")}\n${withVttTopPosition(activeBottom.timeLine)}`
+            : withVttTopPosition(activeBottom.timeLine);
+        outBlocks[activeBottom.outIndex] = `${prevHeader}\n${activeBottom.text}`;
+        placeOnTop = false;
+      } else {
+        placeOnTop = true;
+      }
+    }
+
+    const finalTimeLine = placeOnTop ? withVttTopPosition(timeLine) : timeLine;
     const header =
       prefixLines.length > 0
         ? `${prefixLines.join("\n")}\n${finalTimeLine}`
         : finalTimeLine;
-    outBlocks.push(`${header}\n${turns[0]}`);
-    if (!overlapsActiveBottom) {
-      activeBottomEnd = endSec;
+    outBlocks.push(`${header}\n${cueText}`);
+    if (!placeOnTop) {
+      activeBottom = {
+        outIndex: outBlocks.length - 1,
+        startSec,
+        endSec,
+        text: cueText,
+        prefixLines,
+        timeLine,
+      };
     }
   }
 

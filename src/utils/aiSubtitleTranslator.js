@@ -4415,6 +4415,19 @@ function _isGenericEpisodeTitle(rawName = "") {
   );
 }
 
+export const SUPABASE_EPISODE_META_KEY_PREFIX = "__config_ep_meta_";
+
+export function getEpisodeMetaSupabaseKey(tmdbId) {
+  const safeId = String(tmdbId ?? "").replace(/[^0-9]/g, "");
+  return safeId ? `${SUPABASE_EPISODE_META_KEY_PREFIX}${safeId}` : "";
+}
+
+function _isLocalDevOrigin() {
+  if (typeof window === "undefined") return false;
+  const host = String(window.location?.hostname || "").toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
 export function getCachedEpisodeTranslations(tmdbId) {
   if (!tmdbId) return {};
   const fromStorage = storage.get(EP_TRANS_PREFIX + tmdbId);
@@ -4429,27 +4442,41 @@ export async function fetchEpisodeTranslations(tmdbId) {
   if (!tmdbId) return {};
   const local = getCachedEpisodeTranslations(tmdbId);
   const mergeAndCache = (remote) => {
-    if (!remote || typeof remote !== "object") return local;
-    const merged = mergeEpisodeTranslationMaps(local, remote);
+    if (!remote || typeof remote !== "object" || Array.isArray(remote)) return local;
+    const merged = mergeEpisodeTranslationMaps(local, remote, { overwrite: true });
     _episodeTransMemoryCache.set(String(tmdbId), merged);
     storage.set(EP_TRANS_PREFIX + tmdbId, merged);
     return merged;
   };
 
+  let subQueryErrored = false;
   try {
     const sb = getSupabase();
-    if (sb) {
+    const subKey = getEpisodeMetaSupabaseKey(tmdbId);
+    if (sb && subKey) {
+      // 1. Primary: read from streambert_subtitles (__config_ep_meta_<tmdbId>)
+      // (exists on all deployments and excluded from subtitle manifests via __config_% prefix)
       const { data, error } = await sb
-        .from("streambert_episode_meta")
-        .select("translations")
-        .eq("tmdb_id", Number(tmdbId))
+        .from("streambert_subtitles")
+        .select("srt_content")
+        .eq("sub_key", subKey)
         .maybeSingle();
-      if (!error && data?.translations && typeof data.translations === "object") {
-        return mergeAndCache(data.translations);
+      if (error) {
+        subQueryErrored = true;
+      } else if (typeof data?.srt_content === "string" && data.srt_content.trim()) {
+        try {
+          const parsed = JSON.parse(data.srt_content);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+            return mergeAndCache(parsed);
+          }
+        } catch {}
       }
     }
-  } catch {}
+  } catch {
+    subQueryErrored = true;
+  }
 
+  // 2. Server endpoint (local Vite reads public/subtitles/ep_meta_<id>.json; Vercel reads Supabase)
   try {
     const res = await fetch(
       `/api/episodes/translations?tmdbId=${encodeURIComponent(tmdbId)}`,
@@ -4462,15 +4489,37 @@ export async function fetchEpisodeTranslations(tmdbId) {
     }
   } catch {}
 
+  // 3. Static committed JSON fallback
   try {
     const res = await fetch(`/subtitles/ep_meta_${tmdbId}.json?t=${Date.now()}`);
     if (res.ok) {
       const text = await res.text();
       if (text && !/^\s*</.test(text)) {
-        return mergeAndCache(JSON.parse(text));
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+          return mergeAndCache(parsed);
+        }
       }
     }
   } catch {}
+
+  // 4. Secondary fallback only if streambert_subtitles query errored
+  if (subQueryErrored) {
+    try {
+      const sb = getSupabase();
+      if (sb) {
+        const { data, error } = await sb
+          .from("streambert_episode_meta")
+          .select("translations")
+          .eq("tmdb_id", Number(tmdbId))
+          .maybeSingle();
+        if (!error && data?.translations && typeof data.translations === "object") {
+          return mergeAndCache(data.translations);
+        }
+      }
+    } catch {}
+  }
+
   return local;
 }
 
@@ -4523,29 +4572,73 @@ export async function saveEpisodeTranslations(
   });
   _episodeTransMemoryCache.set(String(tmdbId), merged);
   storage.set(EP_TRANS_PREFIX + tmdbId, merged);
-  try {
-    const headers = await getSupabaseAuthHeaders({
-      "Content-Type": "application/json",
-    });
-    await fetch("/api/episodes/translations", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ tmdbId, translations: merged }),
-    });
-  } catch {}
+
+  const subKey = getEpisodeMetaSupabaseKey(tmdbId);
+  let sbSynced = false;
   try {
     const sb = getSupabase();
-    if (sb) {
-      await sb.from("streambert_episode_meta").upsert(
+    if (sb && subKey) {
+      // 1. Primary: persist directly in Supabase streambert_subtitles (__config_ep_meta_<tmdbId>)
+      const { error } = await sb.from("streambert_subtitles").upsert(
         {
-          tmdb_id: Number(tmdbId),
-          translations: merged,
-          updated_at: new Date().toISOString(),
+          sub_key: subKey,
+          file_name: `${subKey}.json`,
+          title: `Episode Meta ${tmdbId}`,
+          srt_content: JSON.stringify(merged),
+          srt_url: "",
+          updated_at: Date.now(),
         },
-        { onConflict: "tmdb_id" },
+        { onConflict: "sub_key" },
       );
+      if (!error) {
+        sbSynced = true;
+      }
     }
   } catch {}
+
+  // 2. Server endpoint: always on localhost (writes public/subtitles/ep_meta_<id>.json + optional service-role mirror)
+  //    and as service-role fallback on live if direct Supabase client upsert failed.
+  const shouldPostServer = !sbSynced || _isLocalDevOrigin();
+  if (shouldPostServer && typeof fetch === "function") {
+    try {
+      const headers = await getSupabaseAuthHeaders({
+        "Content-Type": "application/json",
+      });
+      const res = await fetch("/api/episodes/translations", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tmdbId,
+          translations: merged,
+          syncSupabase: !sbSynced,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.persisted === "streambert_subtitles" || data?.persisted === "streambert_episode_meta") {
+          sbSynced = true;
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Secondary legacy fallback only if both primary and API route failed
+  if (!sbSynced) {
+    try {
+      const sb = getSupabase();
+      if (sb) {
+        await sb.from("streambert_episode_meta").upsert(
+          {
+            tmdb_id: Number(tmdbId),
+            translations: merged,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "tmdb_id" },
+        );
+      }
+    } catch {}
+  }
+
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("streambert:ep-meta-changed", {
@@ -4554,6 +4647,90 @@ export async function saveEpisodeTranslations(
     );
   }
   return merged;
+}
+
+/** Push all local episode metadata/translations (disk ep_meta_*.json + localStorage) to Supabase. */
+export async function pushLocalEpisodeTranslationsToSupabase() {
+  const collected = new Map();
+
+  // 1. Collect from local Vite dev server (public/subtitles/ep_meta_*.json) if available
+  if (typeof fetch === "function") {
+    try {
+      const res = await fetch("/api/episodes/translations?list=1");
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data.items && typeof data.items === "object") {
+          for (const [id, map] of Object.entries(data.items)) {
+            const safeId = String(id || "").replace(/[^0-9]/g, "");
+            if (safeId && map && typeof map === "object" && Object.keys(map).length > 0) {
+              collected.set(safeId, map);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Collect from browser localStorage (streambert_epMeta_<tmdbId>)
+  if (typeof localStorage !== "undefined") {
+    const fullPrefix = `streambert_${EP_TRANS_PREFIX}`;
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (!k.startsWith(fullPrefix)) continue;
+        const safeId = k.slice(fullPrefix.length).replace(/[^0-9]/g, "");
+        if (!safeId) continue;
+        const cached = storage.get(EP_TRANS_PREFIX + safeId);
+        if (!cached || typeof cached !== "object" || Object.keys(cached).length === 0) continue;
+        const prev = collected.get(safeId);
+        collected.set(
+          safeId,
+          prev ? mergeEpisodeTranslationMaps(prev, cached) : cached,
+        );
+      }
+    } catch {}
+  }
+
+  if (collected.size === 0) return { ok: true, count: 0 };
+
+  const sb = getSupabase();
+  let pushed = 0;
+  for (const [safeId, translations] of collected.entries()) {
+    const subKey = getEpisodeMetaSupabaseKey(safeId);
+    if (!subKey) continue;
+    let ok = false;
+    if (sb) {
+      try {
+        const { error } = await sb.from("streambert_subtitles").upsert(
+          {
+            sub_key: subKey,
+            file_name: `${subKey}.json`,
+            title: `Episode Meta ${safeId}`,
+            srt_content: JSON.stringify(translations),
+            srt_url: "",
+            updated_at: Date.now(),
+          },
+          { onConflict: "sub_key" },
+        );
+        if (!error) ok = true;
+      } catch {}
+    }
+    if (!ok && typeof fetch === "function") {
+      try {
+        const headers = await getSupabaseAuthHeaders({
+          "Content-Type": "application/json",
+        });
+        const res = await fetch("/api/episodes/translations", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ tmdbId: safeId, translations, syncSupabase: true }),
+        });
+        if (res.ok) ok = true;
+      } catch {}
+    }
+    if (ok) pushed++;
+  }
+
+  return { ok: true, count: pushed };
 }
 
 /** Toggle a single episode's public visibility on the site (persists locally + Supabase). */

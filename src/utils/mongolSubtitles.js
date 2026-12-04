@@ -236,7 +236,8 @@ export async function syncMongolSubsManifest() {
     try {
       const { data, error } = await sb
         .from("streambert_subtitles")
-        .select("sub_key, file_name, title, srt_url, updated_at");
+        .select("sub_key, file_name, title, srt_url, updated_at")
+        .not("sub_key", "like", "__config_%");
 
       if (!error && Array.isArray(data)) {
         if (data.length === 0 && Object.keys(memoryManifest).length > 0) {
@@ -890,7 +891,9 @@ const SPEAKER_LABEL_RE =
 const NAMEPLATE_LINE_RE =
   /^[А-ЯЁӨҮA-Z][а-яёөүa-z-]+(?:\s+[А-ЯЁӨҮA-Z][а-яёөүa-z-]+){1,2}$/;
 const TIMECARD_LINE_RE =
-  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)$/;
+  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)[.…!]*$/i;
+const EPISODE_HEADER_RE = /^(?:№\s*\d+[.)\s]|Бүлэг\s+\d+|Анги\s+\d+)/i;
+const LOWER_START_RE = /^[«"'(\[]?[а-яёөүa-z]/;
 const SUBTITLE_HTML_TAG_RE =
   /<\/?(?:i|b|u|s|font|span|div|br|ruby|rt|rp|v|c)(?:\b[^>]*)?>/gi;
 const MICRO_OVERLAP_THRESHOLD_SEC = 0.08;
@@ -1102,18 +1105,73 @@ export function buildSubtitleDisplayItems(
   return items;
 }
 
+function isTopCaptionText(text) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.includes("\n")) return false;
+  if (NAMEPLATE_LINE_RE.test(clean)) return true;
+  if (TIMECARD_LINE_RE.test(clean)) return true;
+  if (EPISODE_HEADER_RE.test(clean)) return true;
+  const upperCount = (clean.match(/[А-ЯЁӨҮA-Z]/g) || []).length;
+  const lowerCount = (clean.match(/[а-яёөүa-z]/g) || []).length;
+  if (upperCount >= 4 && lowerCount === 0) return true;
+  return false;
+}
+
+function pickPrimaryBottomCueIndex(activeCues = []) {
+  if (activeCues.length <= 1) return 0;
+
+  const nonCaptionIdxs = [];
+  for (let i = 0; i < activeCues.length; i++) {
+    if (!isTopCaptionText(activeCues[i]?.text)) nonCaptionIdxs.push(i);
+  }
+  const candidates =
+    nonCaptionIdxs.length > 0
+      ? nonCaptionIdxs
+      : activeCues.map((_, idx) => idx);
+
+  let bestIdx = candidates[0];
+  for (let k = 1; k < candidates.length; k++) {
+    const idx = candidates[k];
+    const best = activeCues[bestIdx];
+    const cur = activeCues[idx];
+    const bestLen = String(best.text || "").replace(/\s+/g, " ").trim().length;
+    const curLen = String(cur.text || "").replace(/\s+/g, " ").trim().length;
+    const bestDur = Math.max(
+      0.1,
+      Number(best.end || 0) - Number(best.start || 0),
+    );
+    const curDur = Math.max(0.1, Number(cur.end || 0) - Number(cur.start || 0));
+    const overlapTail = Number(best.end || 0) - Number(cur.start || 0);
+
+    const curMuchMoreSubstantial =
+      (curLen >= bestLen * 1.6 && curDur >= bestDur * 0.8) ||
+      (curDur >= bestDur * 1.45 && curLen >= bestLen * 1.1);
+    const bestIsFadingTail =
+      overlapTail <= 0.6 &&
+      Number(cur.end || 0) > Number(best.end || 0) + 0.5 &&
+      curLen >= bestLen * 0.8;
+
+    if (curMuchMoreSubstantial || bestIsFadingTail) {
+      bestIdx = idx;
+    }
+  }
+  return bestIdx;
+}
+
 /**
- * Split active subtitle cues into `{ topItems, bottomItems }` so a single
- * speaker stays at the bottom of the screen while two different speakers /
- * simultaneous speech separate cleanly across the TOP and BOTTOM of the frame:
+ * Split active subtitle cues into `{ topItems, bottomItems }` so the MAIN
+ * speaker ALWAYS stays at the bottom of the screen while background /
+ * secondary simultaneous speakers and on-screen captions appear at the TOP:
  *
  * - 1 speaker (1 turn total): bottom only (`topItems: []`, `bottomItems: [item]`).
- * - 1 cue with 2+ speaker turns (e.g. `- А?\n- Б.` or `Одоо больчих л доо!\nНогами ховсны үзүүлбэр`):
- *   first turn(s) at TOP, second turn(s) at BOTTOM.
+ * - 1 cue with 2+ turns:
+ *   - If turn 0 is an on-screen nameplate/timecard/header or a lowercase
+ *     continuation while turn 1 is a new uppercase utterance: turn 0 at TOP, turn 1+ at BOTTOM.
+ *   - Otherwise (main speaker first, 2nd/background speaker second):
+ *     main speaker (turn 0) at BOTTOM, secondary speaker (turn 1+) at TOP.
  * - 2+ simultaneous overlapping cues:
- *   - Started at practically the same instant (< 50ms apart): first cue at TOP, later cue(s) at BOTTOM.
- *   - Staggered overlap (Speaker A was already on screen at bottom when Speaker B chimes in):
- *     keep Speaker A anchored at BOTTOM (no visual jump) and display overlapping Speaker B at TOP.
+ *   - Primary/main dialogue cue (non-caption, longer/continuing floor holder) at BOTTOM,
+ *     background/secondary/caption cue(s) at TOP.
  */
 export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
   if (!Array.isArray(activeCues) || activeCues.length === 0) {
@@ -1125,23 +1183,31 @@ export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
     if (items.length <= 1) {
       return { topItems: [], bottomItems: items };
     }
+    const firstText = String(items[0]?.text || "").trim();
+    const secondText = String(items[1]?.text || "").trim();
+    const firstBelongsTop =
+      (isTopCaptionText(firstText) && !isTopCaptionText(secondText)) ||
+      (LOWER_START_RE.test(firstText) && UPPER_START_RE.test(secondText));
+
     const splitAt = Math.ceil(items.length / 2);
+    if (firstBelongsTop) {
+      return {
+        topItems: items.slice(0, splitAt),
+        bottomItems: items.slice(splitAt),
+      };
+    }
     return {
-      topItems: items.slice(0, splitAt),
-      bottomItems: items.slice(splitAt),
+      bottomItems: items.slice(0, splitAt),
+      topItems: items.slice(splitAt),
     };
   }
 
-  const firstCue = activeCues[0];
-  const secondCue = activeCues[1];
-  const startedTogether =
-    Math.abs(Number(secondCue?.start || 0) - Number(firstCue?.start || 0)) < 0.05;
+  const bottomIdx = pickPrimaryBottomCueIndex(activeCues);
+  const bottomCues = [activeCues[bottomIdx]];
+  const topCues = activeCues.filter((_, idx) => idx !== bottomIdx);
 
-  const topCues = startedTogether ? [firstCue] : activeCues.slice(1);
-  const bottomCues = startedTogether ? activeCues.slice(1) : [firstCue];
-
-  const topItems = buildSubtitleDisplayItems(topCues, []);
   const bottomItems = buildSubtitleDisplayItems(bottomCues, []);
+  const topItems = buildSubtitleDisplayItems(topCues, []);
 
   if (Array.isArray(activeSourceCues) && activeSourceCues.length > 0) {
     const srcTurns = [];
@@ -1152,9 +1218,7 @@ export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
         if (clean) srcTurns.push(clean);
       }
     }
-    const orderedItems = startedTogether
-      ? [...topItems, ...bottomItems]
-      : [...bottomItems, ...topItems];
+    const orderedItems = [...bottomItems, ...topItems];
     if (srcTurns.length === orderedItems.length) {
       for (let i = 0; i < orderedItems.length; i++) {
         orderedItems[i].secondaryText = srcTurns[i];
