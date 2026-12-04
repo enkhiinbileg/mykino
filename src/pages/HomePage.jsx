@@ -557,7 +557,7 @@ export default function HomePage({
       (a.label || a.shortLabel).localeCompare(b.label || b.shortLabel, "mn"),
     );
     return { populatedVisualGenres: populated, emptyVisualGenres: empty };
-  }, [hentaiGenreItemsMap, catGridQuery]);
+  }, [hentaiGenreItemsMap, catGridQuery, metaTick]);
 
   const hentaiUncategorizedItems = useMemo(
     () => adminHentaiItems.filter((a) => !hasHentaiGenreAssigned(a)),

@@ -7,6 +7,8 @@ const ANILIST_TAGS_CACHE_TTL = 1000 * 60 * 60 * 24 * 14; // 14 days
 export const HENTAI_CATEGORY_LABELS_STORAGE_KEY =
   "streambert_hentaiCategoryLabels_v1";
 const SUPABASE_CATEGORY_LABELS_CONFIG_KEY = "hentai_category_labels";
+export const SUPABASE_CATEGORY_LABELS_SUB_KEY =
+  "__config_hentai_category_labels__";
 
 const ANILIST_ADULT_TAGS_QUERY = `
 query ($search: String, $isAdult: Boolean) {
@@ -881,6 +883,11 @@ export const DEFAULT_HENTAI_CATEGORY_LABELS = Object.freeze(
 );
 
 let _customCategoryLabelOverrides = {};
+let _categoryLabelsRemoteSynced = false;
+
+export function hasRemoteCategoryLabelsSynced() {
+  return _categoryLabelsRemoteSynced;
+}
 
 function sanitizeCategoryLabelOverrides(raw) {
   const clean = {};
@@ -965,18 +972,38 @@ export async function saveHentaiCategoryLabelOverrides(overrides = {}) {
   try {
     const sb = getSupabase();
     if (sb) {
-      const { error } = await sb.from("streambert_app_config").upsert(
+      // Primary: store in streambert_subtitles under __config_hentai_category_labels__
+      // (already exists on all deployments & excluded from subtitle manifests via __config_% prefix)
+      const { error: subErr } = await sb.from("streambert_subtitles").upsert(
         {
-          config_key: SUPABASE_CATEGORY_LABELS_CONFIG_KEY,
-          config_value: clean,
-          updated_at: new Date().toISOString(),
+          sub_key: SUPABASE_CATEGORY_LABELS_SUB_KEY,
+          file_name: `${SUPABASE_CATEGORY_LABELS_SUB_KEY}.json`,
+          title: "Hentai Category Labels Config",
+          srt_content: JSON.stringify(clean),
+          srt_url: "",
+          updated_at: Date.now(),
         },
-        { onConflict: "config_key" },
+        { onConflict: "sub_key" },
       );
-      if (error) {
-        errorMsg = error.message || String(error);
-      } else {
+      if (!subErr) {
         synced = true;
+        _categoryLabelsRemoteSynced = true;
+      } else {
+        errorMsg = subErr.message || String(subErr);
+        // Secondary fallback: streambert_app_config (for deployments that ran migration 001)
+        const { error: cfgErr } = await sb.from("streambert_app_config").upsert(
+          {
+            config_key: SUPABASE_CATEGORY_LABELS_CONFIG_KEY,
+            config_value: clean,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "config_key" },
+        );
+        if (!cfgErr) {
+          synced = true;
+          _categoryLabelsRemoteSynced = true;
+          errorMsg = null;
+        }
       }
     }
   } catch (err) {
@@ -990,16 +1017,41 @@ export async function syncHentaiCategoryLabelsFromSupabase() {
   try {
     const sb = getSupabase();
     if (!sb) return getHentaiCategoryLabelOverrides();
-    const { data, error } = await sb
-      .from("streambert_app_config")
-      .select("config_value")
-      .eq("config_key", SUPABASE_CATEGORY_LABELS_CONFIG_KEY)
+
+    // Primary: read from streambert_subtitles (__config_hentai_category_labels__)
+    const { data: subRow, error: subErr } = await sb
+      .from("streambert_subtitles")
+      .select("srt_content")
+      .eq("sub_key", SUPABASE_CATEGORY_LABELS_SUB_KEY)
       .maybeSingle();
-    if (!error && data?.config_value && typeof data.config_value === "object") {
-      return applyHentaiCategoryLabelOverrides(data.config_value, {
-        persistLocal: true,
-        emit: true,
-      });
+
+    if (!subErr && subRow && typeof subRow.srt_content === "string") {
+      try {
+        const parsed = JSON.parse(subRow.srt_content);
+        if (parsed && typeof parsed === "object") {
+          _categoryLabelsRemoteSynced = true;
+          return applyHentaiCategoryLabelOverrides(parsed, {
+            persistLocal: true,
+            emit: true,
+          });
+        }
+      } catch {}
+    }
+
+    // Secondary fallback only if streambert_subtitles query errored
+    if (subErr) {
+      const { data, error } = await sb
+        .from("streambert_app_config")
+        .select("config_value")
+        .eq("config_key", SUPABASE_CATEGORY_LABELS_CONFIG_KEY)
+        .maybeSingle();
+      if (!error && data?.config_value && typeof data.config_value === "object") {
+        _categoryLabelsRemoteSynced = true;
+        return applyHentaiCategoryLabelOverrides(data.config_value, {
+          persistLocal: true,
+          emit: true,
+        });
+      }
     }
   } catch {}
   return getHentaiCategoryLabelOverrides();

@@ -32,9 +32,13 @@ import {
   getHentaiGenreById,
   classifyHentaiCategoriesFromSignals,
   applyHentaiCategoryLabelOverrides,
+  saveHentaiCategoryLabelOverrides,
+  syncHentaiCategoryLabelsFromSupabase,
   resetHentaiCategoryLabelOverrides,
   getDefaultHentaiCategoryLabels,
   getHentaiCategoryLabelOverrides,
+  hasRemoteCategoryLabelsSynced,
+  SUPABASE_CATEGORY_LABELS_SUB_KEY,
   buildAdminCatalogMap,
   isCatalogItemHidden,
   isItemInAdminCatalog,
@@ -2676,6 +2680,7 @@ describe("classifyHentaiCategoriesFromSignals — automatic Hentai category sort
   });
 
   it("applies, persists, syncs derived admin lists, and resets custom Mongolian category translations", async () => {
+    expect(SUPABASE_CATEGORY_LABELS_SUB_KEY).toMatch(/^__config_/);
     const defaults = getDefaultHentaiCategoryLabels();
     const defaultCreampie = defaults.hentai_creampie;
 
@@ -2713,5 +2718,75 @@ describe("classifyHentaiCategoriesFromSignals — automatic Hentai category sort
       defaultCreampie.label,
     );
     expect(getHentaiCategoryLabelOverrides().hentai_creampie).toBeUndefined();
+  });
+
+  it("saves and syncs custom Mongolian category labels via streambert_subtitles __config_ row", async () => {
+    const savedRows = new Map();
+    const fakeSb = {
+      from: vi.fn((table) => {
+        if (table !== "streambert_subtitles") {
+          return {
+            upsert: vi.fn(async () => ({ error: { message: "404 table missing" } })),
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                maybeSingle: vi.fn(async () => ({
+                  data: null,
+                  error: { message: "404 table missing" },
+                })),
+              })),
+            })),
+          };
+        }
+        return {
+          upsert: vi.fn(async (row) => {
+            savedRows.set(row.sub_key, row);
+            return { error: null };
+          }),
+          select: vi.fn(() => ({
+            eq: vi.fn((col, val) => ({
+              maybeSingle: vi.fn(async () => ({
+                data: savedRows.get(val) || null,
+                error: null,
+              })),
+            })),
+          })),
+        };
+      }),
+    };
+
+    getSupabase.mockReturnValue(fakeSb);
+    try {
+      const saveRes = await saveHentaiCategoryLabelOverrides({
+        hentai_creampie: { shortLabel: "Дотор нь тавих", label: "Дотор нь тавих" },
+        hentai_ntr: { shortLabel: "Араар тавилт", label: "Араар тавилт" },
+      });
+      expect(saveRes.ok).toBe(true);
+      expect(saveRes.synced).toBe(true);
+      expect(saveRes.error).toBeNull();
+      expect(hasRemoteCategoryLabelsSynced()).toBe(true);
+
+      const stored = savedRows.get(SUPABASE_CATEGORY_LABELS_SUB_KEY);
+      expect(stored).toBeTruthy();
+      expect(typeof stored.updated_at).toBe("number");
+      expect(JSON.parse(stored.srt_content)).toEqual({
+        hentai_creampie: { shortLabel: "Дотор нь тавих", label: "Дотор нь тавих" },
+        hentai_ntr: { shortLabel: "Араар тавилт", label: "Араар тавилт" },
+      });
+
+      // Simulate fresh visitor on uzverse.site (local reset -> sync from Supabase)
+      applyHentaiCategoryLabelOverrides({}, { persistLocal: true, emit: false });
+      expect(getHentaiGenreById("hentai_creampie")?.shortLabel).not.toBe(
+        "Дотор нь тавих",
+      );
+
+      await syncHentaiCategoryLabelsFromSupabase();
+      expect(getHentaiGenreById("hentai_creampie")?.shortLabel).toBe(
+        "Дотор нь тавих",
+      );
+      expect(getHentaiGenreById("hentai_ntr")?.shortLabel).toBe("Араар тавилт");
+    } finally {
+      getSupabase.mockReturnValue(null);
+      await resetHentaiCategoryLabelOverrides(null);
+    }
   });
 });

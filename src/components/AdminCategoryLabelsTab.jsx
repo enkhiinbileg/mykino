@@ -3,6 +3,7 @@ import {
   HENTAI_GENRES,
   getDefaultHentaiCategoryLabels,
   getHentaiCategoryLabelOverrides,
+  hasRemoteCategoryLabelsSynced,
   saveHentaiCategoryLabelOverrides,
   resetHentaiCategoryLabelOverrides,
   syncHentaiCategoryLabelsFromSupabase,
@@ -35,6 +36,9 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
   const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState("all"); // "all" | "populated" | "customized"
   const [saving, setSaving] = useState(false);
+  const [remoteSynced, setRemoteSynced] = useState(() =>
+    hasRemoteCategoryLabelsSynced(),
+  );
 
   // Pull freshest Supabase overrides when opening tab
   useEffect(() => {
@@ -43,6 +47,7 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
       if (!active) return;
       setSavedOverrides(remote);
       setDrafts(buildDraftMap(remote));
+      setRemoteSynced(hasRemoteCategoryLabelsSynced());
     });
     return () => {
       active = false;
@@ -166,13 +171,15 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
       setSavedOverrides(res.overrides);
       setDrafts(buildDraftMap(res.overrides));
       if (res.synced) {
+        setRemoteSynced(true);
         onToast?.(
-          "✓ Ангиллын Монгол орчуулгууд хадгалагдаж бүх хэрэглэгчдэд шинэчлэгдлээ!",
+          "✓ Ангиллын Монгол орчуулгууд Supabase-д хадгалагдаж бүх хэрэглэгчдэд шинэчлэгдлээ!",
         );
       } else {
+        setRemoteSynced(false);
         onToast?.(
-          "✓ Ангиллын орчуулгууд энэ төхөөрөмж дээр хадгалагдлаа" +
-            (res.error ? ` (Supabase: ${res.error})` : ""),
+          "⚠ Зөвхөн энэ төхөөрөмж дээр хадгалагдлаа — Supabase алдаа: " +
+            (res.error || "холболт амжилтгүй"),
         );
       }
     } finally {
@@ -242,8 +249,46 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
           }}
         >
           <div>
-            <div style={{ fontSize: 16.5, fontWeight: 700, color: "#fff" }}>
-              🏷️ Ангиллын орчуулга засах ({HENTAI_GENRES.length})
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ fontSize: 16.5, fontWeight: 700, color: "#fff" }}>
+                🏷️ Ангиллын орчуулга засах ({HENTAI_GENRES.length})
+              </div>
+              {remoteSynced ? (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: "rgba(34, 197, 94, 0.14)",
+                    border: "1px solid rgba(34, 197, 94, 0.35)",
+                    color: "#86efac",
+                  }}
+                >
+                  ☁️ Supabase синк идэвхтэй
+                </span>
+              ) : customizedCount > 0 ? (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: "rgba(245, 158, 11, 0.15)",
+                    border: "1px solid rgba(245, 158, 11, 0.45)",
+                    color: "#fde68a",
+                  }}
+                >
+                  ⚠ Зөвхөн энэ хөтөч дээр — «Хадгалах» дарж бүх сайт руу илгээнэ үү
+                </span>
+              ) : null}
             </div>
             <div style={{ fontSize: 12.5, color: "var(--text3)", marginTop: 3 }}>
               Товч нэр нь товчнууд болон карт дээр, Бүтэн нэр нь мөрийн гарчиг
@@ -274,7 +319,7 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
                 fontSize: 13,
                 fontWeight: 700,
                 background:
-                  dirtyCount > 0
+                  dirtyCount > 0 || (!remoteSynced && customizedCount > 0)
                     ? "linear-gradient(135deg, #f43f5e, #e11d48)"
                     : undefined,
               }}
@@ -283,7 +328,9 @@ export default function AdminCategoryLabelsTab({ catalog = [], onToast }) {
                 ? "⏳ Хадгалж байна…"
                 : dirtyCount > 0
                   ? `💾 Хадгалах (${dirtyCount} өөрчлөлт)`
-                  : "💾 Хадгалах"}
+                  : !remoteSynced && customizedCount > 0
+                    ? `☁️ Сайт руу илгээх (${customizedCount})`
+                    : "💾 Хадгалах"}
             </button>
           </div>
         </div>

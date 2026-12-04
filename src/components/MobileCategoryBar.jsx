@@ -55,11 +55,25 @@ export const NAV_CATEGORIES = HENTAI_ONLY_MODE
   : FULL_NAV_CATEGORIES;
 
 export function getNavCategories() {
-  return isHentaiOnlyMode() ? HENTAI_NAV_CATEGORIES : FULL_NAV_CATEGORIES;
+  if (!isHentaiOnlyMode()) return FULL_NAV_CATEGORIES;
+  return [
+    { id: "all", label: "Нүүр" },
+    ...HENTAI_NAV_GENRES.map((g) => ({ id: g.id, label: g.shortLabel })),
+  ];
 }
 
 export function getAllSheetCategories() {
-  return isHentaiOnlyMode() ? ALL_HENTAI_SHEET_CATEGORIES : FULL_NAV_CATEGORIES;
+  if (!isHentaiOnlyMode()) return FULL_NAV_CATEGORIES;
+  return [
+    { id: "all", label: "Нүүр", enLabel: "HOME", keywords: ["нүүр", "all", "home"] },
+    ...HENTAI_GENRES.map((g) => ({
+      id: g.id,
+      label: g.label,
+      shortLabel: g.shortLabel,
+      enLabel: g.enLabel,
+      keywords: g.keywords || [],
+    })),
+  ];
 }
 
 export function GridMenuIcon({ size = 15 }) {
