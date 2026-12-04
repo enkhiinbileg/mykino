@@ -16,6 +16,7 @@ import {
   uploadMongolSrtText,
   isUntranslatedCueText,
   analyzeSrtMongolianCoverage,
+  normalizeDialogueText,
 } from "./mongolSubtitles";
 import { addOrUpdateAdminItem, getAdminItem } from "./adminCatalog";
 
@@ -1733,11 +1734,14 @@ export function parseSrtBlocks(srtText) {
       .filter(Boolean);
 
     if (textLines.length > 0) {
-      blocks.push({
-        id: blocks.length + 1,
-        timeLine,
-        text: textLines.join("\n"),
-      });
+      const normalizedText = normalizeDialogueText(textLines.join("\n"));
+      if (normalizedText) {
+        blocks.push({
+          id: blocks.length + 1,
+          timeLine,
+          text: normalizedText,
+        });
+      }
     }
   }
 
@@ -1750,7 +1754,10 @@ export function parseSrtBlocks(srtText) {
 export function buildSrtFromBlocks(blocks) {
   return (
     blocks
-      .map((b, idx) => `${idx + 1}\n${b.timeLine}\n${(b.text || "").trim()}`)
+      .map(
+        (b, idx) =>
+          `${idx + 1}\n${b.timeLine}\n${normalizeDialogueText(b.text || "")}`,
+      )
       .join("\n\n") + "\n"
   );
 }
@@ -2066,7 +2073,8 @@ async function translateBatchWithGemini({
     '   - Буруу: "Надад завсарлага өгөөч" -> Зөв: "Больж үз дээ" / "Ядаргаатай юм бэ"',
     "4. ХҮНДЭТГЭЛ БА ЦОЛ ХЭРГЭМ: Дүрүүдийн харилцаа, зиндаанаас хамаарч «Та» болон «Чи»-г тууштай зөв ялга (Эзэн хаан, Хатан хаан, Ханхүү, Гүнж, Ордон, Эрхэм дээдэс, Таны ивээл гэх мэт язгууртны үг хэллэгийг түүхэн/ордны кинонд оновчтой хэрэглэ).",
     "5. ОНООСОН НЭР: Хүний болон газрын нэрийг орчуулахгүйгээр монгол дуудлагаар кирилл галигаар жигд бич.",
-    '6. ГАРАЛТ: Зөвхөн JSON форматаар `[{"i": number, "t": "монгол орчуулга"}]` буцаа.',
+    '6. ХОЁР ХҮНИЙ ХАРИЛЦАН ЯРИА БА ХҮҮРНЭЛ: Нэг мөр (`t`) дотор хоёр хүний харилцан яриа, хүүрнэгч + дүрийн зэрэг яриа, эсвэл дэлгэцийн нэр/тайлбар + яриа хамт байвал ЗААВАЛ `\\n` тэмдэгтээр дээр доор нь тусад нь салгаж (2 хүний харилцан яриа бол тус бүрийн эхэнд `- ` тавь: `"- Эхний хүний яриа\\n- Хоёр дахь хүний яриа"`), нэг мөрөнд `- ... - ...`, `/ -` эсвэл залгаж нийлүүлж БОЛОХГҮЙ.',
+    '7. ГАРАЛТ: Зөвхөн JSON форматаар `[{"i": number, "t": "монгол орчуулга"}]` буцаа.',
   ]
     .filter(Boolean)
     .join("\n");
@@ -2243,7 +2251,7 @@ async function translateBatchWithGemini({
             : "");
         if (!rawCandidate) return;
         if (isUntranslatedCueText(rawCandidate, orig.text, sourceLang)) return;
-        acceptedById.set(orig.id, rawCandidate);
+        acceptedById.set(orig.id, normalizeDialogueText(rawCandidate));
       });
 
       const missingCues = cuesBatch.filter(

@@ -1,6 +1,6 @@
 import {
   getAdminItem,
-  isCatalogItemHidden,
+  isCatalogItemVisibleOnSite,
   ensureAdminCatalogSynced,
   hasCompletedInitialCatalogSync,
 } from "./adminCatalog";
@@ -165,7 +165,7 @@ export async function fetchMediaItemForRoute(route, secondArg = null, options = 
   if (!adminMatch) {
     return null;
   }
-  if (!allowHidden && isCatalogItemHidden(adminMatch)) {
+  if (!allowHidden && !isCatalogItemVisibleOnSite(adminMatch)) {
     return null;
   }
 

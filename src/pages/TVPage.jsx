@@ -118,6 +118,7 @@ import {
   getAdminItem,
   addOrUpdateAdminItem,
   isAdultCatalogItem,
+  isHentaiOnlyMode,
   isCatalogItemHidden,
   setAdminItemSiteVisibility,
 } from "../utils/adminCatalog";
@@ -156,7 +157,14 @@ import {
   filterEpisodesBySubtitleStatus,
   loadMongolSubtitleText,
   analyzeSrtMongolianCoverage,
+  parseIframePlayerMessage,
 } from "../utils/mongolSubtitles";
+import {
+  getSavedPlaybackTimes,
+  savePlaybackTimes,
+  clearPlaybackTimes,
+  formatWatchTime,
+} from "../utils/watchProgress";
 import { useElapsedMs } from "../utils/useElapsedMs";
 import GeminiKeyManagerPanel from "../components/GeminiKeyManagerPanel";
 import AdminQuickManageModal, {
@@ -1556,6 +1564,13 @@ export default function TVPage({
       setSelectedEp(ep);
       if (hasWatchAccess && !restricted && !isUnreleased(ep.air_date)) {
         setPlaying(true);
+        onHistory?.({
+          ...d,
+          media_type: "tv",
+          season: selectedSeason,
+          episode: ep.episode_number,
+          episodeName: ep.name,
+        });
       }
     }
   }, [
@@ -1568,6 +1583,8 @@ export default function TVPage({
     selectedSeason,
     hasWatchAccess,
     restricted,
+    d,
+    onHistory,
   ]);
 
   // If a non-admin somehow has a hidden episode selected (e.g. after remote sync), clear it.
@@ -2222,6 +2239,45 @@ export default function TVPage({
   const currentProgressKey = selectedEp
     ? `tv_${item.id}_s${selectedSeason}e${selectedEp.episode_number}`
     : null;
+  const initialEpSavedTime = useMemo(
+    () =>
+      currentProgressKey
+        ? getSavedPlaybackTimes(currentProgressKey).currentTime
+        : 0,
+    [currentProgressKey],
+  );
+  const lastSavedTimeRef = useRef({ key: "", sec: -1 });
+  const recordPlaybackProgress = useCallback(
+    (key, nextPct, ct, dur, { force = false } = {}) => {
+      if (!key) return;
+      if (Number.isFinite(nextPct) && nextPct >= 0) {
+        saveProgressRef.current?.(key, Math.min(100, Math.round(nextPct)));
+      }
+      const sec = Math.floor(Number(ct) || 0);
+      const total = Math.floor(Number(dur) || 0);
+      if (
+        sec > 0 &&
+        (force ||
+          lastSavedTimeRef.current.key !== key ||
+          Math.abs(sec - lastSavedTimeRef.current.sec) >= 2)
+      ) {
+        lastSavedTimeRef.current = { key, sec };
+        savePlaybackTimes(key, sec, total);
+      }
+      if (total > 30 && sec > 0) {
+        const remaining = total - sec;
+        if (
+          !autoMarkedRef.current &&
+          remaining <= watchedThreshold &&
+          remaining >= 0
+        ) {
+          autoMarkedRef.current = true;
+          onMarkWatchedRef.current?.(key);
+        }
+      }
+    },
+    [watchedThreshold],
+  );
 
   // Check if currently-playing episode is already downloaded or downloading
   const currentEpDownload = selectedEp
@@ -2515,8 +2571,8 @@ export default function TVPage({
             }
             const p = Math.floor((ct / result.duration) * 100);
             saveProgressRef.current(currentProgressKey, Math.min(p, 100));
-            // Also persist actual seconds so DownloadsPage can show resume position
-            storage.set("dlTime_" + currentProgressKey, Math.floor(ct));
+            // Also persist actual seconds & duration so Continue Watching & Downloads show exact resume position
+            savePlaybackTimes(currentProgressKey, ct, result.duration);
 
             // Auto-mark watched when remaining time ≤ threshold
             const remaining = result.duration - ct;
@@ -2556,6 +2612,37 @@ export default function TVPage({
     currentProgressKey,
     watchedThreshold,
     progressViaFrames,
+  ]);
+
+  // ── Web browser iframe postMessage progress sync ─────────────────────────
+  useEffect(() => {
+    if (!playing || !currentProgressKey || isElectron || usingNativeHls) return;
+    let knownDuration = selectedEp?.runtime ? selectedEp.runtime * 60 : 0;
+    const handleMessage = (event) => {
+      const parsed = parseIframePlayerMessage(event.data);
+      if (!parsed) return;
+      if (parsed.duration && parsed.duration > 30) {
+        knownDuration = parsed.duration;
+      }
+      if (parsed.currentTime != null && parsed.currentTime > 0 && knownDuration > 30) {
+        const nextPct = Math.min(100, Math.round((parsed.currentTime / knownDuration) * 100));
+        recordPlaybackProgress(
+          currentProgressKey,
+          nextPct,
+          parsed.currentTime,
+          knownDuration,
+          { force: parsed.paused === true },
+        );
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [
+    playing,
+    currentProgressKey,
+    usingNativeHls,
+    selectedEp?.runtime,
+    recordPlaybackProgress,
   ]);
 
   // Skip backward/forward by N seconds via webview JS injection
@@ -3435,9 +3522,11 @@ export default function TVPage({
                 </div>
                 <div className="vip-player-gate-desc">
                   {isSecretContent
-                    ? isVip
-                      ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
-                      : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                    ? isHentaiOnlyMode()
+                      ? "Бүх Хентай (18+) цувралуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                      : isVip
+                        ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
+                        : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
                     : "Олон ангит драма болон кинонуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
                 </div>
                 <div className="vip-player-gate-actions">
@@ -3788,13 +3877,14 @@ export default function TVPage({
                     src={customVideoUrl}
                     poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
                     initialPct={progress[currentProgressKey] || 0}
+                    initialTime={initialEpSavedTime}
                     subKey={`tv_${item.id}_s${selectedSeason}e${selectedEp.episode_number}`}
                     subEnabled={Boolean(hasMnSub && mnSubEnabled)}
                     suppressNativeSubtitles={hasMnSub && mnSubEnabled}
                     playerWrapRef={playerWrapRef}
                     setPlayerFullscreen={setPlayerFullscreen}
-                    onProgress={(nextPct) =>
-                      saveProgressRef.current?.(currentProgressKey, nextPct)
+                    onProgress={(nextPct, ct, dur, opts) =>
+                      recordPlaybackProgress(currentProgressKey, nextPct, ct, dur, opts)
                     }
                     onEnded={() => onMarkWatchedRef.current?.(currentProgressKey)}
                     onPlaybackSync={setNativePlayback}
@@ -4301,7 +4391,16 @@ export default function TVPage({
                             )}
                           </div>
                           <span className="progress-bar-pct">
-                            {epPct > 0 ? `${epPct.toFixed(0)}% үзсэн` : ""}
+                            {(() => {
+                              const saved = getSavedPlaybackTimes(currentProgressKey);
+                              if (saved.currentTime > 0 && saved.duration > 0) {
+                                return `${formatWatchTime(saved.currentTime)} / ${formatWatchTime(saved.duration)} · ${epPct.toFixed(0)}%`;
+                              }
+                              if (saved.currentTime > 0) {
+                                return `${formatWatchTime(saved.currentTime)} · ${epPct.toFixed(0)}%`;
+                              }
+                              return epPct > 0 ? `${epPct.toFixed(0)}% үзсэн` : "";
+                            })()}
                           </span>
                         </div>
                       )}
@@ -4680,7 +4779,7 @@ export default function TVPage({
           onMarkNotStarted={() => {
             onMarkUnwatched?.(epMenu.pk);
             saveProgress?.(epMenu.pk, 0);
-            storage.set("dlTime_" + epMenu.pk, null);
+            clearPlaybackTimes(epMenu.pk);
           }}
           onClose={() => setEpMenu(null)}
         />

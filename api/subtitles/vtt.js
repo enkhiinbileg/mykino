@@ -1,5 +1,56 @@
 const { createClient } = require("@supabase/supabase-js");
 
+const VTT_DIALOGUE_START_RE = /^[-–—](?![-–—])\s*\S/;
+const VTT_DIALOGUE_SLASH_RE =
+  /(\s+\/\s*|([.!?…»"')\]])\/\s*)(?=[-–—](?![-–—])\s*[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[])/g;
+const VTT_DIALOGUE_DASHED_RE =
+  /([.!?…»"')\]\u2014]|--)\s+([-–—](?![-–—])\s*(?=[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[]))/g;
+const VTT_DIALOGUE_PLAIN_RE =
+  /([.!?…»"')\]\u2014]|--)\s+([-–](?![-–—])\s*(?=[А-ЯЁӨҮA-Z«"'(\[]))/g;
+const VTT_DIALOGUE_PAD_RE = /^([-–—])(?=[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[])/;
+
+function normalizeVttDialogueText(rawText = "") {
+  if (!rawText) return "";
+  const inputLines = String(rawText)
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const outLines = [];
+  for (const rawLine of inputLines) {
+    const slashParts = rawLine
+      .replace(VTT_DIALOGUE_SLASH_RE, (_m, _full, punct) =>
+        punct ? `${punct}\n` : "\n",
+      )
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const part of slashParts) {
+      const startsWithDash = VTT_DIALOGUE_START_RE.test(part);
+      const splitPart = startsWithDash
+        ? part.replace(VTT_DIALOGUE_DASHED_RE, "$1\n$2")
+        : part.replace(VTT_DIALOGUE_PLAIN_RE, "$1\n$2");
+      for (const s of splitPart.split("\n")) {
+        const trimmed = s.trim();
+        if (trimmed) outLines.push(trimmed);
+      }
+    }
+  }
+
+  const hasSpeakerTurnBreak = outLines.some(
+    (l, idx) => idx > 0 && VTT_DIALOGUE_START_RE.test(l),
+  );
+  if (hasSpeakerTurnBreak) {
+    return outLines
+      .map((l) => l.replace(VTT_DIALOGUE_PAD_RE, "$1 "))
+      .join("\n");
+  }
+  return outLines.join("\n");
+}
+
 function convertSrtToWebVtt(rawText = "") {
   const clean = String(rawText || "")
     .replace(/^\uFEFF/, "")
@@ -28,10 +79,22 @@ function convertSrtToWebVtt(rawText = "") {
     // Strip ASS/SSA inline formatting tags like {\an8}
     .replace(/\{\\[^}]+\}/g, "");
 
-  if (/^WEBVTT\b/i.test(normalized)) {
-    return `${normalized}\n`;
+  const formatted = normalized
+    .split(/\n\s*\n/)
+    .map((block) => {
+      const lines = block.split("\n");
+      const timeIdx = lines.findIndex((l) => l.includes("-->"));
+      if (timeIdx === -1) return block;
+      const header = lines.slice(0, timeIdx + 1);
+      const body = normalizeVttDialogueText(lines.slice(timeIdx + 1).join("\n"));
+      return body ? `${header.join("\n")}\n${body}` : header.join("\n");
+    })
+    .join("\n\n");
+
+  if (/^WEBVTT\b/i.test(formatted)) {
+    return `${formatted}\n`;
   }
-  return `WEBVTT\n\n${normalized}\n`;
+  return `WEBVTT\n\n${formatted}\n`;
 }
 
 async function handleSubtitleVtt(req, res, envSource = process.env) {

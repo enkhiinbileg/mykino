@@ -8,6 +8,12 @@ import SearchModal from "../src/components/SearchModal.jsx";
 import MobileCategoryBar from "../src/components/MobileCategoryBar.jsx";
 import Sidebar from "../src/components/Sidebar.jsx";
 import VipModal from "../src/components/VipModal.jsx";
+import HomePage from "../src/pages/HomePage.jsx";
+import HentaiAgeGateModal, {
+  HENTAI_AGE_CONFIRMED_KEY,
+  isHentaiAgeConfirmed,
+} from "../src/components/HentaiAgeGateModal.jsx";
+import { HENTAI_GENRES, saveAdminCatalog } from "../src/utils/adminCatalog.js";
 import {
   AuthProvider,
   FALLBACK_PRICING_PLANS,
@@ -220,7 +226,7 @@ describe("Mobile UX/UI components", () => {
           React.createElement(MobileCategoryBar, {
             activeCategory: "all",
             onSelectCategory,
-            categoryCounts: { all: 42, kdrama: 14, movies: 12, top10: 10 },
+            categoryCounts: { all: 42, hentai_uncensored: 14, hentai_maid: 12, hentai_ntr: 10 },
             yearBuckets: { years: ["2026", "2025"], decades: [{ id: "2020s", label: "2020-оод он" }] },
             selectedYear: "all",
             onSelectYear,
@@ -248,15 +254,16 @@ describe("Mobile UX/UI components", () => {
       });
 
       const catCards = document.body.querySelectorAll(".kat-cat-card");
-      expect(catCards.length).toBe(9);
-      const moviesCard = Array.from(catCards).find((c) => c.textContent?.includes("Кино"));
-      expect(moviesCard).toBeTruthy();
-      expect(moviesCard.textContent).toContain("12");
+      expect(catCards.length).toBe(1 + HENTAI_GENRES.length);
+      expect(document.body.querySelector(".kat-cat-sheet-search")).toBeTruthy();
+      const maidCard = Array.from(catCards).find((c) => c.textContent?.includes("Maid"));
+      expect(maidCard).toBeTruthy();
+      expect(maidCard.textContent).toContain("12");
 
       await act(async () => {
-        moviesCard.click();
+        maidCard.click();
       });
-      expect(onSelectCategory).toHaveBeenCalledWith("movies");
+      expect(onSelectCategory).toHaveBeenCalledWith("hentai_maid");
       // Sheet auto-closes after picking a category
       expect(document.body.querySelector(".kat-sheet--categories")).toBeNull();
 
@@ -264,9 +271,9 @@ describe("Mobile UX/UI components", () => {
       await act(async () => {
         root.render(
           React.createElement(MobileCategoryBar, {
-            activeCategory: "movies",
+            activeCategory: "hentai_maid",
             onSelectCategory,
-            categoryCounts: { all: 42, kdrama: 14, movies: 12, top10: 10 },
+            categoryCounts: { all: 42, hentai_uncensored: 14, hentai_maid: 12, hentai_ntr: 10 },
             yearBuckets: { years: ["2026", "2025"], decades: [{ id: "2020s", label: "2020-оод он" }] },
             selectedYear: "2026",
             onSelectYear,
@@ -282,7 +289,7 @@ describe("Mobile UX/UI components", () => {
 
       const resetBtn = container.querySelector(".kat-mobile-cat-reset");
       expect(resetBtn).toBeTruthy();
-      expect(container.querySelector(".kat-mobile-cat-trigger")?.textContent).toContain("Кино");
+      expect(container.querySelector(".kat-mobile-cat-trigger")?.textContent).toContain("Maid");
       expect(container.querySelector(".kat-mobile-filter-badge")?.textContent).toBe("3");
       expect(container.querySelectorAll(".kat-mobile-active-pill").length).toBe(3);
 
@@ -359,17 +366,25 @@ describe("Mobile UX/UI components", () => {
 
       const sheet = document.body.querySelector(".kat-sheet--categories");
       expect(sheet).toBeTruthy();
-      const kdramaOption = Array.from(sheet.querySelectorAll(".kat-cat-card")).find(
-        (c) => c.textContent?.includes("К-Драма"),
+      const uncensoredOption = Array.from(sheet.querySelectorAll(".kat-cat-card")).find(
+        (c) => c.textContent?.includes("Цензургүй"),
       );
-      expect(kdramaOption).toBeTruthy();
+      expect(uncensoredOption).toBeTruthy();
+      // Legacy non-hentai categories are hidden in Hentai-only mode
+      expect(sheet.textContent).not.toContain("К-Драма");
+      expect(sheet.textContent).not.toContain("18+ Порн");
 
       await act(async () => {
-        kdramaOption.click();
+        uncensoredOption.click();
       });
 
-      expect(onSelectCategory).toHaveBeenCalledWith("kdrama");
+      expect(onSelectCategory).toHaveBeenCalledWith("hentai_uncensored");
       expect(document.body.querySelector(".kat-sheet--categories")).toBeNull();
+
+      // Header CTA shows Secret (hides Standard VIP)
+      const headerEl = container.querySelector(".kat-navbar");
+      expect(headerEl?.textContent).toContain("Secret Авах");
+      expect(headerEl?.textContent).not.toContain("VIP Авах");
 
       const bagtsTab = Array.from(bottomNav.querySelectorAll("button")).find(
         (b) => b.textContent?.includes("Багц"),
@@ -378,7 +393,7 @@ describe("Mobile UX/UI components", () => {
       await act(async () => {
         bagtsTab.click();
       });
-      expect(onOpenVip).toHaveBeenCalledTimes(1);
+      expect(onOpenVip).toHaveBeenCalledWith("secret");
     } finally {
       await act(async () => {
         root.unmount();
@@ -530,5 +545,119 @@ describe("Mobile UX/UI components", () => {
     );
     expect(htmlWithTrack).toContain("/api/subtitles/vtt?key=tv_12345_s1e1");
     expect(htmlWithTrack).toContain('srcLang="mn"');
+  });
+
+  it("shows 1-time 18+ age gate on first entry, hides standard VIP in VipModal, and categorizes HomePage by Hentai genres", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    sessionStorage.clear();
+
+    // 1. 18+ Age Gate confirms once and persists to localStorage
+    expect(isHentaiAgeConfirmed()).toBe(false);
+    const gateContainer = document.createElement("div");
+    document.body.appendChild(gateContainer);
+    const gateRoot = createRoot(gateContainer);
+    const onConfirm = vi.fn();
+
+    try {
+      await act(async () => {
+        gateRoot.render(
+          React.createElement(HentaiAgeGateModal, { onConfirm }),
+        );
+      });
+      expect(gateContainer.textContent).toContain("Насанд хүрэгчдийн хэсэг (18+)");
+      const confirmBtn = gateContainer.querySelector(".kat-age-gate-btn-confirm");
+      expect(confirmBtn).toBeTruthy();
+      await act(async () => {
+        confirmBtn.click();
+      });
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem(HENTAI_AGE_CONFIRMED_KEY)).toBe("1");
+      expect(isHentaiAgeConfirmed()).toBe(true);
+    } finally {
+      await act(async () => {
+        gateRoot.unmount();
+      });
+      gateContainer.remove();
+    }
+
+    // 2. VipModal in Hentai-only mode hides Standard VIP tab & wording and shows Secret (18+)
+    const vipHtml = renderToStaticMarkup(
+      React.createElement(
+        AuthProvider,
+        null,
+        React.createElement(VipModal, {
+          initialTab: "all",
+          onClose: () => {},
+        }),
+      ),
+    );
+    expect(vipHtml).toContain("SECRET (18+) БАГЦ АВАХ");
+    expect(vipHtml).not.toContain("Энгийн VIP");
+    expect(vipHtml).not.toContain("18+ Порн");
+
+    // 3. HomePage renders Hentai grouped by genres + Visual Category Grid and hides non-hentai K-Drama/Adult items
+    saveAdminCatalog([
+      {
+        id: 500001,
+        media_type: "tv",
+        customTitle: "Үйлчлэгч Хентай",
+        name: "Maid Hentai",
+        categories: ["hentai", "hentai_maid"],
+      },
+      {
+        id: 500002,
+        media_type: "movie",
+        customTitle: "Цензургүй Хентай",
+        title: "Uncensored Hentai",
+        categories: ["hentai", "hentai_uncensored"],
+      },
+      {
+        id: 500003,
+        media_type: "tv",
+        customTitle: "Нуугдсан К-Драма",
+        name: "Hidden KDrama",
+        categories: ["featured", "kdrama"],
+      },
+      {
+        id: 500004,
+        media_type: "movie",
+        customTitle: "Нуугдсан Порн Видео",
+        title: "Hidden Porn",
+        categories: ["adult"],
+      },
+    ]);
+
+    const homeHtml = renderToStaticMarkup(
+      React.createElement(HomePage, {
+        loading: false,
+        onSelect: () => {},
+        activeCategory: "all",
+      }),
+    );
+    expect(homeHtml).toContain("Үйлчлэгч (Maid)");
+    expect(homeHtml).toContain("UNCENSORED · Цензургүй");
+    expect(homeHtml).toContain("Үйлчлэгч Хентай");
+    expect(homeHtml).toContain("Цензургүй Хентай");
+    // Home page stays clean & video-first (no 53-card empty category wall!)
+    expect(homeHtml).not.toContain("kat-visual-cat-grid");
+    expect(homeHtml).not.toContain("Нуугдсан К-Драма");
+    expect(homeHtml).not.toContain("Нуугдсан Порн Видео");
+    expect(homeHtml).not.toContain("Эрэлттэй Солонгос Драма");
+
+    // 4. Dedicated Categories page shows populated categories as visual cards and empty ones as sleek compact pills
+    const catsHtml = renderToStaticMarkup(
+      React.createElement(HomePage, {
+        loading: false,
+        onSelect: () => {},
+        activeCategory: "categories",
+      }),
+    );
+    expect(catsHtml).toContain("kat-all-hentai-categories");
+    expect(catsHtml).toContain("kat-visual-cat-grid");
+    expect(catsHtml).toContain("kat-empty-cat-cloud");
+    expect(catsHtml).toContain("MAID");
+    expect(catsHtml).toContain("UNCENSORED");
+    expect(catsHtml).not.toContain("is-empty");
   });
 });

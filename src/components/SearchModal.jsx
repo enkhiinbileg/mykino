@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { tmdbFetch, imgUrl } from "../utils/api";
 import {
+  HENTAI_GENRES,
   getPublicAdminCatalog,
   buildAdminCatalogMap,
   normalizeCatalogMediaType,
@@ -11,6 +12,8 @@ import {
   formatYearFilterLabel,
   formatRatingFilterLabel,
   RATING_FILTER_OPTIONS,
+  getItemHentaiGenres,
+  isHentaiOnlyMode,
 } from "../utils/adminCatalog";
 import { hasMongolSubtitle } from "../utils/mongolSubtitles";
 import {
@@ -50,6 +53,11 @@ export function buildHybridSearchResults(
           normalizeCatalogMediaType(item),
           item.id,
         );
+        const genreTokens = getItemHentaiGenres(item).flatMap((g) => [
+          g.label,
+          g.shortLabel,
+          ...(g.keywords || []),
+        ]);
         const fields = [
           item.customTitle,
           cached?.title,
@@ -57,6 +65,7 @@ export function buildHybridSearchResults(
           item.name,
           item.originalTitle,
           yearStr,
+          ...genreTokens,
         ]
           .filter(Boolean)
           .map((s) => String(s).toLowerCase());
@@ -116,12 +125,37 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState(loadHistory);
   const [catalogTick, setCatalogTick] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const inputRef = useRef();
 
-  const yearBuckets = useMemo(() => {
+  const publicCatalog = useMemo(() => {
     void catalogTick;
-    return getAvailableYearBuckets(getPublicAdminCatalog());
+    return getPublicAdminCatalog();
   }, [catalogTick]);
+
+  const yearBuckets = useMemo(
+    () => getAvailableYearBuckets(publicCatalog),
+    [publicCatalog],
+  );
+
+  const popularDiscoveryGenres = useMemo(() => {
+    if (!isHentaiOnlyMode()) return [];
+    const counts = new Map();
+    for (const item of publicCatalog) {
+      for (const g of getItemHentaiGenres(item)) {
+        counts.set(g.id, (counts.get(g.id) || 0) + 1);
+      }
+    }
+    const populated = HENTAI_GENRES.filter((g) => (counts.get(g.id) || 0) > 0).sort(
+      (a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0),
+    );
+    return (populated.length > 0 ? populated : HENTAI_GENRES.filter((g) => g.featuredInNav)).slice(
+      0,
+      8,
+    );
+  }, [publicCatalog]);
+
+  const quickPickItems = useMemo(() => publicCatalog.slice(0, 6), [publicCatalog]);
 
   useEffect(() => {
     const sync = () => setCatalogTick((t) => t + 1);
@@ -235,20 +269,47 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
     inputRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    setActiveIdx(-1);
+  }, [query, yearFilter, ratingFilter, results.length]);
+
   const handleKey = (e) => {
-    if (e.key === "Escape") onClose();
-    if (e.key === "Enter" && query.trim()) addToHistory(query);
+    if (e.key === "Escape") {
+      onClose();
+      return;
+    }
+    if (e.key === "ArrowDown" && results.length > 0) {
+      e.preventDefault();
+      setActiveIdx((i) => (i + 1) % results.length);
+      return;
+    }
+    if (e.key === "ArrowUp" && results.length > 0) {
+      e.preventDefault();
+      setActiveIdx((i) => (i <= 0 ? results.length - 1 : i - 1));
+      return;
+    }
+    if (e.key === "Enter") {
+      if (activeIdx >= 0 && results[activeIdx]) {
+        e.preventDefault();
+        handleSelect(results[activeIdx]);
+        return;
+      }
+      if (query.trim()) addToHistory(query);
+    }
   };
 
   const showHistory =
     !query && yearFilter === "all" && ratingFilter === "all" && history.length > 0;
+  const showZeroQueryDiscovery =
+    !query && yearFilter === "all" && ratingFilter === "all";
+  const hentaiOnly = isHentaiOnlyMode();
 
   return (
     <div
       className="modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Кино болон цуврал хайх"
+      aria-label={hentaiOnly ? "Хентай хайх" : "Кино болон цуврал хайх"}
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="search-box">
@@ -258,7 +319,11 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
             <input
               ref={inputRef}
               className="search-input"
-              placeholder="Кино, цуврал, драма, анимэ хайх..."
+              placeholder={
+                hentaiOnly
+                  ? "Хентай нэр эсвэл төрөл (Uncensored, Maid, NTR, 3D...) хайх..."
+                  : "Кино, цуврал, драма, анимэ хайх..."
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKey}
@@ -376,16 +441,17 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                         : null,
                     ]
                       .filter(Boolean)
-                      .join(" · ")} кино олдсонгүй`}
+                      .join(" · ")} ${hentaiOnly ? "Хентай олдсонгүй" : "кино олдсонгүй"}`}
               </div>
             )}
 
           {!loading &&
-            results.map((r) => (
+            results.map((r, idx) => (
               <div
                 key={`${r.media_type}_${r.id}`}
-                className="search-result"
+                className={`search-result${idx === activeIdx ? " is-active" : ""}`}
                 onClick={() => handleSelect(r)}
+                onMouseEnter={() => setActiveIdx(idx)}
               >
                 <img
                   src={
@@ -427,7 +493,11 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                 <span
                   className={`search-result-type ${r.media_type === "tv" ? "type-tv" : "type-movie"}`}
                 >
-                  {r.media_type === "tv" ? "Цуврал" : "Кино"}
+                  {hentaiOnly
+                    ? getItemHentaiGenres(r)[0]?.shortLabel || "Хентай"
+                    : r.media_type === "tv"
+                      ? "Цуврал"
+                      : "Кино"}
                 </span>
               </div>
             ))}
@@ -462,11 +532,80 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
             </div>
           )}
 
-          {!query && yearFilter === "all" && history.length === 0 && (
-            <div className="search-hint">
-              Кино болон цувралын нэр бичиж хайна уу
+          {showZeroQueryDiscovery && popularDiscoveryGenres.length > 0 && (
+            <div className="search-discovery-block">
+              <div className="search-discovery-label">Түгээмэл ангиллууд</div>
+              <div className="search-discovery-chips">
+                {popularDiscoveryGenres.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className="search-discovery-chip"
+                    onClick={() => {
+                      setQuery(g.enLabel || g.shortLabel);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    {g.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showZeroQueryDiscovery && quickPickItems.length > 0 && (
+            <div className="search-discovery-block">
+              <div className="search-discovery-label">Шинэ нэмэгдсэн</div>
+              <div className="search-quick-grid">
+                {quickPickItems.map((item) => {
+                  const mt = item.media_type === "tv" ? "tv" : "movie";
+                  const label = pickPreferredMongolianText(
+                    item.customTitle,
+                    getCachedMediaMetadata(mt, item.id)?.title,
+                    item.title,
+                    item.name,
+                  );
+                  return (
+                    <button
+                      key={`${mt}_${item.id}`}
+                      type="button"
+                      className="search-quick-card"
+                      onClick={() => handleSelect({ ...item, media_type: mt })}
+                    >
+                      <img
+                        src={
+                          item.poster_path
+                            ? imgUrl(item.poster_path, "w185")
+                            : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='120'%3E%3Crect fill='%23181821' width='80' height='120'/%3E%3C/svg%3E"
+                        }
+                        alt={label}
+                        loading="lazy"
+                      />
+                      <span className="search-quick-card-title">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {showZeroQueryDiscovery &&
+            history.length === 0 &&
+            quickPickItems.length === 0 && (
+              <div className="search-hint">
+                {hentaiOnly
+                  ? "Хентай нэр эсвэл төрөл бичиж хайна уу"
+                  : "Кино болон цувралын нэр бичиж хайна уу"}
+                <span className="search-hint-kbd">
+                  {" "}· <kbd>↑↓</kbd> сонгох · <kbd>ESC</kbd> хаах
+                </span>
+              </div>
+            )}
+
+          {showZeroQueryDiscovery && quickPickItems.length > 0 && (
+            <div className="search-footer-hint">
               <span className="search-hint-kbd">
-                {" "}· <kbd>ESC</kbd> хаах
+                <kbd>↑↓</kbd> шилжих · <kbd>Enter</kbd> нээх · <kbd>ESC</kbd> хаах
               </span>
             </div>
           )}

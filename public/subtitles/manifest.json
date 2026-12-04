@@ -166,5 +166,165 @@
     "updatedAt": 1796210944617,
     "srtUrl": "/subtitles/tv_332532_s1e1.srt",
     "vttUrl": "/subtitles/tv_332532_s1e1.vtt"
+  },
+  "tv_326790_s1e1": {
+    "key": "tv_326790_s1e1",
+    "fileName": "Episode_01_Meiko.mn.srt",
+    "title": "Мэдрэмжгүй багын найзтайгаа сонирхсондоо хийж үзсэн нь S1E1",
+    "updatedAt": 1796281921928,
+    "srtUrl": "/subtitles/tv_326790_s1e1.srt",
+    "vttUrl": "/subtitles/tv_326790_s1e1.vtt"
+  },
+  "tv_330479_s1e1": {
+    "key": "tv_330479_s1e1",
+    "fileName": "Episode_01_Yukina.mn.srt",
+    "title": "Ганц бие эхнэр S1E1",
+    "updatedAt": 1796289619448,
+    "srtUrl": "/subtitles/tv_330479_s1e1.srt",
+    "vttUrl": "/subtitles/tv_330479_s1e1.vtt"
+  },
+  "tv_118179_s1e1": {
+    "key": "tv_118179_s1e1",
+    "fileName": "Fukushuu_Saimin_Episode_01.mn.srt",
+    "title": "Ижирарэ: Өшөө авалтын ховс S1E1",
+    "updatedAt": 1796296941652,
+    "srtUrl": "/subtitles/tv_118179_s1e1.srt",
+    "vttUrl": "/subtitles/tv_118179_s1e1.vtt"
+  },
+  "tv_118179_s1e2": {
+    "key": "tv_118179_s1e2",
+    "fileName": "Fukushuu_Saimin_Episode_02.mn.srt",
+    "title": "Ижирарэ: Өшөө авалтын ховс S1E2",
+    "updatedAt": 1796296942114,
+    "srtUrl": "/subtitles/tv_118179_s1e2.srt",
+    "vttUrl": "/subtitles/tv_118179_s1e2.vtt"
+  },
+  "tv_118179_s1e3": {
+    "key": "tv_118179_s1e3",
+    "fileName": "Fukushuu_Saimin_Episode_03.mn.srt",
+    "title": "Ижирарэ: Өшөө авалтын ховс S1E3",
+    "updatedAt": 1796296942458,
+    "srtUrl": "/subtitles/tv_118179_s1e3.srt",
+    "vttUrl": "/subtitles/tv_118179_s1e3.vtt"
+  },
+  "tv_118179_s1e4": {
+    "key": "tv_118179_s1e4",
+    "fileName": "Fukushuu_Saimin_Episode_04.mn.srt",
+    "title": "Ижирарэ: Өшөө авалтын ховс S1E4",
+    "updatedAt": 1796296942808,
+    "srtUrl": "/subtitles/tv_118179_s1e4.srt",
+    "vttUrl": "/subtitles/tv_118179_s1e4.vtt"
+  },
+  "tv_106226_s1e1": {
+    "key": "tv_106226_s1e1",
+    "fileName": "Muramata_Episode_01.mn.srt",
+    "title": "Мурамата бүсгүйн нууц S1E1",
+    "updatedAt": 1796300114919,
+    "srtUrl": "/subtitles/tv_106226_s1e1.srt",
+    "vttUrl": "/subtitles/tv_106226_s1e1.vtt"
+  },
+  "tv_106226_s1e2": {
+    "key": "tv_106226_s1e2",
+    "fileName": "Muramata_Episode_02.mn.srt",
+    "title": "Мурамата бүсгүйн нууц S1E2",
+    "updatedAt": 1796300115510,
+    "srtUrl": "/subtitles/tv_106226_s1e2.srt",
+    "vttUrl": "/subtitles/tv_106226_s1e2.vtt"
+  },
+  "tv_104602_s1e1": {
+    "key": "tv_104602_s1e1",
+    "fileName": "Aika_Episode_01.mn.srt",
+    "title": "Эгч минь хөхүүл ээж S1E1",
+    "updatedAt": 1796300714842,
+    "srtUrl": "/subtitles/tv_104602_s1e1.srt",
+    "vttUrl": "/subtitles/tv_104602_s1e1.vtt"
+  },
+  "tv_104602_s1e2": {
+    "key": "tv_104602_s1e2",
+    "fileName": "Aika_Episode_02.mn.srt",
+    "title": "Эгч минь хөхүүл ээж S1E2",
+    "updatedAt": 1796300715477,
+    "srtUrl": "/subtitles/tv_104602_s1e2.srt",
+    "vttUrl": "/subtitles/tv_104602_s1e2.vtt"
+  },
+  "tv_87598_s1e1": {
+    "key": "tv_87598_s1e1",
+    "fileName": "Hypnosis_Sex_Guidance_Episode_01.mn.srt",
+    "title": "Саймин Сэйшидо: Хопноздох зааварчилгаа S1E1",
+    "updatedAt": 1796301665658,
+    "srtUrl": "/subtitles/tv_87598_s1e1.srt",
+    "vttUrl": "/subtitles/tv_87598_s1e1.vtt"
+  },
+  "tv_87598_s1e2": {
+    "key": "tv_87598_s1e2",
+    "fileName": "Hypnosis_Sex_Guidance_Episode_02.mn.srt",
+    "title": "Саймин Сэйшидо: Хопноздох зааварчилгаа S1E2",
+    "updatedAt": 1796301666089,
+    "srtUrl": "/subtitles/tv_87598_s1e2.srt",
+    "vttUrl": "/subtitles/tv_87598_s1e2.vtt"
+  },
+  "tv_87598_s1e3": {
+    "key": "tv_87598_s1e3",
+    "fileName": "Hypnosis_Sex_Guidance_Episode_03.mn.srt",
+    "title": "Саймин Сэйшидо: Хопноздох зааварчилгаа S1E3",
+    "updatedAt": 1796301666408,
+    "srtUrl": "/subtitles/tv_87598_s1e3.srt",
+    "vttUrl": "/subtitles/tv_87598_s1e3.vtt"
+  },
+  "tv_87598_s1e5": {
+    "key": "tv_87598_s1e5",
+    "fileName": "Hypnosis_Sex_Guidance_Episode_05.mn.srt",
+    "title": "Саймин Сэйшидо: Хопноздох зааварчилгаа S1E5",
+    "updatedAt": 1796301667077,
+    "srtUrl": "/subtitles/tv_87598_s1e5.srt",
+    "vttUrl": "/subtitles/tv_87598_s1e5.vtt"
+  },
+  "tv_87598_s1e6": {
+    "key": "tv_87598_s1e6",
+    "fileName": "Hypnosis_Sex_Guidance_Episode_06.mn.srt",
+    "title": "Саймин Сэйшидо: Хопноздох зааварчилгаа S1E6",
+    "updatedAt": 1796301675234,
+    "srtUrl": "/subtitles/tv_87598_s1e6.srt",
+    "vttUrl": "/subtitles/tv_87598_s1e6.vtt"
+  },
+  "tv_95454_s1e1": {
+    "key": "tv_95454_s1e1",
+    "fileName": "Lovely_Episode_01.mn.srt",
+    "title": "Хайрт зүрх S1E1",
+    "updatedAt": 1796302171198,
+    "srtUrl": "/subtitles/tv_95454_s1e1.srt",
+    "vttUrl": "/subtitles/tv_95454_s1e1.vtt"
+  },
+  "tv_95454_s1e2": {
+    "key": "tv_95454_s1e2",
+    "fileName": "Lovely_Episode_02.mn.srt",
+    "title": "Хайрт зүрх S1E2",
+    "updatedAt": 1796302171846,
+    "srtUrl": "/subtitles/tv_95454_s1e2.srt",
+    "vttUrl": "/subtitles/tv_95454_s1e2.vtt"
+  },
+  "tv_318048_s1e1": {
+    "key": "tv_318048_s1e1",
+    "fileName": "Heart_Mark_Episode_01.mn.srt",
+    "title": "Зүрхэн тэмдэгтэй: Хайрын халуун S1E1",
+    "updatedAt": 1796302729960,
+    "srtUrl": "/subtitles/tv_318048_s1e1.srt",
+    "vttUrl": "/subtitles/tv_318048_s1e1.vtt"
+  },
+  "tv_318048_s1e2": {
+    "key": "tv_318048_s1e2",
+    "fileName": "Heart_Mark_Episode_02.mn.srt",
+    "title": "Зүрхэн тэмдэгтэй: Хайрын халуун S1E2",
+    "updatedAt": 1796302731024,
+    "srtUrl": "/subtitles/tv_318048_s1e2.srt",
+    "vttUrl": "/subtitles/tv_318048_s1e2.vtt"
+  },
+  "tv_326395_s1e1": {
+    "key": "tv_326395_s1e1",
+    "fileName": "Artel_Episode_01.mn.srt",
+    "title": "NTR Хүлэг баатар S1E1",
+    "updatedAt": 1796303271742,
+    "srtUrl": "/subtitles/tv_326395_s1e1.srt",
+    "vttUrl": "/subtitles/tv_326395_s1e1.vtt"
   }
 }

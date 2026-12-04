@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../utils/auth";
+import { isHentaiOnlyMode } from "../utils/adminCatalog";
 
 function GoogleLogoSvg() {
   return (
@@ -336,97 +337,158 @@ export default function AuthModal({
             </div>
           </div>
 
-          {/* VIP Banner */}
-          <div
-            style={{
-              background: isVip
-                ? "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
-                : "var(--surface2)",
-              border: isVip
-                ? "1px solid rgba(245,197,24,0.45)"
-                : "1px solid var(--border)",
-              borderRadius: 12,
-              padding: "14px 16px",
-              marginBottom: 20,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-            }}
-          >
-            <div>
+          {/* VIP / Secret Banner */}
+          {(() => {
+            const hentaiOnly = isHentaiOnlyMode();
+            const activeBanner = hentaiOnly ? isSecretVip : isVip;
+            return (
               <div
                 style={{
-                  fontSize: 14,
-                  fontWeight: 700,
-                  color: isVip ? "var(--gold)" : "#fff",
+                  background: activeBanner
+                    ? hentaiOnly
+                      ? "linear-gradient(135deg, rgba(244,63,94,0.18), rgba(190,18,60,0.12))"
+                      : "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
+                    : "var(--surface2)",
+                  border: activeBanner
+                    ? hentaiOnly
+                      ? "1px solid rgba(244,63,94,0.48)"
+                      : "1px solid rgba(245,197,24,0.45)"
+                    : "1px solid var(--border)",
+                  borderRadius: 12,
+                  padding: "14px 16px",
+                  marginBottom: 20,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
                 }}
               >
-                {isVip ? "👑 VIP Эрх Идэвхтэй" : "💎 VIP Эрх Идэвхгүй байна"}
+                <div>
+                  {hentaiOnly ? (
+                    <>
+                      <div
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 700,
+                          color: isSecretVip ? "#fb7185" : "#fff",
+                        }}
+                      >
+                        {isSecretVip
+                          ? "🔥 Secret (18+) Эрх Идэвхтэй"
+                          : "🔥 Secret (18+) Эрх Идэвхгүй байна"}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "var(--text2)",
+                          marginTop: 3,
+                        }}
+                      >
+                        {isSecretVip
+                          ? secretVipDaysLeft
+                            ? `Дуусах хугацаа: ${secretVipDaysLeft} хоног үлдсэн`
+                            : "Хугацаагүй Secret (18+) эрхтэй"
+                          : "Бүх Хентай (18+) контентыг хязгааргүй үзэхийн тулд Secret багц авна уу"}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 700,
+                          color: isVip ? "var(--gold)" : "#fff",
+                        }}
+                      >
+                        {isVip ? "👑 VIP Эрх Идэвхтэй" : "💎 VIP Эрх Идэвхгүй байна"}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "var(--text2)",
+                          marginTop: 3,
+                        }}
+                      >
+                        {isVip
+                          ? expDateStr
+                            ? `Дуусах хугацаа: ${expDateStr} (${vipDaysLeft} хоног үлдсэн)`
+                            : "Хугацаагүй VIP эрхтэй"
+                          : "Бүх кино, драма болон VIP контентыг хязгааргүй үзээрэй"}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: isSecretVip ? "#fb7185" : "var(--text3)",
+                          marginTop: 4,
+                          fontWeight: isSecretVip ? 600 : 400,
+                        }}
+                      >
+                        {isSecretVip
+                          ? secretVipDaysLeft
+                            ? `🔥 Secret (18+): Идэвхтэй (${secretVipDaysLeft} хоног үлдсэн)`
+                            : "🔥 Secret (18+): Хугацаагүй эрхтэй"
+                          : "🔥 Secret (18+ Порн & Хентай): Тусдаа багц шаардлагатай"}
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {!hentaiOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        onClose?.();
+                        onOpenVip?.("standard");
+                      }}
+                      style={{
+                        background: "linear-gradient(135deg, #f5c518, #ff8c00)",
+                        color: "#111",
+                        fontWeight: 700,
+                        padding: "8px 14px",
+                        fontSize: 12.5,
+                        whiteSpace: "nowrap",
+                        border: "none",
+                      }}
+                    >
+                      {isVip ? "VIP Сунгах" : "VIP Авах"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={hentaiOnly ? "btn btn-primary" : "btn btn-secondary"}
+                    onClick={() => {
+                      onClose?.();
+                      onOpenVip?.("secret");
+                    }}
+                    style={
+                      hentaiOnly
+                        ? {
+                            background: "linear-gradient(135deg, #f43f5e, #be123c)",
+                            color: "#fff",
+                            fontWeight: 700,
+                            padding: "8px 14px",
+                            fontSize: 12.5,
+                            whiteSpace: "nowrap",
+                            border: "none",
+                          }
+                        : {
+                            borderColor: "rgba(244, 63, 94, 0.55)",
+                            color: "#fb7185",
+                            background: "rgba(244, 63, 94, 0.12)",
+                            fontWeight: 700,
+                            padding: "6px 12px",
+                            fontSize: 11.5,
+                            whiteSpace: "nowrap",
+                          }
+                    }
+                  >
+                    {isSecretVip ? "🔥 Secret сунгах" : "🔥 Secret авах"}
+                  </button>
+                </div>
               </div>
-              <div style={{ fontSize: 12, color: "var(--text2)", marginTop: 3 }}>
-                {isVip
-                  ? expDateStr
-                    ? `Дуусах хугацаа: ${expDateStr} (${vipDaysLeft} хоног үлдсэн)`
-                    : "Хугацаагүй VIP эрхтэй"
-                  : "Бүх кино, драма болон VIP контентыг хязгааргүй үзээрэй"}
-              </div>
-              <div
-                style={{
-                  fontSize: 11.5,
-                  color: isSecretVip ? "#fb7185" : "var(--text3)",
-                  marginTop: 4,
-                  fontWeight: isSecretVip ? 600 : 400,
-                }}
-              >
-                {isSecretVip
-                  ? secretVipDaysLeft
-                    ? `🔥 Secret (18+): Идэвхтэй (${secretVipDaysLeft} хоног үлдсэн)`
-                    : "🔥 Secret (18+): Хугацаагүй эрхтэй"
-                  : "🔥 Secret (18+ Порн & Хентай): Тусдаа багц шаардлагатай"}
-              </div>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  onClose?.();
-                  onOpenVip?.("standard");
-                }}
-                style={{
-                  background: "linear-gradient(135deg, #f5c518, #ff8c00)",
-                  color: "#111",
-                  fontWeight: 700,
-                  padding: "8px 14px",
-                  fontSize: 12.5,
-                  whiteSpace: "nowrap",
-                  border: "none",
-                }}
-              >
-                {isVip ? "VIP Сунгах" : "VIP Авах"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  onClose?.();
-                  onOpenVip?.("secret");
-                }}
-                style={{
-                  borderColor: "rgba(244, 63, 94, 0.55)",
-                  color: "#fb7185",
-                  background: "rgba(244, 63, 94, 0.12)",
-                  fontWeight: 700,
-                  padding: "6px 12px",
-                  fontSize: 11.5,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {isSecretVip ? "🔥 Secret сунгах" : "🔥 Secret авах"}
-              </button>
-            </div>
-          </div>
+            );
+          })()}
 
           {error && <div className="kat-auth-error">⚠️ {error}</div>}
           {infoMsg && <div className="kat-auth-info">{infoMsg}</div>}

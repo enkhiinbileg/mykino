@@ -4,11 +4,22 @@ import {
   hasMongolSubtitle,
   uploadMongolSrtFile,
 } from "../utils/mongolSubtitles";
-import { getAdminItem } from "../utils/adminCatalog";
+import {
+  getAdminItem,
+  getItemHentaiGenres,
+  isHentaiOnlyMode,
+} from "../utils/adminCatalog";
 import {
   getCachedMediaMetadata,
   pickPreferredMongolianText,
 } from "../utils/aiSubtitleTranslator";
+import {
+  getProgressKey,
+  normalizeProgressPercent,
+  getSavedPlaybackTimes,
+  formatContinueBadge,
+  formatContinueStatus,
+} from "../utils/watchProgress";
 import {
   PlayIcon,
   FilmIcon,
@@ -17,15 +28,19 @@ import {
   RatingShieldIcon,
   RatingLockIcon,
   StarIcon,
+  BookmarkIcon,
 } from "./Icons";
 
 const MediaCard = memo(function MediaCard({
   item,
   onClick,
   progress,
+  continueWatching = false,
   watched,
   onMarkWatched,
   onMarkUnwatched,
+  saved = false,
+  onToggleSave = null,
   ageRating,
   restricted,
 }) {
@@ -80,6 +95,37 @@ const MediaCard = memo(function MediaCard({
 
   const isWatched = !!watched?.[watchedKey];
 
+  const progressKey = item._pk || getProgressKey(item);
+  const clampedPct = normalizeProgressPercent(progress ?? item._progress ?? 0);
+  const savedTimes =
+    continueWatching || clampedPct > 0
+      ? getSavedPlaybackTimes(progressKey)
+      : { currentTime: 0, duration: 0 };
+  const showContinueStyle = Boolean(
+    continueWatching &&
+      !isUnreleased &&
+      !isWatched &&
+      (clampedPct > 0 || (isTV && item.season != null && item.episode != null)),
+  );
+  const continueBadgeText = showContinueStyle
+    ? formatContinueBadge(item, {
+        pct: clampedPct,
+        watchedSec: savedTimes.currentTime,
+      })
+    : "";
+  const continueStatus = showContinueStyle
+    ? formatContinueStatus(item, {
+        pct: clampedPct,
+        watchedSec: savedTimes.currentTime,
+        durationSec: savedTimes.duration,
+      })
+    : null;
+  const hoverContinueText = showContinueStyle
+    ? isTV && continueBadgeText && continueStatus?.compactText
+      ? `${continueBadgeText} · ${continueStatus.compactText}`
+      : continueStatus?.compactText || continueBadgeText
+    : "";
+
   // Context menu state
   const [menu, setMenu] = useState(null); // { x, y }
   const menuRef = useRef(null);
@@ -133,21 +179,39 @@ const MediaCard = memo(function MediaCard({
     setMenu(null);
   };
 
+  const itemHentaiGenres = isHentaiOnlyMode()
+    ? getItemHentaiGenres(adminOverride || item)
+    : [];
+  const primaryHentaiGenre = itemHentaiGenres[0] || null;
+
   const typeLabel =
     isTV && item.season != null && item.episode != null
       ? `${item.season}-р бүлэг, ${item.episode}-р анги`
-      : isAnime
-        ? "Анимэ"
-        : isTV
-          ? "Цуврал"
-          : "Кино";
+      : isHentaiOnlyMode()
+        ? primaryHentaiGenre?.shortLabel || "Хентай"
+        : isAnime
+          ? "Анимэ"
+          : isTV
+            ? "Цуврал"
+            : "Кино";
+
+  const handleCardKeyDown = (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick?.();
+    }
+  };
 
   return (
     <>
       <div
-        className={`card${isWatched ? " ep-watched" : ""}${isUnreleased ? " card--unreleased" : ""}`}
+        className={`card${isWatched ? " ep-watched" : ""}${isUnreleased ? " card--unreleased" : ""}${showContinueStyle ? " card--continue" : ""}`}
         onClick={onClick}
+        onKeyDown={handleCardKeyDown}
         onContextMenu={isUnreleased ? undefined : openMenu}
+        role="button"
+        tabIndex={0}
+        aria-label={title}
       >
         <div className="card-poster">
           {posterPath ? (
@@ -165,7 +229,17 @@ const MediaCard = memo(function MediaCard({
             </div>
           )}
 
-          {/* Top-right ★ Rating Pill (KATDRAMA style) */}
+          {/* Top-left red progress/episode pill for Continue Watching */}
+          {showContinueStyle && continueBadgeText && (
+            <div
+              className="card-continue-badge"
+              title={continueStatus?.compactText || continueBadgeText}
+            >
+              {continueBadgeText}
+            </div>
+          )}
+
+          {/* Top-right ★ Rating Pill */}
           {score && (
             <div className="kat-rating-badge">
               <StarIcon size={11} />
@@ -173,13 +247,31 @@ const MediaCard = memo(function MediaCard({
             </div>
           )}
 
-          {hasMnSub && (
-            <div className="card-sub-badge">
-              🇲🇳 ХАДМАЛ
+          {hasMnSub && !showContinueStyle && (
+            <div className="card-sub-badge" title="Монгол хадмалтай">
+              MN SUB
             </div>
           )}
 
-          {ageRating && (
+          {onToggleSave && !isUnreleased && (
+            <button
+              type="button"
+              className={`card-save-btn${saved ? " is-saved" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSave(item);
+              }}
+              title={saved ? "Хадгалснаас хасах" : "Хадгалах"}
+              aria-label={saved ? "Хадгалснаас хасах" : "Хадгалах"}
+            >
+              <BookmarkIcon filled={saved} />
+            </button>
+          )}
+
+          {ageRating &&
+            ageRating !== "NR" &&
+            (!isHentaiOnlyMode() || restricted) &&
+            (!showContinueStyle || restricted) && (
             <div
               className={`card-age-badge${restricted ? " card-age-badge--restricted" : ""}`}
             >
@@ -202,23 +294,48 @@ const MediaCard = memo(function MediaCard({
                 <div className="card-play">
                   <PlayIcon />
                 </div>
-                <div className="kat-hover-title">{title}</div>
-                <div className="kat-hover-meta">
-                  {year && <span>{year}</span>}
-                  {score && (
-                    <span className="kat-hover-score">
-                      <StarIcon size={11} /> {score}
-                    </span>
-                  )}
-                </div>
+                {hoverContinueText && (
+                  <div className="kat-hover-progress">{hoverContinueText}</div>
+                )}
+                {itemHentaiGenres.length > 0 && (
+                  <div className="kat-hover-tags">
+                    {itemHentaiGenres.slice(0, 2).map((g) => (
+                      <span key={g.id} className="kat-hover-tag">
+                        {g.shortLabel}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
-          {!isUnreleased && progress > 0 && !isWatched && (
-            <div className="card-progress">
+          {showContinueStyle &&
+            (continueStatus?.leftText || continueStatus?.rightText) && (
+              <div className="card-continue-bottom">
+                {continueStatus.leftText && (
+                  <span className="card-continue-time">
+                    {continueStatus.leftText}
+                  </span>
+                )}
+                {continueStatus.rightText && (
+                  <span className="card-continue-pct">
+                    {continueStatus.rightText}
+                  </span>
+                )}
+              </div>
+            )}
+          {!isUnreleased && clampedPct > 0 && !isWatched && (
+            <div
+              className={`card-progress${showContinueStyle ? " card-progress--continue" : ""}`}
+              role="progressbar"
+              aria-valuenow={clampedPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={`Үзсэн явц ${clampedPct}%`}
+            >
               <div
                 className="card-progress-fill"
-                style={{ width: `${Math.min(progress, 100)}%` }}
+                style={{ width: `${Math.max(3, Math.min(clampedPct, 100))}%` }}
               />
             </div>
           )}

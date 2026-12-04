@@ -108,6 +108,7 @@ import {
   getAdminCatalog,
   filterItemsToAdminCatalog,
   isAdultCatalogItem,
+  isHentaiOnlyMode,
   isCustomManualItemId,
   isCatalogItemHidden,
   setAdminItemSiteVisibility,
@@ -131,7 +132,15 @@ import {
   translateLanguageCodeToMongolian,
   formatElapsedDuration,
 } from "../utils/aiSubtitleTranslator";
-import { hasMongolSubtitle } from "../utils/mongolSubtitles";
+import {
+  hasMongolSubtitle,
+  parseIframePlayerMessage,
+} from "../utils/mongolSubtitles";
+import {
+  getSavedPlaybackTimes,
+  savePlaybackTimes,
+  clearPlaybackTimes,
+} from "../utils/watchProgress";
 import { useElapsedMs } from "../utils/useElapsedMs";
 import GeminiKeyManagerPanel from "../components/GeminiKeyManagerPanel";
 import AdminQuickManageModal, {
@@ -478,8 +487,9 @@ export default function MoviePage({
   const mediaName = `${title}${year ? " (" + year + ")" : ""}`;
 
   const { watchedSecs, totalSecs, displayPct, progressLabel } = useMemo(() => {
-    const watchedSecs = storage.get("dlTime_" + progressKey) || 0;
-    const totalSecs = d?.runtime ? d.runtime * 60 : 0;
+    const saved = getSavedPlaybackTimes(progressKey);
+    const watchedSecs = saved.currentTime || 0;
+    const totalSecs = saved.duration || (d?.runtime ? d.runtime * 60 : 0);
     const derivedPct =
       watchedSecs > 0 && totalSecs > 0
         ? Math.floor((watchedSecs / totalSecs) * 100)
@@ -515,6 +525,40 @@ export default function MoviePage({
   const lastKnownTimeRef = useRef(0);
   // Timestamp until which we ignore reset detection (post-seekback cooldown)
   const seekBackCooldownRef = useRef(0);
+
+  // Throttle localStorage writes for exact playback seconds while keeping pause/seek flushes instant
+  const lastSavedTimeRef = useRef({ key: "", sec: -1 });
+  const recordPlaybackProgress = useCallback(
+    (key, nextPct, ct, dur, { force = false } = {}) => {
+      if (!key) return;
+      if (Number.isFinite(nextPct) && nextPct >= 0) {
+        saveProgressRef.current?.(key, Math.min(100, Math.round(nextPct)));
+      }
+      const sec = Math.floor(Number(ct) || 0);
+      const total = Math.floor(Number(dur) || 0);
+      if (
+        sec > 0 &&
+        (force ||
+          lastSavedTimeRef.current.key !== key ||
+          Math.abs(sec - lastSavedTimeRef.current.sec) >= 2)
+      ) {
+        lastSavedTimeRef.current = { key, sec };
+        savePlaybackTimes(key, sec, total);
+      }
+      if (total > 30 && sec > 0) {
+        const remaining = total - sec;
+        if (
+          !autoMarkedRef.current &&
+          remaining <= watchedThreshold &&
+          remaining >= 0
+        ) {
+          autoMarkedRef.current = true;
+          onMarkWatchedRef.current?.(key);
+        }
+      }
+    },
+    [watchedThreshold],
+  );
 
   useEffect(() => {
     if (isManualCustomItem) {
@@ -994,8 +1038,8 @@ export default function MoviePage({
             }
             const p = Math.floor((ct / result.duration) * 100);
             saveProgressRef.current(progressKey, Math.min(p, 100));
-            // Also persist actual seconds so DownloadsPage can show resume position
-            storage.set("dlTime_" + progressKey, Math.floor(ct));
+            // Also persist actual seconds & duration so Continue Watching & Downloads show exact resume position
+            savePlaybackTimes(progressKey, ct, result.duration);
 
             // Auto-mark watched when remaining time ≤ threshold
             const remaining = result.duration - ct;
@@ -1016,6 +1060,31 @@ export default function MoviePage({
       clearInterval(interval);
     };
   }, [playing, progressKey, watchedThreshold, playerSource, progressViaFrames]);
+
+  // ── Web browser iframe postMessage progress sync ─────────────────────────
+  useEffect(() => {
+    if (!playing || isElectron || usingNativeHls) return;
+    let knownDuration = d?.runtime ? d.runtime * 60 : 0;
+    const handleMessage = (event) => {
+      const parsed = parseIframePlayerMessage(event.data);
+      if (!parsed) return;
+      if (parsed.duration && parsed.duration > 30) {
+        knownDuration = parsed.duration;
+      }
+      if (parsed.currentTime != null && parsed.currentTime > 0 && knownDuration > 30) {
+        const nextPct = Math.min(100, Math.round((parsed.currentTime / knownDuration) * 100));
+        recordPlaybackProgress(
+          progressKey,
+          nextPct,
+          parsed.currentTime,
+          knownDuration,
+          { force: parsed.paused === true },
+        );
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [playing, usingNativeHls, progressKey, d?.runtime, recordPlaybackProgress]);
 
   useEffect(() => {
     if (!hasWatchAccess && playing) {
@@ -1706,7 +1775,7 @@ export default function MoviePage({
                         style={{ fontSize: 13 }}
                         onClick={() => {
                           saveProgress(progressKey, 0);
-                          storage.set("dlTime_" + progressKey, null);
+                          clearPlaybackTimes(progressKey);
                         }}
                       >
                         ⊘ Эхлээгүй болгох
@@ -1871,9 +1940,11 @@ export default function MoviePage({
             </div>
             <div className="vip-player-gate-desc">
               {isSecretContent
-                ? isVip
-                  ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
-                  : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                ? isHentaiOnlyMode()
+                  ? "Бүх Хентай (18+) контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                  : isVip
+                    ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
+                    : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
                 : "Кино болон олон ангит драмуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
             </div>
             <div className="vip-player-gate-actions">
@@ -2070,12 +2141,15 @@ export default function MoviePage({
                 src={customVideoUrl}
                 poster={imgUrl(displayBackdropPath || displayPosterPath, "w1280")}
                 initialPct={pct}
+                initialTime={watchedSecs}
                 subKey={`movie_${item.id}`}
                 subEnabled={Boolean(hasMnSub && mnSubEnabled)}
                 suppressNativeSubtitles={hasMnSub && mnSubEnabled}
                 playerWrapRef={playerWrapRef}
                 setPlayerFullscreen={setPlayerFullscreen}
-                onProgress={(nextPct) => saveProgressRef.current?.(progressKey, nextPct)}
+                onProgress={(nextPct, ct, dur, opts) =>
+                  recordPlaybackProgress(progressKey, nextPct, ct, dur, opts)
+                }
                 onEnded={() => onMarkWatchedRef.current?.(progressKey)}
                 onPlaybackSync={setNativePlayback}
                 onReady={() => setWebviewLoading(false)}

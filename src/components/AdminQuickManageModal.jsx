@@ -2,11 +2,17 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { imgUrl, tmdbFetch } from "../utils/api";
 import {
   ADMIN_CATEGORIES,
+  HENTAI_ADMIN_CATEGORIES,
+  HENTAI_GENRE_IDS,
+  LEGACY_NON_HENTAI_CATEGORIES,
+  isHentaiOnlyMode,
   getAdminItem,
+  getHentaiGenreById,
   addOrUpdateAdminItem,
   removeAdminItem,
   isCatalogItemHidden,
   guessDefaultAdminCategories,
+  autoClassifyHentaiMetadata,
   parseSrtEpisodeFilename,
 } from "../utils/adminCatalog";
 import {
@@ -94,11 +100,25 @@ export default function AdminQuickManageModal({
     [mt, item?.id, epTranslations],
   );
 
-  const [selectedCategories, setSelectedCategories] = useState(() =>
-    existing?.categories?.length
-      ? existing.categories
-      : guessDefaultAdminCategories(item, mt),
-  );
+  const hentaiOnly = isHentaiOnlyMode();
+  const [selectedCategories, setSelectedCategories] = useState(() => {
+    if (existing?.categories?.length) return existing.categories;
+    const guessed = guessDefaultAdminCategories(item, mt);
+    if (hentaiOnly) {
+      return Array.from(
+        new Set([
+          "hentai",
+          ...guessed.filter(
+            (c) => c === "hentai" || c === "featured" || HENTAI_GENRE_IDS.has(c),
+          ),
+        ]),
+      );
+    }
+    return guessed;
+  });
+  const [showLegacyCats, setShowLegacyCats] = useState(false);
+  const [catSearchQuery, setCatSearchQuery] = useState("");
+  const [autoTagging, setAutoTagging] = useState(false);
   const [isHidden, setIsHidden] = useState(() =>
     existing
       ? isCatalogItemHidden(existing)
@@ -507,10 +527,57 @@ export default function AdminQuickManageModal({
     setSelectedCategories((prev) => {
       if (prev.includes(catId)) {
         const next = prev.filter((c) => c !== catId);
-        return next.length > 0 ? next : ["featured"];
+        return next.length > 0 ? next : hentaiOnly ? ["hentai"] : ["featured"];
+      }
+      if (HENTAI_GENRE_IDS.has(catId) && !prev.includes("hentai")) {
+        return [...prev, "hentai", catId];
       }
       return [...prev, catId];
     });
+  };
+
+  const handleAutoDetectHentaiCategories = async () => {
+    if (autoTagging) return;
+    setAutoTagging(true);
+    try {
+      const res = await autoClassifyHentaiMetadata(
+        {
+          ...baseItem,
+          media_type: mt,
+          customTitle: customTitle || baseItem.customTitle || "",
+          customOverview: customOverview || baseItem.customOverview || "",
+          customVideoUrl: customVideoUrl || baseItem.customVideoUrl || "",
+        },
+        { apiKey, existingCategories: selectedCategories },
+      );
+      setSelectedCategories(res.categories);
+      if (res.detectedGenres.length > 0) {
+        const names = res.detectedGenres
+          .slice(0, 5)
+          .map(
+            (id) =>
+              getHentaiGenreById(id)?.enLabel ||
+              getHentaiGenreById(id)?.shortLabel ||
+              id,
+          )
+          .join(", ");
+        const extra =
+          res.detectedGenres.length > 5
+            ? ` +${res.detectedGenres.length - 5}`
+            : "";
+        notify(
+          `🏷️ Автоматаар ${res.detectedGenres.length} төрөл илрүүллээ: ${names}${extra}`,
+        );
+      } else {
+        notify(
+          "ℹ️ Нэмэлт төрөл автоматаар олдсонгүй — доорх хайлтаас гараар сонгож болно.",
+        );
+      }
+    } catch (err) {
+      notify(`⚠️ Авто ангилалтын алдаа: ${err?.message || "Дахин оролдоно уу"}`);
+    } finally {
+      setAutoTagging(false);
+    }
   };
 
   const persistCurrentItem = (overrides = {}) => {
@@ -1499,39 +1566,173 @@ export default function AdminQuickManageModal({
                     fontWeight: 700,
                     color: "var(--text2)",
                     marginBottom: 8,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
                   }}
                 >
-                  Аль ангилалд харуулах вэ? (Олныг сонгож болно)
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-                  {ADMIN_CATEGORIES.map((cat) => {
-                    const active = selectedCategories.includes(cat.id);
-                    return (
+                  <span>
+                    {hentaiOnly
+                      ? `Хентай төрөл (жанр) сонгох — сонгосон: ${selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c)).length}`
+                      : "Аль ангилалд харуулах вэ? (Олныг сонгож болно)"}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={autoTagging}
+                      onClick={handleAutoDetectHentaiCategories}
+                      style={{
+                        padding: "4px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        borderColor: "rgba(244, 63, 94, 0.55)",
+                        background: "rgba(244, 63, 94, 0.12)",
+                        color: "#fda4af",
+                      }}
+                      title="AniList болон TMDB шошгуудаас автоматаар төрлүүдийг илрүүлж сонгох"
+                    >
+                      {autoTagging ? "⏳ Илрүүлж байна…" : "🤖 Автоматаар ангилах"}
+                    </button>
+                    {hentaiOnly && (
                       <button
-                        key={cat.id}
                         type="button"
-                        onClick={() => toggleCategory(cat.id)}
+                        onClick={() => setShowLegacyCats((v) => !v)}
                         style={{
-                          padding: "6px 12px",
-                          borderRadius: 8,
-                          fontSize: 12,
-                          fontWeight: 600,
+                          background: "none",
+                          border: "none",
+                          color: "var(--text3)",
+                          fontSize: 11.5,
                           cursor: "pointer",
-                          border: active
-                            ? "1px solid var(--red)"
-                            : "1px solid var(--border)",
-                          background: active
-                            ? "rgba(229, 9, 20, 0.18)"
-                            : "var(--surface2)",
-                          color: active ? "#fff" : "var(--text2)",
+                          padding: 0,
                         }}
                       >
-                        {active ? "✓ " : ""}
-                        {cat.label}
+                        {showLegacyCats
+                          ? "▲ Нуусан ангиллууд хаах"
+                          : "▾ Бусад (түр нуусан) ангиллууд"}
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
+
+                <input
+                  type="search"
+                  className="apikey-input"
+                  style={{
+                    width: "100%",
+                    marginBottom: 8,
+                    padding: "6px 10px",
+                    fontSize: 12,
+                  }}
+                  placeholder="Ангилал хайх (Maid, Creampie, NTR, 3D, Ванилла...)"
+                  value={catSearchQuery}
+                  onChange={(e) => setCatSearchQuery(e.target.value)}
+                />
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 6,
+                    maxHeight: 220,
+                    overflowY: "auto",
+                    padding: "2px 2px 4px",
+                  }}
+                >
+                  {(() => {
+                    const sourceList = hentaiOnly
+                      ? HENTAI_ADMIN_CATEGORIES
+                      : ADMIN_CATEGORIES;
+                    const q = catSearchQuery.trim().toLowerCase();
+                    const filtered = sourceList.filter((cat) => {
+                      if (!q) return true;
+                      const genre = getHentaiGenreById(cat.id);
+                      return (
+                        cat.label.toLowerCase().includes(q) ||
+                        cat.id.toLowerCase().includes(q) ||
+                        (genre?.enLabel || "").toLowerCase().includes(q) ||
+                        (genre?.shortLabel || "").toLowerCase().includes(q)
+                      );
+                    });
+                    const sorted = [...filtered].sort((a, b) => {
+                      const aActive = selectedCategories.includes(a.id) ? 1 : 0;
+                      const bActive = selectedCategories.includes(b.id) ? 1 : 0;
+                      if (bActive !== aActive) return bActive - aActive;
+                      return 0;
+                    });
+                    return sorted.map((cat) => {
+                      const active = selectedCategories.includes(cat.id);
+                      const genre = getHentaiGenreById(cat.id);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => toggleCategory(cat.id)}
+                          style={{
+                            padding: "5px 11px",
+                            borderRadius: 8,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            border: active
+                              ? `1px solid ${genre?.accent || "var(--red)"}`
+                              : "1px solid var(--border)",
+                            background: active
+                              ? genre?.accentBg || "rgba(229, 9, 20, 0.18)"
+                              : "var(--surface2)",
+                            color: active ? "#fff" : "var(--text2)",
+                          }}
+                        >
+                          {active ? "✓ " : ""}
+                          {cat.label}
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+                {hentaiOnly && showLegacyCats && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 6,
+                      marginTop: 8,
+                      paddingTop: 8,
+                      borderTop: "1px dashed var(--border)",
+                    }}
+                  >
+                    {LEGACY_NON_HENTAI_CATEGORIES.map((cat) => {
+                      const active = selectedCategories.includes(cat.id);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => toggleCategory(cat.id)}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: 8,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            opacity: active ? 1 : 0.72,
+                            border: active
+                              ? "1px solid rgba(245, 158, 11, 0.65)"
+                              : "1px solid var(--border)",
+                            background: active
+                              ? "rgba(245, 158, 11, 0.16)"
+                              : "var(--surface2)",
+                            color: active ? "#fbbf24" : "var(--text3)",
+                          }}
+                        >
+                          {active ? "✓ " : ""}
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Site Visibility Toggle */}

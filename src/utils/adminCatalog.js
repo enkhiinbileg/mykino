@@ -5,22 +5,127 @@ import {
   MEDIA_STORES,
   uploadPosterDataUrlToSupabaseStorage,
 } from "./mediaStorage";
+import {
+  HENTAI_CATEGORIES_CATALOG,
+  classifyHentaiCategoriesFromSignals,
+  autoClassifyHentaiMetadata,
+} from "./hentaiAutoTagger";
+
+export {
+  HENTAI_CATEGORIES_CATALOG,
+  classifyHentaiCategoriesFromSignals,
+  autoClassifyHentaiMetadata,
+};
 
 export const ADMIN_CATALOG_KEY = "adminCatalog";
 
-export const ADMIN_CATEGORIES = [
-  { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
+/**
+ * Эхний ээлжинд зөвхөн Хентай (18+) сайт болгож бусад ангилал (К-драма, Кино,
+ * Цуврал, 18+ Порн) болон Энгийн VIP-ийг түр нуух горим.
+ * Сүүлд бүх ангилал болон Энгийн VIP-ийг буцаан нээхдээ `false` болгоход хангалттай.
+ */
+export const HENTAI_ONLY_MODE = true;
+
+let _hentaiOnlyModeOverride = null;
+
+export function isHentaiOnlyMode() {
+  return _hentaiOnlyModeOverride !== null
+    ? _hentaiOnlyModeOverride
+    : HENTAI_ONLY_MODE;
+}
+
+export function _setHentaiOnlyModeForTests(value) {
+  _hentaiOnlyModeOverride = value === null ? null : Boolean(value);
+}
+
+export const HENTAI_GENRES = HENTAI_CATEGORIES_CATALOG;
+export const HENTAI_NAV_GENRES = HENTAI_GENRES.filter((g) => g.featuredInNav);
+
+const LEGACY_HENTAI_GENRE_ALIASES = {
+  hentai_romance: "hentai_vanilla",
+};
+
+export const HENTAI_GENRE_IDS = new Set(HENTAI_GENRES.map((g) => g.id));
+export const HENTAI_GENRE_MAP = new Map(HENTAI_GENRES.map((g) => [g.id, g]));
+export const HENTAI_CATEGORY_IDS = new Set([
+  "hentai",
+  ...HENTAI_GENRE_IDS,
+  ...Object.keys(LEGACY_HENTAI_GENRE_ALIASES),
+]);
+
+export const LEGACY_NON_HENTAI_CATEGORIES = [
   { id: "kdrama", label: "К-Драма" },
   { id: "cdrama", label: "Хятад драма" },
   { id: "jdrama", label: "Япон драма & Анимэ" },
   { id: "movies", label: "Кино" },
   { id: "series", label: "Цуврал" },
   { id: "top10", label: "Шилдэг 10" },
-  { id: "hentai", label: "🔞 Хентай (18+)" },
   { id: "adult", label: "🔞 18+ Порн видео" },
 ];
 
-export const ADULT_CATEGORY_IDS = new Set(["hentai", "adult"]);
+export const HENTAI_ADMIN_CATEGORIES = [
+  { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
+  { id: "hentai", label: "🔞 Хентай (18+)" },
+  ...HENTAI_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
+];
+
+export const ADMIN_CATEGORIES = [
+  { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
+  { id: "hentai", label: "🔞 Хентай (18+)" },
+  ...HENTAI_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
+  ...LEGACY_NON_HENTAI_CATEGORIES,
+];
+
+export function getVisibleAdminCategories() {
+  return isHentaiOnlyMode() ? HENTAI_ADMIN_CATEGORIES : ADMIN_CATEGORIES;
+}
+
+export function getHentaiGenreById(id) {
+  const mapped = LEGACY_HENTAI_GENRE_ALIASES[id] || id;
+  return HENTAI_GENRE_MAP.get(mapped) || null;
+}
+
+export function getItemHentaiGenres(item) {
+  if (!Array.isArray(item?.categories)) return [];
+  const normalized = new Set(
+    item.categories.map((c) => LEGACY_HENTAI_GENRE_ALIASES[c] || c),
+  );
+  return HENTAI_GENRES.filter((g) => normalized.has(g.id));
+}
+
+export function hasHentaiGenreAssigned(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => {
+      const mapped = LEGACY_HENTAI_GENRE_ALIASES[c] || c;
+      return HENTAI_GENRE_IDS.has(mapped);
+    })
+  );
+}
+
+export function normalizeSiteCategory(catId) {
+  const clean = String(catId || "").trim();
+  if (isHentaiOnlyMode()) {
+    if (!clean || clean === "all" || clean === "hentai") return "all";
+    if (clean === "categories") return "categories";
+    const aliased = LEGACY_HENTAI_GENRE_ALIASES[clean] || clean;
+    return HENTAI_GENRE_IDS.has(aliased) ? aliased : "all";
+  }
+  return clean || "all";
+}
+
+export const ADULT_CATEGORY_IDS = new Set([
+  "hentai",
+  "adult",
+  ...HENTAI_GENRE_IDS,
+  ...Object.keys(LEGACY_HENTAI_GENRE_ALIASES),
+]);
 export const CUSTOM_MANUAL_ID_MIN = 900000000;
 export const HIDDEN_CATEGORY_MARKER = "__hidden__";
 
@@ -50,13 +155,25 @@ export function isCatalogItemHidden(item) {
   );
 }
 
-export function isCatalogItemVisibleOnSite(item) {
-  return Boolean(item) && !isCatalogItemHidden(item);
+export function isCatalogItemVisibleOnSite(
+  item,
+  { ignoreSiteMode = false } = {},
+) {
+  if (!item || isCatalogItemHidden(item)) return false;
+  if (!ignoreSiteMode && isHentaiOnlyMode()) {
+    return isHentaiCatalogItem(item);
+  }
+  return true;
 }
 
-export function getPublicAdminCatalog(catalog = null) {
+export function getPublicAdminCatalog(
+  catalog = null,
+  { ignoreSiteMode = false } = {},
+) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
-  return list.filter(isCatalogItemVisibleOnSite);
+  return list.filter((item) =>
+    isCatalogItemVisibleOnSite(item, { ignoreSiteMode }),
+  );
 }
 
 function isMissingIsHiddenColumnError(error) {
@@ -68,7 +185,10 @@ function isMissingIsHiddenColumnError(error) {
 }
 
 export function isHentaiCatalogItem(item) {
-  return Array.isArray(item?.categories) && item.categories.includes("hentai");
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => HENTAI_CATEGORY_IDS.has(c))
+  );
 }
 
 export function isAdultCatalogItem(item) {
@@ -676,12 +796,17 @@ export function getCatalogItemKey(item) {
 
 export function buildAdminCatalogMap(
   catalog = null,
-  { includeHidden = false } = {},
+  { includeHidden = false, ignoreSiteMode = false } = {},
 ) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
   const map = new Map();
   for (const entry of list) {
-    if (!includeHidden && isCatalogItemHidden(entry)) continue;
+    if (
+      !includeHidden &&
+      !isCatalogItemVisibleOnSite(entry, { ignoreSiteMode })
+    ) {
+      continue;
+    }
     const key = getCatalogItemKey(entry);
     if (key && !map.has(key)) {
       map.set(key, entry);
@@ -693,16 +818,20 @@ export function buildAdminCatalogMap(
 export function isItemInAdminCatalog(
   item,
   catalog = null,
-  { includeHidden = false } = {},
+  { includeHidden = false, ignoreSiteMode = false } = {},
 ) {
   const key = getCatalogItemKey(item);
   if (!key) return false;
   if (catalog instanceof Map) {
     const entry = catalog.get(key);
     if (!entry) return false;
-    return includeHidden ? true : isCatalogItemVisibleOnSite(entry);
+    return includeHidden
+      ? true
+      : isCatalogItemVisibleOnSite(entry, { ignoreSiteMode });
   }
-  return buildAdminCatalogMap(catalog, { includeHidden }).has(key);
+  return buildAdminCatalogMap(catalog, { includeHidden, ignoreSiteMode }).has(
+    key,
+  );
 }
 
 /**
@@ -713,13 +842,13 @@ export function isItemInAdminCatalog(
 export function filterItemsToAdminCatalog(
   items = [],
   catalog = null,
-  { mergeAdminFields = true, includeHidden = false } = {},
+  { mergeAdminFields = true, includeHidden = false, ignoreSiteMode = false } = {},
 ) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const adminMap =
     catalog instanceof Map
       ? catalog
-      : buildAdminCatalogMap(catalog, { includeHidden });
+      : buildAdminCatalogMap(catalog, { includeHidden, ignoreSiteMode });
   if (adminMap.size === 0) return [];
 
   const out = [];
@@ -727,7 +856,12 @@ export function filterItemsToAdminCatalog(
     const key = getCatalogItemKey(item);
     const adminEntry = key ? adminMap.get(key) : null;
     if (!adminEntry) continue;
-    if (!includeHidden && isCatalogItemHidden(adminEntry)) continue;
+    if (
+      !includeHidden &&
+      !isCatalogItemVisibleOnSite(adminEntry, { ignoreSiteMode })
+    ) {
+      continue;
+    }
     if (!mergeAdminFields) {
       out.push(item);
       continue;
@@ -771,11 +905,20 @@ export function guessDefaultAdminCategories(item, mt = null) {
       : [];
   const isJapaneseAnime =
     genreIds.includes(16) && (countries.includes("JP") || lang === "ja");
+  if (item?._presetCategory && HENTAI_GENRE_IDS.has(item._presetCategory)) {
+    return classifyHentaiCategoriesFromSignals({
+      item,
+      existingCategories: ["hentai", item._presetCategory],
+    }).categories;
+  }
   if (item?._presetCategory === "adult") {
     return ["adult"];
   }
   if (item?._presetCategory === "hentai" || (item?.adult === true && isJapaneseAnime)) {
-    return ["hentai"];
+    return classifyHentaiCategoriesFromSignals({
+      item,
+      existingCategories: ["hentai"],
+    }).categories;
   }
   if (item?.adult === true) {
     return ["adult"];
@@ -788,6 +931,59 @@ export function guessDefaultAdminCategories(item, mt = null) {
   else if (resolvedType === "movie") defaults.push("movies");
   else defaults.push("series");
   return defaults;
+}
+
+/**
+ * Automatically fetches TMDB keywords + AniList official adult tags for a catalog item,
+ * classifies it into all matching Hentai categories, and persists the updated categories.
+ */
+export async function autoTagAndSaveHentaiCatalogItem(
+  item,
+  { apiKey = "", extraCategories = [], saveToCatalog = true } = {},
+) {
+  if (!item?.id) {
+    return { categories: ["hentai"], detectedGenres: [], addedGenres: [], sources: {} };
+  }
+  const mt = normalizeCatalogMediaType(item);
+  const existing = getAdminItem(mt, item.id);
+  const currentCats = stripHiddenCategoryMarker(
+    existing?.categories || item.categories || ["hentai"],
+  );
+  const mergedBase = Array.from(
+    new Set(["hentai", ...currentCats, ...(extraCategories || [])]),
+  );
+
+  const res = await autoClassifyHentaiMetadata(
+    { ...item, ...(existing || {}), media_type: mt },
+    { apiKey, existingCategories: mergedBase },
+  );
+
+  const prevSet = new Set(currentCats);
+  const addedGenres = res.detectedGenres.filter((g) => !prevSet.has(g));
+
+  if (saveToCatalog && existing) {
+    const latest = getAdminItem(mt, item.id) || existing;
+    const latestCats = stripHiddenCategoryMarker(latest.categories || []);
+    const finalCats = Array.from(
+      new Set(["hentai", ...latestCats, ...res.categories]),
+    );
+    const changed =
+      finalCats.length !== latestCats.length ||
+      finalCats.some((c) => !latestCats.includes(c));
+    if (changed) {
+      addOrUpdateAdminItem(latest, { categories: finalCats });
+    }
+    return {
+      ...res,
+      categories: finalCats,
+      addedGenres,
+    };
+  }
+
+  return {
+    ...res,
+    addedGenres,
+  };
 }
 
 /**

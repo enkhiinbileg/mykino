@@ -18,6 +18,9 @@ import {
 import { getAuthRedirectUrl } from "../src/utils/auth.jsx";
 import {
   ADMIN_CATEGORIES,
+  HENTAI_ONLY_MODE,
+  HENTAI_GENRES,
+  HENTAI_NAV_GENRES,
   HIDDEN_CATEGORY_MARKER,
   getAdminCatalog,
   getPublicAdminCatalog,
@@ -26,11 +29,15 @@ import {
   setAdminItemSiteVisibility,
   setAdminItemsSiteVisibilityBulk,
   getAdminItem,
+  getHentaiGenreById,
+  classifyHentaiCategoriesFromSignals,
   buildAdminCatalogMap,
   isCatalogItemHidden,
   isItemInAdminCatalog,
   isAdultCatalogItem,
   isHentaiCatalogItem,
+  normalizeSiteCategory,
+  _setHentaiOnlyModeForTests,
   isCustomManualItemId,
   generateCustomManualItemId,
   filterItemsToAdminCatalog,
@@ -83,6 +90,7 @@ import {
   DISCOVER_PRESETS,
 } from "../src/components/AdminAddTab.jsx";
 import { NAV_CATEGORIES } from "../src/components/Sidebar.jsx";
+import { FULL_NAV_CATEGORIES } from "../src/components/MobileCategoryBar.jsx";
 import {
   resolveActualGeminiModel,
   resolveBatchExecutionConfig,
@@ -435,7 +443,11 @@ describe("isDirectVideoUrl", () => {
 });
 
 describe("buildHybridSearchResults", () => {
-  it("returns only site-added catalog entries and hides unadded TMDB titles", () => {
+  afterEach(() => {
+    _setHentaiOnlyModeForTests(null);
+  });
+
+  it("returns only site-added hentai entries in Hentai-only mode and matches hentai genre names", () => {
     const catalog = [
       {
         id: 1399,
@@ -443,6 +455,7 @@ describe("buildHybridSearchResults", () => {
         customTitle: "Хаан ширээний тоглоом",
         name: "Game of Thrones",
         poster_path: "/got.jpg",
+        categories: ["hentai", "hentai_fantasy"],
       },
       {
         id: 93405,
@@ -450,17 +463,45 @@ describe("buildHybridSearchResults", () => {
         customTitle: "Кальмар тоглоом",
         name: "Squid Game",
         poster_path: "/squid.jpg",
+        categories: ["hentai", "hentai_maid"],
+      },
+      {
+        id: 77777,
+        media_type: "tv",
+        customTitle: "Нуугдсан К-Драма",
+        name: "Hidden Kdrama",
+        poster_path: "/kd.jpg",
+        categories: ["featured", "kdrama"],
+      },
+      {
+        id: 88888,
+        media_type: "movie",
+        customTitle: "Нуугдсан Порн",
+        title: "Hidden Adult",
+        poster_path: "/ad.jpg",
+        categories: ["adult"],
       },
     ];
     const tmdb = [
       { id: 1399, media_type: "tv", name: "Game of Thrones" },
       { id: 93405, media_type: "tv", name: "Squid Game" },
+      { id: 77777, media_type: "tv", name: "Hidden Kdrama" },
       { id: 999, media_type: "movie", title: "Тоглоом" },
     ];
     const results = buildHybridSearchResults("хаан ширээ", tmdb, catalog);
     expect(results.map((r) => r.id)).toEqual([1399, 93405]);
     expect(results[0].customTitle).toBe("Хаан ширээний тоглоом");
     expect(results.some((r) => r.id === 999)).toBe(false);
+    expect(results.some((r) => r.id === 77777)).toBe(false);
+    // Non-hentai items (kdrama & adult porn) are hidden from search in Hentai-only mode
+    expect(buildHybridSearchResults("Нуугдсан", [], catalog)).toEqual([]);
+    // Searching by Hentai genre keyword (English or Mongolian) finds matching items
+    expect(
+      buildHybridSearchResults("maid", [], catalog).map((r) => r.id),
+    ).toEqual([93405]);
+    expect(
+      buildHybridSearchResults("үйлчлэгч", [], catalog).map((r) => r.id),
+    ).toEqual([93405]);
   });
 
   it("filters search results by exact year or decade and supports empty-query year browsing", () => {
@@ -471,6 +512,7 @@ describe("buildHybridSearchResults", () => {
         customTitle: "Хаан ширээний тоглоом",
         name: "Game of Thrones",
         first_air_date: "2011-04-17",
+        categories: ["hentai", "hentai_fantasy"],
       },
       {
         id: 93405,
@@ -478,6 +520,7 @@ describe("buildHybridSearchResults", () => {
         customTitle: "Кальмар тоглоом",
         name: "Squid Game",
         first_air_date: "2021-09-17",
+        categories: ["hentai", "hentai_school"],
       },
       {
         id: 550,
@@ -485,6 +528,7 @@ describe("buildHybridSearchResults", () => {
         customTitle: "Тулааны клуб",
         title: "Fight Club",
         release_date: "1999-10-15",
+        categories: ["hentai", "hentai_uncensored"],
       },
     ];
     expect(
@@ -504,45 +548,68 @@ describe("buildHybridSearchResults", () => {
 
 describe("site-added catalog visibility guards", () => {
   afterEach(() => {
+    _setHentaiOnlyModeForTests(null);
     saveAdminCatalog([]);
     vi.restoreAllMocks();
   });
 
-  it("filters out unadded items while merging admin display overrides", () => {
+  it("filters out unadded and non-hentai items while merging admin display overrides", () => {
     const catalog = [
       {
         id: 63767,
         media_type: "tv",
+        customTitle: "Хентай цуврал",
+        name: "Hentai Show",
+        poster_path: "/custom.jpg",
+        categories: ["hentai", "hentai_romance"],
+      },
+      {
+        id: 63768,
+        media_type: "tv",
         customTitle: "Тэр хөөрхөн байсан",
         name: "She Was Pretty",
-        poster_path: "/custom.jpg",
+        poster_path: "/kd.jpg",
         categories: ["featured", "kdrama"],
       },
     ];
     const mixed = [
-      { id: 63767, media_type: "tv", title: "She Was Pretty", season: 1, episode: 2 },
+      { id: 63767, media_type: "tv", title: "Hentai Show", season: 1, episode: 2 },
+      { id: 63768, media_type: "tv", title: "She Was Pretty" },
       { id: 550, media_type: "movie", title: "Fight Club" },
     ];
 
     expect(isItemInAdminCatalog({ id: 63767, media_type: "tv" }, catalog)).toBe(true);
+    expect(isItemInAdminCatalog({ id: 63768, media_type: "tv" }, catalog)).toBe(false);
     expect(isItemInAdminCatalog({ id: 550, media_type: "movie" }, catalog)).toBe(false);
 
     const filtered = filterItemsToAdminCatalog(mixed, catalog);
     expect(filtered).toHaveLength(1);
     expect(filtered[0].id).toBe(63767);
-    expect(filtered[0].title).toBe("Тэр хөөрхөн байсан");
+    expect(filtered[0].title).toBe("Хентай цуврал");
     expect(filtered[0].poster_path).toBe("/custom.jpg");
     expect(filtered[0].season).toBe(1);
     expect(filtered[0].episode).toBe(2);
+
+    // Flipping Hentai-only mode off cleanly restores non-hentai items
+    _setHentaiOnlyModeForTests(false);
+    expect(isItemInAdminCatalog({ id: 63768, media_type: "tv" }, catalog)).toBe(true);
   });
 
-  it("resolves direct media routes only when the title exists in the site catalog", async () => {
+  it("resolves direct media routes only for visible hentai items for visitors and allows admins on hidden/legacy items", async () => {
     saveAdminCatalog([
       {
         id: 279246,
         media_type: "tv",
+        customTitle: "Хентай цуврал",
+        name: "Hentai Series",
+        categories: ["hentai", "hentai_harem"],
+      },
+      {
+        id: 279247,
+        media_type: "tv",
         customTitle: "Дахин гэрлэсэн хатан хаан",
         name: "The Remarried Empress",
+        categories: ["featured", "kdrama"],
       },
     ]);
 
@@ -556,6 +623,20 @@ describe("site-added catalog visibility guards", () => {
     expect(allowed?.id).toBe(279246);
     expect(allowed?._initialSeason).toBe(1);
     expect(allowed?._initialEpisode).toBe(3);
+
+    const blockedLegacy = await fetchMediaItemForRoute({
+      page: "tv",
+      mediaType: "tv",
+      id: 279247,
+    });
+    expect(blockedLegacy).toBeNull();
+
+    const adminLegacyPreview = await fetchMediaItemForRoute(
+      { page: "tv", mediaType: "tv", id: 279247 },
+      null,
+      { allowHidden: true },
+    );
+    expect(adminLegacyPreview?.id).toBe(279247);
 
     const blocked = await fetchMediaItemForRoute({
       page: "movie",
@@ -571,28 +652,28 @@ describe("site-added catalog visibility guards", () => {
       {
         id: 80101,
         media_type: "tv",
-        name: "Draft Drama",
+        name: "Draft Hentai",
         first_air_date: "2026-01-10",
       },
       {
-        categories: ["featured", "kdrama"],
+        categories: ["hentai", "hentai_school"],
         isHero: true,
         isHidden: true,
-        customTitle: "Нуусан драма",
+        customTitle: "Нуусан хентай",
       },
     );
     addOrUpdateAdminItem(
       {
         id: 80102,
         media_type: "movie",
-        title: "Public Movie",
+        title: "Public Hentai",
         release_date: "2026-02-01",
       },
       {
-        categories: ["featured", "movies"],
+        categories: ["hentai", "hentai_uncensored"],
         isHero: true,
         isHidden: false,
-        customTitle: "Ил кино",
+        customTitle: "Ил хентай",
       },
     );
 
@@ -623,9 +704,9 @@ describe("site-added catalog visibility guards", () => {
         { id: 80102, media_type: "movie" },
       ]).map((x) => x.id),
     ).toEqual([80102]);
-    expect(buildHybridSearchResults("драма", [], getAdminCatalog())).toEqual([]);
+    expect(buildHybridSearchResults("нуусан", [], getAdminCatalog())).toEqual([]);
     expect(
-      buildHybridSearchResults("кино", [], getAdminCatalog()).map((x) => x.id),
+      buildHybridSearchResults("ил хентай", [], getAdminCatalog()).map((x) => x.id),
     ).toEqual([80102]);
 
     // Direct route blocks non-admins on hidden items, allows admins
@@ -1037,15 +1118,50 @@ describe("release year filtering helpers", () => {
     );
   });
 
-  it("exposes dedicated hentai category, TMDB adult discover presets, and isolated default categorization", () => {
-    expect(NAV_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
+  it("exposes dedicated hentai genres, Hentai-only nav & route normalization, TMDB adult discover presets, and isolated categorization", () => {
+    expect(HENTAI_ONLY_MODE).toBe(true);
+    expect(HENTAI_GENRES.length).toBe(53);
+    expect(HENTAI_NAV_GENRES.map((g) => g.id)).toEqual([
+      "hentai_uncensored",
+      "hentai_vanilla",
+      "hentai_fantasy",
+      "hentai_harem",
+      "hentai_milf",
+      "hentai_ntr",
+      "hentai_3d",
+      "hentai_yuri",
+    ]);
+    // Safety compliance: excluded categories are never present
+    expect(HENTAI_GENRES.some((g) => g.id === "hentai_school")).toBe(false);
+    expect(HENTAI_GENRES.some((g) => g.id === "hentai_incest")).toBe(false);
+    expect(HENTAI_GENRES.some((g) => g.id === "hentai_scat")).toBe(false);
+    // Active Hentai-only navbar shows Нүүр + 8 flagship Hentai genres (hiding kdrama, movies, adult porn)
+    expect(NAV_CATEGORIES.map((c) => c.id)).toEqual([
+      "all",
+      ...HENTAI_NAV_GENRES.map((g) => g.id),
+    ]);
+    expect(NAV_CATEGORIES.some((c) => c.id === "kdrama")).toBe(false);
+    expect(NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(false);
+    // Legacy full categories remain preserved for easy future restore
+    expect(FULL_NAV_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
+    expect(FULL_NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
     expect(ADMIN_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
-    expect(parseRoutePath("/category/hentai")).toEqual({
+    expect(ADMIN_CATEGORIES.some((c) => c.id === "hentai_maid")).toBe(true);
+    expect(ADMIN_CATEGORIES.some((c) => c.id === "hentai_creampie")).toBe(true);
+    expect(normalizeSiteCategory("hentai_maid")).toBe("hentai_maid");
+    expect(normalizeSiteCategory("categories")).toBe("categories");
+    expect(normalizeSiteCategory("hentai_romance")).toBe("hentai_vanilla");
+    expect(getHentaiGenreById("hentai_romance")?.id).toBe("hentai_vanilla");
+    expect(normalizeSiteCategory("hentai_school")).toBe("all");
+    expect(normalizeSiteCategory("hentai")).toBe("all");
+    expect(normalizeSiteCategory("kdrama")).toBe("all");
+    expect(normalizeSiteCategory("adult")).toBe("all");
+    expect(parseRoutePath("/category/hentai_ntr")).toEqual({
       page: "home",
-      category: "hentai",
+      category: "hentai_ntr",
     });
-    expect(routeToPath({ page: "home", category: "hentai" })).toBe(
-      "/category/hentai",
+    expect(routeToPath({ page: "home", category: "hentai_ntr" })).toBe(
+      "/category/hentai_ntr",
     );
 
     const hentaiAll = DISCOVER_PRESETS.find((p) => p.id === "hentai_all");
@@ -1130,9 +1246,9 @@ describe("release year filtering helpers", () => {
     ).toBe("/discover/movie?sort_by=popularity.desc&vote_average.gte=7");
 
     const ratedSamples = [
-      { id: 1, title: "A", release_date: "2025-02-01", vote_average: 8.6 },
-      { id: 2, title: "B", release_date: "2025-03-01", vote_average: 6.4 },
-      { id: 3, title: "C", release_date: "2018-06-01", vote_average: 9.1 },
+      { id: 1, title: "A", release_date: "2025-02-01", vote_average: 8.6, categories: ["hentai", "hentai_romance"] },
+      { id: 2, title: "B", release_date: "2025-03-01", vote_average: 6.4, categories: ["hentai", "hentai_school"] },
+      { id: 3, title: "C", release_date: "2018-06-01", vote_average: 9.1, categories: ["hentai", "hentai_ntr"] },
     ];
     expect(matchesRatingFilter(ratedSamples[0], "8")).toBe(true);
     expect(matchesRatingFilter(ratedSamples[1], "8")).toBe(false);
@@ -1154,6 +1270,29 @@ describe("release year filtering helpers", () => {
     ).toEqual(["hentai"]);
     expect(
       guessDefaultAdminCategories(
+        { id: 9005, _presetCategory: "hentai_maid", original_language: "ja" },
+        "tv",
+      ),
+    ).toEqual(["hentai", "hentai_maid"]);
+    // Instant synchronous auto-tagging from title & TMDB genre_ids on add
+    const autoGuessed = guessDefaultAdminCategories(
+      {
+        id: 9006,
+        _presetCategory: "hentai",
+        title: "Elf Maid Harem Uncensored",
+        genre_ids: [16, 14, 35],
+        original_language: "ja",
+      },
+      "movie",
+    );
+    expect(autoGuessed).toContain("hentai");
+    expect(autoGuessed).toContain("hentai_maid");
+    expect(autoGuessed).toContain("hentai_harem");
+    expect(autoGuessed).toContain("hentai_uncensored");
+    expect(autoGuessed).toContain("hentai_fantasy");
+    expect(autoGuessed).toContain("hentai_comedy");
+    expect(
+      guessDefaultAdminCategories(
         {
           id: 9002,
           adult: true,
@@ -1164,10 +1303,10 @@ describe("release year filtering helpers", () => {
       ),
     ).toEqual(["hentai"]);
     expect(isHentaiCatalogItem({ categories: ["hentai"] })).toBe(true);
+    expect(isHentaiCatalogItem({ categories: ["hentai_3d"] })).toBe(true);
     expect(isHentaiCatalogItem({ categories: ["featured", "jdrama"] })).toBe(
       false,
     );
-    expect(NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
     expect(ADMIN_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
     expect(parseRoutePath("/category/adult")).toEqual({
       page: "home",
@@ -1183,6 +1322,7 @@ describe("release year filtering helpers", () => {
     ).toEqual(["adult"]);
     expect(isAdultCatalogItem({ categories: ["adult"] })).toBe(true);
     expect(isAdultCatalogItem({ categories: ["hentai"] })).toBe(true);
+    expect(isAdultCatalogItem({ categories: ["hentai_milf"] })).toBe(true);
     expect(isAdultCatalogItem({ categories: ["movies"] })).toBe(false);
     const manualId = generateCustomManualItemId();
     expect(isCustomManualItemId(manualId)).toBe(true);
@@ -2414,5 +2554,119 @@ describe("resilient Gemini failover & immediate episode job tracking", () => {
     expect(outageRes.status).toBe(503);
     // Bounded: 1 primary + 3 fallback + 1 alternate key + 1 checkServerStatus (far below old ~70+ loop)
     expect(outageCalls).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("classifyHentaiCategoriesFromSignals — automatic Hentai category sorting", () => {
+  it("maps official AniList adult tags & genres to exact category IDs and ignores low-rank tags", () => {
+    const res = classifyHentaiCategoriesFromSignals({
+      item: { id: 1001, title: "Overflow", media_type: "tv" },
+      anilistMedia: {
+        genres: ["Comedy", "Hentai", "Romance"],
+        tags: [
+          { name: "Large Breasts", rank: 91 },
+          { name: "Defloration", rank: 90 },
+          { name: "Female Harem", rank: 82 },
+          { name: "Tsundere", rank: 72 },
+          { name: "Nakadashi", rank: 66 },
+          { name: "Handjob", rank: 66 },
+          { name: "Fellatio", rank: 66 },
+          { name: "Masturbation", rank: 60 },
+          { name: "Tentacles", rank: 18 }, // below minAnilistRank=40 -> ignored!
+        ],
+      },
+    });
+
+    expect(res.categories).toContain("hentai");
+    expect(res.detectedGenres).toEqual(
+      expect.arrayContaining([
+        "hentai_comedy",
+        "hentai_vanilla",
+        "hentai_big_boobs",
+        "hentai_virgin",
+        "hentai_harem",
+        "hentai_tsundere",
+        "hentai_creampie",
+        "hentai_handjob",
+        "hentai_blowjob",
+        "hentai_masturbation",
+      ]),
+    );
+    expect(res.detectedGenres).not.toContain("hentai_tentacle");
+  });
+
+  it("applies smart Vanilla rule: skips hentai_vanilla when Netorare/BDSM/Tentacle is present", () => {
+    const ntrRes = classifyHentaiCategoriesFromSignals({
+      item: { id: 1002, title: "Dark NTR Romance" },
+      anilistMedia: {
+        genres: ["Romance", "Hentai"],
+        tags: [
+          { name: "Netorare", rank: 88 },
+          { name: "Full CGI", rank: 76 },
+          { name: "Maids", rank: 70 },
+          { name: "Ahegao", rank: 65 },
+          { name: "Ashikoki", rank: 62 },
+        ],
+      },
+    });
+    expect(ntrRes.detectedGenres).toContain("hentai_ntr");
+    expect(ntrRes.detectedGenres).toContain("hentai_3d");
+    expect(ntrRes.detectedGenres).toContain("hentai_maid");
+    expect(ntrRes.detectedGenres).toContain("hentai_ahegao");
+    expect(ntrRes.detectedGenres).toContain("hentai_footjob");
+    expect(ntrRes.detectedGenres).not.toContain("hentai_vanilla");
+
+    const pureVanillaRes = classifyHentaiCategoriesFromSignals({
+      item: { id: 1003, title: "Sweet Couple Love" },
+      anilistMedia: {
+        genres: ["Romance", "Hentai"],
+        tags: [
+          { name: "Yuri", rank: 85 },
+          { name: "MILF", rank: 70 },
+        ],
+      },
+    });
+    expect(pureVanillaRes.detectedGenres).toContain("hentai_vanilla");
+    expect(pureVanillaRes.detectedGenres).toContain("hentai_yuri");
+    expect(pureVanillaRes.detectedGenres).toContain("hentai_milf");
+  });
+
+  it("combines TMDB genre_ids, TMDB keywords, and title/URL cues while normalizing legacy aliases", () => {
+    const res = classifyHentaiCategoriesFromSignals({
+      item: {
+        id: 1004,
+        title: "Catgirl Nurse Uncensored 1080p",
+        overview: "A 3D CGI fantasy monster adventure with tentacles and bondage.",
+        customVideoUrl: "https://cdn.example.com/uncensored-1080p.m3u8",
+        genre_ids: [16, 14, 27],
+      },
+      tmdbKeywords: [
+        { name: "big breasts" },
+        { name: "futanari" },
+        { name: "swimsuit" },
+      ],
+      existingCategories: ["hentai_romance"],
+    });
+
+    expect(res.categories).toContain("hentai");
+    expect(res.categories).toContain("hentai_vanilla"); // normalized from legacy hentai_romance
+    expect(res.categories).not.toContain("hentai_romance");
+    expect(res.detectedGenres).toEqual(
+      expect.arrayContaining([
+        "hentai_nekomimi",
+        "hentai_nurse",
+        "hentai_uncensored",
+        "hentai_hd",
+        "hentai_3d",
+        "hentai_fantasy",
+        "hentai_horror",
+        "hentai_monster",
+        "hentai_tentacle",
+        "hentai_bondage",
+        "hentai_big_boobs",
+        "hentai_futanari",
+        "hentai_swimsuit",
+      ]),
+    );
   });
 });

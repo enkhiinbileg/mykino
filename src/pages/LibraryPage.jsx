@@ -5,7 +5,7 @@ import { EyeIcon, WatchedIcon } from "../components/Icons";
 import { useRatings, getRatingForItem } from "../utils/useRatings";
 import { isRestricted } from "../utils/ageRating";
 import { storage, STORAGE_KEYS } from "../utils/storage";
-import { getAdminItem } from "../utils/adminCatalog";
+import { getAdminItem, isHentaiOnlyMode } from "../utils/adminCatalog";
 import {
   getCachedMediaMetadata,
   getCachedEpisodeTranslations,
@@ -81,11 +81,12 @@ export default function LibraryPage({
         <div className="library-section">
           <div className="library-section-title">Үргэлжлүүлэн үзэх</div>
           <div className="cards-grid">
-            {inProgress.map((item, i) => {
+            {inProgress.map((item) => {
               const pk =
-                item.media_type === "movie"
+                item._pk ||
+                (item.media_type === "movie"
                   ? `movie_${item.id}`
-                  : `tv_${item.id}_s${item.season}e${item.episode}`;
+                  : `tv_${item.id}_s${item.season}e${item.episode}`);
               const r = getRating(item);
               const restr = itemRestricted(item);
               return (
@@ -93,7 +94,8 @@ export default function LibraryPage({
                   key={pk}
                   item={item}
                   onClick={() => onSelect(item)}
-                  progress={progress[pk] || 0}
+                  progress={progress?.[pk] ?? item._progress ?? 0}
+                  continueWatching={true}
                   watched={watched}
                   onMarkWatched={onMarkWatched}
                   onMarkUnwatched={onMarkUnwatched}
@@ -254,7 +256,9 @@ export default function LibraryPage({
           <EyeIcon />
           <h3>Одоогоор хоосон байна</h3>
           <p>
-            Та дуртай кино болон цувралаа үзэж эхлэх эсвэл хадгалахад энд харагдах болно.
+            {isHentaiOnlyMode()
+              ? "Та дуртай хентайгаа үзэж эхлэх эсвэл хадгалахад энд харагдах болно."
+              : "Та дуртай кино болон цувралаа үзэж эхлэх эсвэл хадгалахад энд харагдах болно."}
           </p>
         </div>
       )}

@@ -80,6 +80,7 @@ export default function NativeHlsPlayer({
   src,
   poster = "",
   initialPct = 0,
+  initialTime = 0,
   subKey = "",
   subEnabled = false,
   suppressNativeSubtitles = true,
@@ -96,14 +97,22 @@ export default function NativeHlsPlayer({
   const hlsRef = useRef(null);
   const nativeVideoFsRef = useRef(false);
   const restoredPosRef = useRef(false);
+  const metadataReadyRef = useRef(false);
+  const lastPlaybackRef = useRef({ ct: 0, dur: 0 });
   const hideUiTimerRef = useRef(null);
   const seekBadgeTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
   const touchActiveRef = useRef(false);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
   const onPlaybackSyncRef = useRef(onPlaybackSync);
   onPlaybackSyncRef.current = onPlaybackSync;
+  const initialPctRef = useRef(initialPct);
+  initialPctRef.current = initialPct;
+  const initialTimeRef = useRef(initialTime);
+  initialTimeRef.current = initialTime;
   const suppressNativeSubtitlesRef = useRef(suppressNativeSubtitles);
   suppressNativeSubtitlesRef.current = suppressNativeSubtitles;
   const subEnabledRef = useRef(subEnabled);
@@ -231,6 +240,8 @@ export default function NativeHlsPlayer({
     if (!video || !src) return;
 
     restoredPosRef.current = false;
+    metadataReadyRef.current = false;
+    lastPlaybackRef.current = { ct: 0, dur: 0 };
     setStreamError(null);
     setLevels([]);
     setCurrentLevel(-1);
@@ -277,7 +288,7 @@ export default function NativeHlsPlayer({
         }));
         setLevels(list);
         onReadyRef.current?.();
-        video.play().catch(() => {});
+        video.play()?.catch?.(() => {});
       });
 
       if (Hls.Events.SUBTITLE_TRACKS_UPDATED) {
@@ -315,7 +326,7 @@ export default function NativeHlsPlayer({
     const onLoadedMeta = () => {
       disableVideoTextTracks();
       onReadyRef.current?.();
-      video.play().catch(() => {});
+      video.play()?.catch?.(() => {});
     };
     const onError = () => {
       setStreamError("Видео файлыг тоглуулах боломжгүй байна.");
@@ -375,8 +386,52 @@ export default function NativeHlsPlayer({
     syncOverlay(v, uiVisible || paused);
   }, [src, uiVisible, paused, syncOverlay]);
 
+  const emitProgress = useCallback((ct, dur, { force = false } = {}) => {
+    if (!Number.isFinite(dur) || dur <= 0) return;
+    if (!metadataReadyRef.current && !force) return;
+    const safeCt = Math.max(0, Math.min(dur, Number(ct) || 0));
+    lastPlaybackRef.current = { ct: safeCt, dur };
+    onProgressRef.current?.(
+      Math.min(100, Math.round((safeCt / dur) * 100)),
+      safeCt,
+      dur,
+      { force },
+    );
+  }, []);
+
+  const restorePositionIfNeeded = useCallback((v, dur) => {
+    if (!v || !Number.isFinite(dur) || dur <= 0) return false;
+    if (restoredPosRef.current) return false;
+    restoredPosRef.current = true;
+    const targetSec = Number(initialTimeRef.current) || 0;
+    const targetPct = Number(initialPctRef.current) || 0;
+    let seekTo = 0;
+    if (dur > 30 && targetSec > 5 && targetSec < dur - 5) {
+      seekTo = targetSec;
+    } else if (dur > 30 && targetPct > 2 && targetPct < 96) {
+      seekTo = (targetPct / 100) * dur;
+    }
+    metadataReadyRef.current = true;
+    if (seekTo > 0) {
+      v.currentTime = seekTo;
+      setCurrentTime(seekTo);
+      lastPlaybackRef.current = { ct: seekTo, dur };
+      return true;
+    }
+    return false;
+  }, []);
+
   useEffect(() => {
     return () => {
+      const { ct, dur } = lastPlaybackRef.current;
+      if (metadataReadyRef.current && dur > 0 && ct > 0) {
+        onProgressRef.current?.(
+          Math.min(100, Math.round((ct / dur) * 100)),
+          ct,
+          dur,
+          { force: true },
+        );
+      }
       onPlaybackSyncRef.current?.({
         active: false,
         isNativeVideo: false,
@@ -404,6 +459,7 @@ export default function NativeHlsPlayer({
       v.currentTime = next;
       setCurrentTime(next);
       syncOverlay(v);
+      emitProgress(next, v.duration, { force: true });
       const side = delta < 0 ? "left" : "right";
       setSeekBadge({
         label: delta > 0 ? `+${delta}с` : `${delta}с`,
@@ -413,7 +469,7 @@ export default function NativeHlsPlayer({
       seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), 650);
       revealUi();
     },
-    [revealUi, syncOverlay],
+    [revealUi, syncOverlay, emitProgress],
   );
 
   const handleSurfaceClick = (e) => {
@@ -509,10 +565,7 @@ export default function NativeHlsPlayer({
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
           setDuration(dur);
           updateBuffered(v);
-          if (!restoredPosRef.current && initialPct > 2 && initialPct < 96 && dur > 30) {
-            v.currentTime = (initialPct / 100) * dur;
-            restoredPosRef.current = true;
-          }
+          restorePositionIfNeeded(v, dur);
           syncOverlay(v);
         }}
         onProgress={(e) => updateBuffered(e.currentTarget)}
@@ -522,20 +575,33 @@ export default function NativeHlsPlayer({
           revealUi();
         }}
         onPause={(e) => {
+          const v = e.currentTarget;
           setPaused(true);
-          syncOverlay(e.currentTarget);
+          syncOverlay(v);
           setUiVisible(true);
+          if (metadataReadyRef.current && Number.isFinite(v.duration) && v.duration > 0) {
+            emitProgress(v.currentTime || 0, v.duration, { force: true });
+          }
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
           const ct = v.currentTime || 0;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
+          if (!restoredPosRef.current && dur > 0) {
+            const didSeek = restorePositionIfNeeded(v, dur);
+            if (didSeek) {
+              setDuration(dur);
+              updateBuffered(v);
+              syncOverlay(v);
+              return;
+            }
+          }
           setCurrentTime(ct);
           setDuration(dur);
           updateBuffered(v);
           syncOverlay(v);
           if (dur > 0) {
-            onProgress?.(Math.min(100, Math.round((ct / dur) * 100)), ct, dur);
+            emitProgress(ct, dur);
           }
         }}
         onEnded={(e) => {
@@ -646,6 +712,7 @@ export default function NativeHlsPlayer({
                 videoRef.current.currentTime = val;
                 setCurrentTime(val);
                 syncOverlay(videoRef.current);
+                emitProgress(val, videoRef.current.duration, { force: true });
               }
               revealUi();
             }}

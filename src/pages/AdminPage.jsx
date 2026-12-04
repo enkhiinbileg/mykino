@@ -3,6 +3,7 @@ import {
   getAdminCatalog,
   syncAdminCatalogFromSupabase,
   pushLocalCatalogToSupabase,
+  isHentaiOnlyMode,
 } from "../utils/adminCatalog";
 import {
   syncMongolSubsManifest,
@@ -154,7 +155,9 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
   });
   const [vipPlans, setVipPlans] = useState([]);
   const [selectedPlanId, setSelectedPlanId] = useState("");
-  const [grantTier, setGrantTier] = useState("vip"); // "vip" | "secret"
+  const [grantTier, setGrantTier] = useState(() =>
+    isHentaiOnlyMode() ? "secret" : "vip",
+  ); // "vip" | "secret"
   const [grantMode, setGrantMode] = useState("plan"); // "plan" | "days" | "date" | "lifetime"
   const [customGrantDays, setCustomGrantDays] = useState(7);
   const [customGrantDate, setCustomGrantDate] = useState(() => {
@@ -191,7 +194,12 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
     }
     fetchPricingPlans().then((list) => {
       setVipPlans(list);
-      if (list.length > 0) setSelectedPlanId(list[0].id);
+      if (list.length > 0) {
+        const preferred = isHentaiOnlyMode()
+          ? list.find((p) => isSecretPlan(p)) || list[0]
+          : list[0];
+        setSelectedPlanId(preferred.id);
+      }
     });
     syncVipBankConfigFromSupabase().then((cfg) => {
       if (cfg) setBankConfig(cfg);

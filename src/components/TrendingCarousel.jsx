@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, memo, useEffect } from "react";
 import MediaCard from "./MediaCard";
 import { ChevronLeftIcon, ChevronRightIcon } from "./Icons";
 import { tmdbFetch } from "../utils/api";
+import { getProgressKey } from "../utils/watchProgress";
 
 const TrendingCarousel = memo(function TrendingCarousel({
   items = [],
@@ -11,11 +12,16 @@ const TrendingCarousel = memo(function TrendingCarousel({
   watched,
   onMarkWatched,
   onMarkUnwatched,
+  isSaved = null,
+  onToggleSave = null,
   onExploreAll,
   fetchMoreEndpoint = null,
   apiKey = null,
   mediaType = "tv",
   defaultExpanded = false,
+  hideHeader = false,
+  progressMap = null,
+  continueWatching = false,
 }) {
   const rowRef = useRef(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -23,6 +29,7 @@ const TrendingCarousel = memo(function TrendingCarousel({
   const [nextPage, setNextPage] = useState(3);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: true });
 
   useEffect(() => {
     setExpanded(defaultExpanded);
@@ -74,6 +81,26 @@ const TrendingCarousel = memo(function TrendingCarousel({
     }
   };
 
+  const updateScrollEdges = useCallback(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    setScrollEdges({
+      left: el.scrollLeft > 8,
+      right: maxScroll > 8 && el.scrollLeft < maxScroll - 8,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (expanded) return;
+    const id = requestAnimationFrame(updateScrollEdges);
+    window.addEventListener("resize", updateScrollEdges);
+    return () => {
+      cancelAnimationFrame(id);
+      window.removeEventListener("resize", updateScrollEdges);
+    };
+  }, [expanded, allDisplayItems.length, updateScrollEdges]);
+
   const scrollByAmount = useCallback((dir) => {
     const el = rowRef.current;
     if (!el) return;
@@ -82,6 +109,8 @@ const TrendingCarousel = memo(function TrendingCarousel({
   }, []);
 
   if (!allDisplayItems || allDisplayItems.length === 0) return null;
+
+  const showExploreBtn = Boolean(onExploreAll || allDisplayItems.length > 6);
 
   const handleExplore = () => {
     if (onExploreAll) {
@@ -93,29 +122,30 @@ const TrendingCarousel = memo(function TrendingCarousel({
 
   return (
     <section className="kat-section">
-      <div className="kat-section-header">
-        <div className="kat-section-title-wrap">
-          <span className="kat-section-bar" />
-          <h2 className="kat-section-title">
-            {title}{" "}
-            <span
-              style={{
-                fontSize: 12,
-                fontWeight: 500,
-                color: "var(--text3)",
-                marginLeft: 6,
-              }}
+      {!hideHeader && (
+        <div className="kat-section-header">
+          <div className="kat-section-title-wrap">
+            <span className="kat-section-bar" />
+            <h2 className="kat-section-title">
+              {title}
+              <span className="kat-section-count">
+                {fetchMoreEndpoint && hasMore
+                  ? `${allDisplayItems.length}+`
+                  : allDisplayItems.length}
+              </span>
+            </h2>
+          </div>
+          {showExploreBtn && (
+            <button
+              type="button"
+              className="kat-explore-btn"
+              onClick={handleExplore}
             >
-              ({fetchMoreEndpoint && hasMore
-                ? `${allDisplayItems.length}+`
-                : allDisplayItems.length})
-            </span>
-          </h2>
+              {expanded ? "Хураах ↑" : "Бүгдийг харах →"}
+            </button>
+          )}
         </div>
-        <button className="kat-explore-btn" onClick={handleExplore}>
-          {expanded ? "Хураах ↑" : "Бүгдийг харах →"}
-        </button>
-      </div>
+      )}
 
       {expanded ? (
         <div>
@@ -124,15 +154,23 @@ const TrendingCarousel = memo(function TrendingCarousel({
               const type = item.media_type === "tv" ? "tv" : "movie";
               const rk = `${type}_${item.id}`;
               const rd = ratingsMap[rk] || {};
+              const pk = item._pk || getProgressKey(item);
+              const cardKey = pk || rk;
+              const cardProgress = progressMap
+                ? (pk ? progressMap[pk] || 0 : 0) || item._progress || 0
+                : item._progress || 0;
               return (
                 <MediaCard
-                  key={`${type}_${item.id}`}
+                  key={cardKey}
                   item={item}
                   onClick={() => onSelect?.(item)}
-                  progress={0}
+                  progress={cardProgress}
+                  continueWatching={continueWatching}
                   watched={watched}
                   onMarkWatched={onMarkWatched}
                   onMarkUnwatched={onMarkUnwatched}
+                  saved={typeof isSaved === "function" ? isSaved(item) : false}
+                  onToggleSave={onToggleSave}
                   ageRating={rd.cert}
                   restricted={rd.restricted}
                 />
@@ -167,28 +205,43 @@ const TrendingCarousel = memo(function TrendingCarousel({
         </div>
       ) : (
         <div className="kat-row-wrapper">
-          <button
-            className="kat-row-arrow kat-row-arrow--left"
-            onClick={() => scrollByAmount(-1)}
-            aria-label="Scroll left"
-          >
-            <ChevronLeftIcon size={22} />
-          </button>
+          {scrollEdges.left && (
+            <button
+              type="button"
+              className="kat-row-arrow kat-row-arrow--left"
+              onClick={() => scrollByAmount(-1)}
+              aria-label="Scroll left"
+            >
+              <ChevronLeftIcon size={22} />
+            </button>
+          )}
 
-          <div className="kat-row-scroll" ref={rowRef}>
+          <div
+            className="kat-row-scroll"
+            ref={rowRef}
+            onScroll={updateScrollEdges}
+          >
             {allDisplayItems.map((item) => {
               const type = item.media_type === "tv" ? "tv" : "movie";
               const rk = `${type}_${item.id}`;
               const rd = ratingsMap[rk] || {};
+              const pk = item._pk || getProgressKey(item);
+              const cardKey = pk || rk;
+              const cardProgress = progressMap
+                ? (pk ? progressMap[pk] || 0 : 0) || item._progress || 0
+                : item._progress || 0;
               return (
-                <div key={`${type}_${item.id}`} className="kat-row-item">
+                <div key={cardKey} className="kat-row-item">
                   <MediaCard
                     item={item}
                     onClick={() => onSelect?.(item)}
-                    progress={0}
+                    progress={cardProgress}
+                    continueWatching={continueWatching}
                     watched={watched}
                     onMarkWatched={onMarkWatched}
                     onMarkUnwatched={onMarkUnwatched}
+                    saved={typeof isSaved === "function" ? isSaved(item) : false}
+                    onToggleSave={onToggleSave}
                     ageRating={rd.cert}
                     restricted={rd.restricted}
                   />
@@ -197,13 +250,16 @@ const TrendingCarousel = memo(function TrendingCarousel({
             })}
           </div>
 
-          <button
-            className="kat-row-arrow kat-row-arrow--right"
-            onClick={() => scrollByAmount(1)}
-            aria-label="Scroll right"
-          >
-            <ChevronRightIcon size={22} />
-          </button>
+          {scrollEdges.right && (
+            <button
+              type="button"
+              className="kat-row-arrow kat-row-arrow--right"
+              onClick={() => scrollByAmount(1)}
+              aria-label="Scroll right"
+            >
+              <ChevronRightIcon size={22} />
+            </button>
+          )}
         </div>
       )}
     </section>

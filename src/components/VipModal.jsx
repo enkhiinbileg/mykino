@@ -12,6 +12,7 @@ import {
 } from "../utils/auth";
 import { storage } from "../utils/storage";
 import { getSupabase } from "../utils/supabase";
+import { isHentaiOnlyMode } from "../utils/adminCatalog";
 
 const VIP_BANK_CONFIG_KEY = "vipBankConfig";
 const SUPABASE_APP_CONFIG_KEY = "vip_bank_config";
@@ -111,10 +112,11 @@ export default function VipModal({
     refreshProfile,
   } = useAuth();
 
+  const hentaiOnly = isHentaiOnlyMode();
   const [plans, setPlans] = useState([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [planTab, setPlanTab] = useState(() =>
-    initialTab === "secret" || initialTab === "nsfw"
+    hentaiOnly || initialTab === "secret" || initialTab === "nsfw"
       ? "secret"
       : initialTab === "standard"
         ? "standard"
@@ -425,15 +427,23 @@ export default function VipModal({
     : null;
 
   const isViewingSecret =
-    planTab === "secret" || (selectedPlan && isSecretPlan(selectedPlan));
-  const isViewingAll = !selectedPlan && planTab === "all" && hasSecretPlans;
+    hentaiOnly ||
+    planTab === "secret" ||
+    (selectedPlan && isSecretPlan(selectedPlan));
+  const isViewingAll =
+    !hentaiOnly && !selectedPlan && planTab === "all" && hasSecretPlans;
 
   const renderPlanCard = (plan) => {
     const recommended = Boolean(plan.is_recommended);
     const secret = isSecretPlan(plan);
-    const features = Array.isArray(plan.features)
+    const rawFeatures = Array.isArray(plan.features)
       ? plan.features.filter(Boolean)
       : [];
+    const features = hentaiOnly
+      ? rawFeatures.map((f) =>
+          String(f).replace(/18\+\s*Порн\s*болон\s*Хентай/gi, "Хентай (18+)"),
+        )
+      : rawFeatures;
 
     return (
       <div
@@ -470,7 +480,9 @@ export default function VipModal({
             ? features
             : secret
               ? [
-                  "Бүх 18+ Порн болон Хентай хязгааргүй үзэх",
+                  hentaiOnly
+                    ? "Бүх Хентай (18+) хязгааргүй үзэх"
+                    : "Бүх 18+ Порн болон Хентай хязгааргүй үзэх",
                   "1080p Full HD чанар",
                   "Secret 18+ тусгай эрх",
                 ]
@@ -589,7 +601,9 @@ export default function VipModal({
             }}
           >
             {isViewingSecret
-              ? "18+ Порн болон Хентай хэсгийн бүх контентыг өндөр чанартай, монгол хадмалтай үзэх тусгай Secret багцаа сонгоно уу."
+              ? hentaiOnly
+                ? "Бүх Хентай (18+) контентуудыг өндөр чанартай, монгол хадмалтай, зар сурталчилгаагүй хязгааргүй үзэх тусгай Secret багцаа сонгоно уу."
+                : "18+ Порн болон Хентай хэсгийн бүх контентыг өндөр чанартай, монгол хадмалтай үзэх тусгай Secret багцаа сонгоно уу."
               : isViewingAll
                 ? "Кино, драма, анимэ үзэх Энгийн VIP эсвэл 18+ Порн & Хентай үзэх тусгай Secret багцаа нэг дороос сонгоно уу."
                 : "Бүх кино, Солонгос болон Хятад драма, анимэ, цувралуудыг өндөр чанартай, зар сурталчилгаагүй үзэх VIP багцаа сонгоно уу."}
@@ -601,12 +615,16 @@ export default function VipModal({
           <div
             style={{
               background:
-                isVip || isSecretVip
-                  ? "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
+                (hentaiOnly ? isSecretVip : isVip || isSecretVip)
+                  ? hentaiOnly
+                    ? "linear-gradient(135deg, rgba(244,63,94,0.18), rgba(190,18,60,0.12))"
+                    : "linear-gradient(135deg, rgba(245,197,24,0.16), rgba(229,9,20,0.12))"
                   : "var(--surface2)",
               border:
-                isVip || isSecretVip
-                  ? "1px solid rgba(245,197,24,0.45)"
+                (hentaiOnly ? isSecretVip : isVip || isSecretVip)
+                  ? hentaiOnly
+                    ? "1px solid rgba(244,63,94,0.48)"
+                    : "1px solid rgba(245,197,24,0.45)"
                   : "1px solid var(--border)",
               borderRadius: 12,
               padding: "14px 18px",
@@ -620,12 +638,12 @@ export default function VipModal({
           >
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <span style={{ fontSize: 24 }}>
-                {isSecretVip && !isVip ? "🔥" : isVip ? "👑" : "👤"}
+                {isSecretVip ? "🔥" : !hentaiOnly && isVip ? "👑" : "👤"}
               </span>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>
                   {profile?.full_name || user.email}
-                  {isVip && (
+                  {!hentaiOnly && isVip && (
                     <span
                       className="kat-badge-vip"
                       style={{ marginLeft: 8 }}
@@ -647,13 +665,15 @@ export default function VipModal({
                     </span>
                   )}
                 </div>
-                <div style={{ fontSize: 12.5, color: "var(--text2)", marginTop: 2 }}>
-                  {isVip
-                    ? expDateStr
-                      ? `VIP: ${expDateStr} хүртэл (${vipDaysLeft} хоног үлдсэн)`
-                      : "VIP: Хугацаагүй эрхтэй"
-                    : "Энгийн VIP идэвхгүй"}
-                </div>
+                {!hentaiOnly && (
+                  <div style={{ fontSize: 12.5, color: "var(--text2)", marginTop: 2 }}>
+                    {isVip
+                      ? expDateStr
+                        ? `VIP: ${expDateStr} хүртэл (${vipDaysLeft} хоног үлдсэн)`
+                        : "VIP: Хугацаагүй эрхтэй"
+                      : "Энгийн VIP идэвхгүй"}
+                  </div>
+                )}
                 <div
                   style={{
                     fontSize: 12,
@@ -665,7 +685,9 @@ export default function VipModal({
                     ? secretExpDateStr
                       ? `Secret (18+): ${secretExpDateStr} хүртэл (${secretVipDaysLeft} хоног үлдсэн)`
                       : "Secret (18+): Хугацаагүй эрхтэй"
-                    : "Secret (18+ Порн & Хентай): Идэвхгүй"}
+                    : hentaiOnly
+                      ? "Secret (18+ Хентай): Идэвхгүй"
+                      : "Secret (18+ Порн & Хентай): Идэвхгүй"}
                 </div>
               </div>
             </div>
@@ -722,7 +744,7 @@ export default function VipModal({
             }}
           >
             <div style={{ fontSize: 13.5, color: "var(--text)" }}>
-              ⚠️ Та VIP эрх авахын тулд эхлээд <strong>Google</strong> эсвэл{" "}
+              ⚠️ Та {hentaiOnly ? "Secret (18+) багц" : "VIP эрх"} авахын тулд эхлээд <strong>Google</strong> эсвэл{" "}
               <strong>И-мэйл</strong> хаягаараа нэвтэрнэ үү.
             </div>
             <button
@@ -986,7 +1008,9 @@ export default function VipModal({
                           fontWeight: 600,
                         }}
                       >
-                        ● Төлмөгц VIP эрх автоматаар идэвхжинэ
+                        ● Төлмөгц{" "}
+                        {isSecretPlan(selectedPlan) ? "Secret (18+)" : "VIP"} эрх
+                        автоматаар идэвхжинэ
                       </div>
                       <div
                         style={{
@@ -1347,8 +1371,8 @@ export default function VipModal({
           </div>
         ) : (
           <>
-            {/* Plan Category Filter Pills */}
-            {hasSecretPlans && (
+            {/* Plan Category Filter Pills (hidden in Hentai-only mode -> Secret only) */}
+            {!hentaiOnly && hasSecretPlans && (
               <div
                 style={{
                   display: "flex",
@@ -1442,7 +1466,7 @@ export default function VipModal({
               >
                 Багцуудыг ачааллаж байна…
               </div>
-            ) : planTab === "all" && hasSecretPlans ? (
+            ) : !hentaiOnly && planTab === "all" && hasSecretPlans ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 26 }}>
                 {/* Standard VIP Section */}
                 <div>
@@ -1476,9 +1500,10 @@ export default function VipModal({
               </div>
             ) : (
               <div className="kat-vip-grid">
-                {(planTab === "secret" ? secretPlans : standardPlans).map(
-                  renderPlanCard,
-                )}
+                {(hentaiOnly || planTab === "secret"
+                  ? secretPlans
+                  : standardPlans
+                ).map(renderPlanCard)}
               </div>
             )}
 

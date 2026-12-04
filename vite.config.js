@@ -16,18 +16,13 @@ const {
   handleQpayCheck,
   handleQpayCallback,
 } = requireCjs("./api/_shared/qpay.js");
-const { handleSubtitleVtt } = requireCjs("./api/subtitles/vtt.js");
+const {
+  handleSubtitleVtt,
+  convertSrtToWebVtt,
+} = requireCjs("./api/subtitles/vtt.js");
 
 function srtToVtt(srtText) {
-  const normalized = (srtText || "")
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n");
-  const vttBody = normalized.replace(
-    /(\d{2}:\d{2}:\d{2}),(\d{3})/g,
-    "$1.$2",
-  );
-  return `WEBVTT\n\n${vttBody}\n`;
+  return convertSrtToWebVtt(srtText);
 }
 
 function extractFirstSrtFromZipBuffer(buf) {

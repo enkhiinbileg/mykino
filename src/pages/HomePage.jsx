@@ -1,12 +1,25 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import MediaCard from "../components/MediaCard";
 import TrendingCarousel from "../components/TrendingCarousel";
-import { PlayIcon, StarIcon } from "../components/Icons";
+import {
+  PlayIcon,
+  StarIcon,
+  BookmarkIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+} from "../components/Icons";
 import { imgUrl, tmdbFetch } from "../utils/api";
 import { useRatings, getRatingForItem } from "../utils/useRatings";
 import { isRestricted } from "../utils/ageRating";
 import {
   ADMIN_CATEGORIES,
+  HENTAI_GENRES,
+  HENTAI_NAV_GENRES,
+  getHentaiGenreById,
+  getItemHentaiGenres,
+  hasHentaiGenreAssigned,
+  autoTagAndSaveHentaiCatalogItem,
+  isHentaiOnlyMode,
   getPublicAdminCatalog,
   buildAdminCatalogMap,
   filterItemsToAdminCatalog,
@@ -27,6 +40,10 @@ import {
   getCachedMediaMetadata,
   pickPreferredMongolianText,
 } from "../utils/aiSubtitleTranslator";
+import {
+  getProgressKey,
+  normalizeProgressPercent,
+} from "../utils/watchProgress";
 
 const KNOWN_CATEGORY_IDS = new Set(ADMIN_CATEGORIES.map((c) => c.id));
 
@@ -49,9 +66,20 @@ function getRecentHistoryItems(history, count = 5) {
   return unique;
 }
 
+function formatHentaiGenreHeading(genre) {
+  if (!genre) return "";
+  const en = String(genre.enLabel || "").trim();
+  const mn = String(genre.label || "").trim();
+  if (!en) return mn;
+  if (!mn || en.toLowerCase() === mn.toLowerCase()) return en;
+  if (mn.toLowerCase().includes(`(${en.toLowerCase()})`)) return mn;
+  return `${en} · ${mn}`;
+}
+
 export default function HomePage({
   loading = false,
   onSelect,
+  progress = {},
   inProgress = [],
   offline,
   onRetry,
@@ -60,6 +88,8 @@ export default function HomePage({
   onMarkUnwatched,
   history = [],
   apiKey,
+  isSaved = null,
+  onToggleSave = null,
   activeCategory = "all",
   onSelectCategory,
   onOpenAdmin = null,
@@ -75,6 +105,12 @@ export default function HomePage({
   const [onlyMongolSubs, setOnlyMongolSubs] = useState(false);
   const [selectedYear, setSelectedYear] = useState("all");
   const [selectedMinRating, setSelectedMinRating] = useState("all");
+  const [sortBy, setSortBy] = useState("recent"); // "recent" | "rating" | "title"
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+  const [heroHovered, setHeroHovered] = useState(false);
+  const [catGridQuery, setCatGridQuery] = useState("");
+  const [quickAutoTagging, setQuickAutoTagging] = useState(false);
+  const [quickAutoTagProgress, setQuickAutoTagProgress] = useState(null);
   const [subManifest, setSubManifest] = useState(() => getMongolSubsManifest());
   const [hentaiConfirmed, setHentaiConfirmed] = useState(() => {
     try {
@@ -149,15 +185,24 @@ export default function HomePage({
     return keys;
   }, [subManifest]);
 
+  const hentaiOnly = isHentaiOnlyMode();
+  const activeHentaiGenre = useMemo(
+    () => (hentaiOnly ? getHentaiGenreById(activeCategory) : null),
+    [hentaiOnly, activeCategory],
+  );
+
   const yearBuckets = useMemo(() => {
-    const source =
-      activeCategory === "hentai"
+    const source = hentaiOnly
+      ? activeHentaiGenre
+        ? adminItems.filter((a) => (a.categories || []).includes(activeHentaiGenre.id))
+        : adminItems
+      : activeCategory === "hentai"
         ? adminItems.filter((a) => isHentaiCatalogItem(a))
         : activeCategory === "adult"
           ? adminItems.filter((a) => (a.categories || []).includes("adult"))
           : adminItems.filter((a) => !isAdultCatalogItem(a));
     return getAvailableYearBuckets(source.length > 0 ? source : adminItems);
-  }, [adminItems, activeCategory]);
+  }, [adminItems, activeCategory, hentaiOnly, activeHentaiGenre]);
 
   const filterSubItems = useCallback(
     (list) => {
@@ -198,7 +243,7 @@ export default function HomePage({
   const { ratingsMap, ageLimitSetting } = useRatings(allItems);
 
   const isAdultTab =
-    activeCategory === "hentai" || activeCategory === "adult";
+    !hentaiOnly && (activeCategory === "hentai" || activeCategory === "adult");
   const isHentaiBlockedByAgeLimit =
     ageLimitSetting !== null &&
     ageLimitSetting !== undefined &&
@@ -221,14 +266,16 @@ export default function HomePage({
   }, [ratingsMap, ageLimitSetting]);
 
   const filteredRecommendedItems = useMemo(() => {
+    if (hentaiOnly) return [];
     return filterItemsToAdminCatalog(recommendedItems, adminCatalogMap).filter(
       (item) => !itemRestricted(item) && !isAdultCatalogItem(item),
     );
-  }, [recommendedItems, adminCatalogMap, itemRestricted]);
+  }, [hentaiOnly, recommendedItems, adminCatalogMap, itemRestricted]);
 
   // Fetch personalised recommendations from recent history, strictly limited to site-added titles
   useEffect(() => {
     if (
+      hentaiOnly ||
       !apiKey ||
       offline ||
       visibleHistory.length === 0 ||
@@ -338,7 +385,7 @@ export default function HomePage({
     [adminItems],
   );
   const adminHentaiItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("hentai")),
+    () => adminItems.filter((a) => isHentaiCatalogItem(a)),
     [adminItems],
   );
   const adminAdultItems = useMemo(
@@ -346,10 +393,183 @@ export default function HomePage({
     [adminItems],
   );
 
-  // Pick Hero Banner item strictly from added catalog items
-  const hero = useMemo(() => {
-    if (showHentaiGate) return null;
-    if (adminItems.length === 0) return null;
+  const hentaiFeaturedItems = useMemo(
+    () =>
+      adminHentaiItems.filter((a) => (a.categories || []).includes("featured")),
+    [adminHentaiItems],
+  );
+
+  const hentaiGenreItemsMap = useMemo(() => {
+    const map = new Map();
+    for (const genre of HENTAI_GENRES) {
+      map.set(
+        genre.id,
+        adminHentaiItems.filter((a) => {
+          const cats = a.categories || [];
+          if (cats.includes(genre.id)) return true;
+          if (genre.id === "hentai_vanilla" && cats.includes("hentai_romance")) {
+            return true;
+          }
+          return false;
+        }),
+      );
+    }
+    return map;
+  }, [adminHentaiItems]);
+
+  const isCategoriesView = hentaiOnly && activeCategory === "categories";
+
+  const orderedRailGenres = useMemo(() => {
+    const populated = HENTAI_GENRES.filter(
+      (g) => (hentaiGenreItemsMap.get(g.id) || []).length > 0,
+    ).sort(
+      (a, b) =>
+        (hentaiGenreItemsMap.get(b.id) || []).length -
+        (hentaiGenreItemsMap.get(a.id) || []).length,
+    );
+    const seen = new Set();
+    const out = [];
+    const push = (g) => {
+      if (!g || seen.has(g.id)) return;
+      seen.add(g.id);
+      out.push(g);
+    };
+    if (activeHentaiGenre) push(activeHentaiGenre);
+    populated.forEach(push);
+    return out.slice(0, 14);
+  }, [hentaiGenreItemsMap, activeHentaiGenre]);
+
+  const orderedHomeRowGenres = useMemo(() => {
+    return HENTAI_GENRES.filter(
+      (g) => (hentaiGenreItemsMap.get(g.id) || []).length > 0,
+    ).sort((a, b) => {
+      const ca = (hentaiGenreItemsMap.get(a.id) || []).length;
+      const cb = (hentaiGenreItemsMap.get(b.id) || []).length;
+      if (cb !== ca) return cb - ca;
+      return (b.featuredInNav ? 1 : 0) - (a.featuredInNav ? 1 : 0);
+    });
+  }, [hentaiGenreItemsMap]);
+
+  const { populatedVisualGenres, emptyVisualGenres } = useMemo(() => {
+    const q = catGridQuery.trim().toLowerCase();
+    const matchesQuery = (g) => {
+      if (!q) return true;
+      const hay = [
+        g.enLabel,
+        g.label,
+        g.shortLabel,
+        g.subtitle,
+        ...(g.keywords || []),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    };
+    const populated = [];
+    const empty = [];
+    for (const g of HENTAI_GENRES) {
+      if (!matchesQuery(g)) continue;
+      if ((hentaiGenreItemsMap.get(g.id) || []).length > 0) {
+        populated.push(g);
+      } else {
+        empty.push(g);
+      }
+    }
+    populated.sort(
+      (a, b) =>
+        (hentaiGenreItemsMap.get(b.id) || []).length -
+        (hentaiGenreItemsMap.get(a.id) || []).length,
+    );
+    empty.sort((a, b) =>
+      (a.enLabel || a.label).localeCompare(b.enLabel || b.label),
+    );
+    return { populatedVisualGenres: populated, emptyVisualGenres: empty };
+  }, [hentaiGenreItemsMap, catGridQuery]);
+
+  const hentaiUncategorizedItems = useMemo(
+    () => adminHentaiItems.filter((a) => !hasHentaiGenreAssigned(a)),
+    [adminHentaiItems],
+  );
+
+  const handleQuickAutoTagUncategorized = useCallback(async () => {
+    if (quickAutoTagging || hentaiUncategorizedItems.length === 0) return;
+    setQuickAutoTagging(true);
+    const targets = [...hentaiUncategorizedItems];
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        const mt = item.media_type === "tv" ? "tv" : "movie";
+        setQuickAutoTagProgress({
+          current: i + 1,
+          total: targets.length,
+          label: item.customTitle || item.title || item.name || `#${item.id}`,
+        });
+        try {
+          await autoTagAndSaveHentaiCatalogItem(
+            { ...item, media_type: mt },
+            { apiKey, saveToCatalog: true },
+          );
+        } catch {
+          // ignore individual failure
+        }
+        if (i + 1 < targets.length) {
+          await new Promise((r) => setTimeout(r, 380));
+        }
+      }
+    } finally {
+      setQuickAutoTagging(false);
+      setQuickAutoTagProgress(null);
+    }
+  }, [quickAutoTagging, hentaiUncategorizedItems, apiKey]);
+
+  const sortDisplayItems = useCallback(
+    (list) => {
+      if (!Array.isArray(list) || list.length <= 1 || sortBy === "recent") {
+        return list || [];
+      }
+      if (sortBy === "rating") {
+        return [...list].sort(
+          (a, b) => (Number(b.vote_average) || 0) - (Number(a.vote_average) || 0),
+        );
+      }
+      if (sortBy === "title") {
+        return [...list].sort((a, b) => {
+          const ta = a.customTitle || a.title || a.name || "";
+          const tb = b.customTitle || b.title || b.name || "";
+          return ta.localeCompare(tb, "mn");
+        });
+      }
+      return list;
+    },
+    [sortBy],
+  );
+
+  // Pick Hero Banner slides strictly from added catalog items
+  const heroSlides = useMemo(() => {
+    if (showHentaiGate) return [];
+    if (adminItems.length === 0) return [];
+
+    if (hentaiOnly) {
+      if (isCategoriesView || activeHentaiGenre) return [];
+      const seen = new Set();
+      const slides = [];
+      const pushSlide = (item) => {
+        if (!item) return;
+        const key = `${item.media_type || "movie"}_${item.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        slides.push(item);
+      };
+      const pinnedHeroes = filterSubItems(
+        adminHentaiItems.filter((a) => a.isHero),
+      );
+      pinnedHeroes.forEach(pushSlide);
+      filterSubItems(hentaiFeaturedItems).forEach(pushSlide);
+      filterSubItems(adminHentaiItems).forEach(pushSlide);
+      return slides.slice(0, 5);
+    }
+
     const pinnedHero = adminItems.find((a) => a.isHero) || null;
     const catPoolMap = {
       all:
@@ -375,9 +595,9 @@ export default function HomePage({
           (pinnedHero.categories || []).includes("featured")) &&
         filterSubItems([pinnedHero]).length > 0
       ) {
-        return pinnedHero;
+        return [pinnedHero];
       }
-      return filteredPool[0] || null;
+      return filteredPool.slice(0, 1);
     }
 
     if (
@@ -385,11 +605,15 @@ export default function HomePage({
       (pinnedHero.categories || []).includes(activeCategory) &&
       filterSubItems([pinnedHero]).length > 0
     ) {
-      return pinnedHero;
+      return [pinnedHero];
     }
-    return filteredPool[0] || null;
+    return filteredPool.slice(0, 1);
   }, [
     showHentaiGate,
+    hentaiOnly,
+    isCategoriesView,
+    activeHentaiGenre,
+    hentaiFeaturedItems,
     adminItems,
     nonAdultAdminItems,
     activeCategory,
@@ -405,9 +629,23 @@ export default function HomePage({
     adminAdultItems,
   ]);
 
+  useEffect(() => {
+    setHeroSlideIdx(0);
+  }, [activeCategory, heroSlides.length]);
+
+  useEffect(() => {
+    if (heroSlides.length <= 1 || heroHovered) return;
+    const t = setInterval(() => {
+      setHeroSlideIdx((idx) => (idx + 1) % heroSlides.length);
+    }, 8000);
+    return () => clearInterval(t);
+  }, [heroSlides.length, heroHovered]);
+
+  const hero = heroSlides[heroSlideIdx % Math.max(1, heroSlides.length)] || null;
+
   // Quick-watch episode strip items strictly from added catalog items
   const quickStripItems = useMemo(() => {
-    if (isAdultTab) return [];
+    if (hentaiOnly || isAdultTab) return [];
     const safeInProgress = visibleInProgress.filter(
       (i) => !isAdultCatalogItem(i),
     );
@@ -440,6 +678,7 @@ export default function HomePage({
         episode: 1,
       }));
   }, [
+    hentaiOnly,
     isAdultTab,
     visibleInProgress,
     filterSubItems,
@@ -451,6 +690,21 @@ export default function HomePage({
   ]);
 
   const heroTypeLabel = useMemo(() => {
+    if (hentaiOnly) {
+      if (activeHentaiGenre) {
+        return `${activeHentaiGenre.emoji} 18+ Хентай · ${activeHentaiGenre.label}`;
+      }
+      if (hero) {
+        const genres = getItemHentaiGenres(hero);
+        if (genres.length > 0) {
+          return `🔞 18+ Хентай · ${genres
+            .slice(0, 2)
+            .map((g) => g.label)
+            .join(" · ")}`;
+        }
+      }
+      return "🔞 18+ · Хентай";
+    }
     if (!hero) return "Эрэлттэй · Кино";
     if (activeCategory === "kdrama") return "Эрэлттэй · Солонгос драма";
     if (activeCategory === "cdrama") return "Эрэлттэй · Хятад драма";
@@ -458,9 +712,17 @@ export default function HomePage({
     if (activeCategory === "hentai") return "🔞 18+ · Хентай";
     if (activeCategory === "adult") return "🔞 18+ · Порн видео";
     return hero.media_type === "tv" ? "Эрэлттэй · Цуврал" : "Эрэлттэй · Кино";
-  }, [hero, activeCategory]);
+  }, [hero, activeCategory, hentaiOnly, activeHentaiGenre]);
 
   const visibleCount = useMemo(() => {
+    if (hentaiOnly) {
+      if (activeHentaiGenre) {
+        return filterSubItems(
+          hentaiGenreItemsMap.get(activeHentaiGenre.id) || [],
+        ).length;
+      }
+      return filterSubItems(adminHentaiItems).length;
+    }
     const categoryLists = {
       all: [
         visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
@@ -485,6 +747,9 @@ export default function HomePage({
     const lists = categoryLists[activeCategory] || categoryLists.all;
     return lists.reduce((sum, list) => sum + filterSubItems(list).length, 0);
   }, [
+    hentaiOnly,
+    activeHentaiGenre,
+    hentaiGenreItemsMap,
     activeCategory,
     filterSubItems,
     visibleInProgress,
@@ -621,7 +886,7 @@ export default function HomePage({
       )}
 
       {/* ── Hero Banner (Only Site-Added Titles) ── */}
-      {!isLoading && hero && (() => {
+      {!isLoading && !isCategoriesView && hero && (() => {
         const heroMt =
           hero.media_type === "tv" || (!hero.media_type && hero.first_air_date)
             ? "tv"
@@ -638,8 +903,23 @@ export default function HomePage({
           heroCachedMeta?.overview,
           hero.overview,
         );
+        const heroGenres = hentaiOnly ? getItemHentaiGenres(hero).slice(0, 3) : [];
+        const heroSaved = typeof isSaved === "function" ? isSaved(hero) : false;
+        const heroSubbed = Boolean(
+          subManifest[
+            heroMt === "tv" ? `tv_${hero.id}_s1e1` : `movie_${hero.id}`
+          ],
+        );
+        const heroYear = (hero.release_date || hero.first_air_date || "").slice(
+          0,
+          4,
+        );
         return (
-          <div className="hero">
+          <div
+            className="hero"
+            onMouseEnter={() => setHeroHovered(true)}
+            onMouseLeave={() => setHeroHovered(false)}
+          >
             <div
               className="hero-bg"
               style={{
@@ -647,34 +927,99 @@ export default function HomePage({
               }}
             />
             <div className="hero-gradient" />
-            <div className="hero-content">
-              <div className="hero-type">{heroTypeLabel}</div>
-              <div className="hero-title">{heroDisplayTitle}</div>
-              <div className="hero-meta">
-                {hero.vote_average > 0 && (
-                  <span className="hero-rating">
-                    <StarIcon /> {Number(hero.vote_average).toFixed(1)}
-                  </span>
+            <div className="hero-content-wrap">
+              <div className="hero-content">
+                <div className="hero-type">{heroTypeLabel}</div>
+                <h1 className="hero-title">{heroDisplayTitle}</h1>
+                <div className="hero-meta">
+                  {hero.vote_average > 0 && (
+                    <span className="hero-rating">
+                      <StarIcon /> {Number(hero.vote_average).toFixed(1)}
+                    </span>
+                  )}
+                  {heroYear && <span>{heroYear}</span>}
+                  {heroSubbed && (
+                    <span className="hero-sub-pill">MN ХАДМАЛ</span>
+                  )}
+                  {heroGenres.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className="hero-genre-chip"
+                      onClick={() => onSelectCategory?.(g.id)}
+                    >
+                      {g.shortLabel}
+                    </button>
+                  ))}
+                </div>
+                {heroDisplayOverview && (
+                  <div className="hero-overview">{heroDisplayOverview}</div>
                 )}
-                <span>
-                  {(hero.release_date || hero.first_air_date || "").slice(0, 4)}
-                </span>
+                <div className="hero-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary hero-btn-play"
+                    onClick={() => onSelect(hero)}
+                  >
+                    <PlayIcon /> Шууд үзэх
+                  </button>
+                  {onToggleSave && (
+                    <button
+                      type="button"
+                      className={`btn btn-secondary hero-btn-save${heroSaved ? " is-saved" : ""}`}
+                      onClick={() => onToggleSave(hero)}
+                    >
+                      <BookmarkIcon filled={heroSaved} />
+                      {heroSaved ? "Хадгалсан" : "Хадгалах"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost hero-btn-info"
+                    onClick={() => onSelect(hero)}
+                  >
+                    Дэлгэрэнгүй
+                  </button>
+                </div>
               </div>
-              <div className="hero-overview">{heroDisplayOverview}</div>
-              <div className="hero-actions">
-                <button
-                  className="btn btn-primary"
-                  onClick={() => onSelect(hero)}
-                >
-                  <PlayIcon /> Шууд үзэх
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => onSelect(hero)}
-                >
-                  Дэлгэрэнгүй
-                </button>
-              </div>
+
+              {heroSlides.length > 1 && (
+                <div className="hero-slider-controls" aria-label="Онцлох слайд">
+                  <button
+                    type="button"
+                    className="hero-slide-arrow"
+                    onClick={() =>
+                      setHeroSlideIdx(
+                        (idx) => (idx - 1 + heroSlides.length) % heroSlides.length,
+                      )
+                    }
+                    aria-label="Өмнөх"
+                  >
+                    <ChevronLeftIcon size={16} />
+                  </button>
+                  <div className="hero-slide-dots">
+                    {heroSlides.map((s, idx) => (
+                      <button
+                        key={`${s.media_type || "m"}_${s.id}`}
+                        type="button"
+                        className={`hero-slide-dot${idx === heroSlideIdx ? " active" : ""}`}
+                        onClick={() => setHeroSlideIdx(idx)}
+                        aria-label={`Слайд ${idx + 1}`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="hero-slide-arrow"
+                    onClick={() =>
+                      setHeroSlideIdx((idx) => (idx + 1) % heroSlides.length)
+                    }
+                    aria-label="Дараах"
+                  >
+                    <ChevronRightIcon size={16} />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         );
@@ -687,9 +1032,13 @@ export default function HomePage({
             const title = item.customTitle || item.title || item.name;
             const epNum = item.episode || 1;
             const isTv = item.media_type === "tv";
+            const pk = item._pk || getProgressKey(item);
+            const pct = normalizeProgressPercent(
+              (pk ? progress?.[pk] : 0) || item._progress || 0,
+            );
             return (
               <div
-                key={`quick_${item.media_type || "tv"}_${item.id}`}
+                key={`quick_${pk || `${item.media_type || "tv"}_${item.id}`}`}
                 className="kat-quick-card"
                 onClick={() => onSelect(item)}
               >
@@ -699,18 +1048,545 @@ export default function HomePage({
                     {title}{" "}
                     <span className="kat-quick-ep">
                       {isTv ? `• ${epNum}-р анги` : "• Кино"}
+                      {pct > 0 ? ` · ${pct}%` : ""}
                     </span>
                   </span>
                 </div>
                 <span className="kat-quick-action">Үзэх ›</span>
+                {pct > 0 && (
+                  <div className="kat-quick-progress">
+                    <div
+                      className="kat-quick-progress-fill"
+                      style={{ width: `${Math.max(3, Math.min(pct, 100))}%` }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       )}
 
-      {/* ── Continue Watching Row (Site-Added Only) ── */}
+      {/* ── Hentai-Only Mode: Dedicated Categories Page OR Video-First Home ── */}
+      {!isLoading && hentaiOnly && isCategoriesView && (
+        <section
+          id="kat-all-hentai-categories"
+          className="kat-cats-page"
+          aria-label="Бүх Хентай ангиллууд"
+        >
+          <div className="kat-cats-page-header">
+            <div className="kat-cats-page-title-row">
+              <button
+                type="button"
+                className="kat-cats-page-back"
+                onClick={() => onSelectCategory?.("all")}
+              >
+                ← Нүүр
+              </button>
+              <div>
+                <h1 className="kat-cats-page-title">Хентай ангиллууд</h1>
+                <p className="kat-cats-page-sub">
+                  Контенттой {orderedHomeRowGenres.length} / Нийт{" "}
+                  {HENTAI_GENRES.length} ангилал
+                </p>
+              </div>
+            </div>
+
+            <input
+              type="search"
+              className="kat-visual-cat-search"
+              placeholder="Ангилал хайх (Maid, NTR, 3D, Creampie...)"
+              value={catGridQuery}
+              onChange={(e) => setCatGridQuery(e.target.value)}
+              aria-label="Ангилал хайх"
+            />
+          </div>
+
+          {onOpenAdmin && hentaiUncategorizedItems.length > 0 && (
+            <div className="kat-admin-genre-hint" style={{ margin: "0 0 20px" }}>
+              <span>
+                👑 <strong>{hentaiUncategorizedItems.length}</strong> хентайд
+                ангилал оноогоогүй байна — 1 даралтаар AniList &amp; TMDB-ээс
+                автоматаар хуваарилна уу.
+              </span>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={quickAutoTagging}
+                  style={{ padding: "6px 14px", fontSize: 12 }}
+                  onClick={handleQuickAutoTagUncategorized}
+                >
+                  {quickAutoTagging
+                    ? `⏳ Ангилж байна (${quickAutoTagProgress?.current || 0}/${quickAutoTagProgress?.total || 0})…`
+                    : `🤖 Бүгдийг автоматаар ангилах (${hentaiUncategorizedItems.length})`}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "6px 12px", fontSize: 12 }}
+                  onClick={() => onOpenAdmin()}
+                >
+                  Админ →
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tier 1: Rich Poster Cards ONLY for categories that actually have videos */}
+          {populatedVisualGenres.length > 0 && (
+            <div className="kat-visual-cat-grid">
+              {populatedVisualGenres.map((genre) => {
+                const itemsInCat = hentaiGenreItemsMap.get(genre.id) || [];
+                const count = itemsInCat.length;
+                const leadItem = itemsInCat[0] || null;
+                const coverSrc = leadItem
+                  ? imgUrl(
+                      leadItem.poster_path || leadItem.backdrop_path,
+                      "w342",
+                    )
+                  : null;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    className="kat-visual-cat-card"
+                    onClick={() => {
+                      onSelectCategory?.(genre.id);
+                      const mainEl = document.querySelector(".main");
+                      mainEl?.scrollTo?.({ top: 0, behavior: "smooth" });
+                    }}
+                  >
+                    <div
+                      className="kat-visual-cat-cover"
+                      style={{
+                        background: coverSrc
+                          ? undefined
+                          : `radial-gradient(circle at 30% 25%, ${genre.accentBg}, rgba(14, 14, 20, 0.96) 72%)`,
+                      }}
+                    >
+                      {coverSrc ? (
+                        <img
+                          src={coverSrc}
+                          alt={genre.enLabel || genre.label}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span
+                          className="kat-visual-cat-cover-emoji"
+                          aria-hidden="true"
+                        >
+                          {genre.emoji}
+                        </span>
+                      )}
+                      <div className="kat-visual-cat-cover-scrim" />
+                    </div>
+
+                    <div className="kat-visual-cat-body">
+                      <div
+                        className="kat-visual-cat-avatar"
+                        style={{
+                          borderColor: genre.accent,
+                          background: genre.accentBg,
+                          color: "#fff",
+                        }}
+                      >
+                        {coverSrc ? (
+                          <img src={coverSrc} alt="" loading="lazy" />
+                        ) : (
+                          <span>{genre.monogram}</span>
+                        )}
+                      </div>
+
+                      <div className="kat-visual-cat-en">
+                        {genre.enLabel || genre.shortLabel}
+                      </div>
+                      <div className="kat-visual-cat-mn">{genre.label}</div>
+                      <div className="kat-visual-cat-sub">{genre.subtitle}</div>
+
+                      <div className="kat-visual-cat-footer">
+                        <span
+                          className="kat-visual-cat-count"
+                          style={{ color: genre.accent }}
+                        >
+                          🎬 {count}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Tier 2: Compact, scannable tag pills for categories without videos yet */}
+          {emptyVisualGenres.length > 0 && (
+            <div className="kat-empty-cat-section">
+              <div className="kat-empty-cat-heading">
+                {populatedVisualGenres.length > 0
+                  ? `Бусад ангиллууд · Хараахан видео нэмээгүй (${emptyVisualGenres.length})`
+                  : `Бэлэн ангиллууд (${emptyVisualGenres.length}) — Хентай нэмэхэд автоматаар постертой карт болж харагдана`}
+              </div>
+              <div className="kat-empty-cat-cloud">
+                {emptyVisualGenres.map((genre) => (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    className="kat-empty-cat-pill"
+                    onClick={() => {
+                      onSelectCategory?.(genre.id);
+                      const mainEl = document.querySelector(".main");
+                      mainEl?.scrollTo?.({ top: 0, behavior: "smooth" });
+                    }}
+                    title={genre.subtitle}
+                  >
+                    <span className="kat-empty-cat-pill-en">
+                      {genre.enLabel || genre.shortLabel}
+                    </span>
+                    <span className="kat-empty-cat-pill-mn">{genre.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {populatedVisualGenres.length === 0 &&
+            emptyVisualGenres.length === 0 && (
+              <div
+                style={{
+                  padding: "32px 16px",
+                  textAlign: "center",
+                  color: "var(--text3)",
+                  fontSize: 13.5,
+                  background: "var(--surface)",
+                  borderRadius: 14,
+                  border: "1px solid var(--border)",
+                }}
+              >
+                Тохирох ангилал олдсонгүй.
+              </div>
+            )}
+        </section>
+      )}
+
+      {!isLoading && hentaiOnly && !isCategoriesView && (
+        <>
+          {activeHentaiGenre && (
+            <div className="kat-genre-page-header">
+              <div className="kat-genre-page-nav">
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  ← Нүүр
+                </button>
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() => onSelectCategory?.("categories")}
+                >
+                  Бүх ангилал
+                </button>
+              </div>
+              <div className="kat-genre-page-info">
+                <h1 className="kat-genre-page-title">
+                  <span
+                    className="kat-genre-page-badge"
+                    style={{
+                      borderColor: activeHentaiGenre.accent,
+                      background: activeHentaiGenre.accentBg,
+                    }}
+                  >
+                    {activeHentaiGenre.enLabel || activeHentaiGenre.shortLabel}
+                  </span>
+                  <span>{activeHentaiGenre.label}</span>
+                </h1>
+                <p className="kat-genre-page-sub">
+                  {activeHentaiGenre.subtitle} ·{" "}
+                  <strong>
+                    {
+                      filterSubItems(
+                        hentaiGenreItemsMap.get(activeHentaiGenre.id) || [],
+                      ).length
+                    }
+                  </strong>{" "}
+                  контент
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="kat-genre-bar-wrap" role="region" aria-label="Хентай төрлүүд">
+            <div className="kat-genre-bar-rail" role="tablist" aria-label="Хентай жанр">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCategory === "all"}
+                className={`kat-genre-pill${activeCategory === "all" ? " active" : ""}`}
+                onClick={() => onSelectCategory?.("all")}
+              >
+                <span>Бүгд</span>
+                {adminHentaiItems.length > 0 && (
+                  <span className="kat-genre-pill-count">
+                    {adminHentaiItems.length}
+                  </span>
+                )}
+              </button>
+              {orderedRailGenres.map((genre) => {
+                const count = (hentaiGenreItemsMap.get(genre.id) || []).length;
+                const isActive = activeCategory === genre.id;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`kat-genre-pill${isActive ? " active" : ""}`}
+                    style={
+                      isActive
+                        ? {
+                            borderColor: genre.accent,
+                            background: genre.accentBg,
+                            color: "#fff",
+                          }
+                        : undefined
+                    }
+                    onClick={() => onSelectCategory?.(genre.id)}
+                  >
+                    <span>{genre.shortLabel || genre.label}</span>
+                    {count > 0 && (
+                      <span className="kat-genre-pill-count">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="kat-genre-pill kat-genre-pill--all-jump"
+                onClick={() => onSelectCategory?.("categories")}
+              >
+                Бүх ангилал →
+              </button>
+            </div>
+
+            {adminHentaiItems.length > 0 && (
+              <div className="kat-genre-filters">
+                <div className="kat-sort-group" role="group" aria-label="Эрэмбэлэх">
+                  {[
+                    { id: "recent", label: "Шинэ" },
+                    { id: "rating", label: "Үнэлгээ" },
+                    { id: "title", label: "А–Я" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`kat-sort-btn${sortBy === opt.id ? " active" : ""}`}
+                      onClick={() => setSortBy(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className={`kat-genre-filter-chip${onlyMongolSubs ? " active" : ""}`}
+                  onClick={() => setOnlyMongolSubs((v) => !v)}
+                  title="Зөвхөн Монгол хадмалтай хентай шүүх"
+                >
+                  MN Хадмал
+                </button>
+                {yearBuckets.years.length > 0 && (
+                  <select
+                    aria-label="Оноор шүүх"
+                    className={`kat-year-select kat-pill-select${selectedYear !== "all" ? " active" : ""}`}
+                    value={selectedYear}
+                    onChange={(e) => setSelectedYear(e.target.value)}
+                  >
+                    <option value="all">Бүх он</option>
+                    {yearBuckets.years.map((y) => (
+                      <option key={y} value={y}>
+                        {y} он
+                      </option>
+                    ))}
+                    {yearBuckets.decades.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  aria-label="Үнэлгээгээр шүүх"
+                  className={`kat-year-select kat-pill-select${selectedMinRating !== "all" ? " active" : ""}`}
+                  value={selectedMinRating}
+                  onChange={(e) => setSelectedMinRating(e.target.value)}
+                >
+                  {RATING_FILTER_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {(onlyMongolSubs ||
+                  selectedYear !== "all" ||
+                  selectedMinRating !== "all" ||
+                  sortBy !== "recent") && (
+                  <button
+                    type="button"
+                    className="kat-genre-filter-clear"
+                    onClick={() => {
+                      setOnlyMongolSubs(false);
+                      setSelectedYear("all");
+                      setSelectedMinRating("all");
+                      setSortBy("recent");
+                    }}
+                  >
+                    ✕ Цэвэрлэх
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {activeHentaiGenre ? (
+            <TrendingCarousel
+              items={sortDisplayItems(
+                filterSubItems(
+                  hentaiGenreItemsMap.get(activeHentaiGenre.id) || [],
+                ),
+              )}
+              title={`${activeHentaiGenre.enLabel ? `${activeHentaiGenre.enLabel} · ` : ""}${activeHentaiGenre.label}`}
+              onSelect={onSelect}
+              ratingsMap={enrichedRatingsMap}
+              watched={watched}
+              onMarkWatched={onMarkWatched}
+              onMarkUnwatched={onMarkUnwatched}
+              isSaved={isSaved}
+              onToggleSave={onToggleSave}
+              defaultExpanded={true}
+              hideHeader={true}
+            />
+          ) : (
+            <>
+              {filterSubItems(visibleInProgress).length > 0 && (
+                <TrendingCarousel
+                  items={filterSubItems(visibleInProgress)}
+                  title="Үргэлжлүүлэн үзэх"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  progressMap={progress}
+                  continueWatching={true}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {filterSubItems(hentaiFeaturedItems).length > 0 && (
+                <TrendingCarousel
+                  items={sortDisplayItems(filterSubItems(hentaiFeaturedItems))}
+                  title="Онцлох Хентай"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {filterSubItems(adminHentaiItems).length > 0 && (
+                <TrendingCarousel
+                  items={sortDisplayItems(filterSubItems(adminHentaiItems))}
+                  title="Шинэ нэмэгдсэн"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {orderedHomeRowGenres.slice(0, 8).map((genre) => (
+                <TrendingCarousel
+                  key={genre.id}
+                  items={sortDisplayItems(
+                    filterSubItems(hentaiGenreItemsMap.get(genre.id) || []),
+                  )}
+                  title={formatHentaiGenreHeading(genre)}
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                  onExploreAll={() => onSelectCategory?.(genre.id)}
+                />
+              ))}
+
+              {orderedHomeRowGenres.length > 8 && (
+                <div className="kat-more-genres-cta-wrap">
+                  <button
+                    type="button"
+                    className="kat-more-genres-cta"
+                    onClick={() => onSelectCategory?.("categories")}
+                  >
+                    Бусад {orderedHomeRowGenres.length - 8} ангиллыг үзэх →
+                  </button>
+                </div>
+              )}
+
+              {onOpenAdmin &&
+                hentaiUncategorizedItems.length > 0 &&
+                !onlyMongolSubs &&
+                selectedYear === "all" &&
+                selectedMinRating === "all" && (
+                  <div className="kat-admin-genre-hint">
+                    <span>
+                      👑 Админ санамж: <strong>{hentaiUncategorizedItems.length}</strong>{" "}
+                      хентайд төрөл (жанр) оноогоогүй байна — 1 даралтаар
+                      автоматаар ангилж нүүр хуудсан дээр төрөл бүрээр нь
+                      харуулна уу.
+                    </span>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={quickAutoTagging}
+                        style={{ padding: "5px 13px", fontSize: 12 }}
+                        onClick={handleQuickAutoTagUncategorized}
+                      >
+                        {quickAutoTagging
+                          ? `⏳ Ангилж байна (${quickAutoTagProgress?.current || 0}/${quickAutoTagProgress?.total || 0})…`
+                          : `🤖 Одоо автоматаар ангилах (${hentaiUncategorizedItems.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: "5px 12px", fontSize: 12 }}
+                        onClick={() => onOpenAdmin()}
+                      >
+                        Админ самбар →
+                      </button>
+                    </div>
+                  </div>
+                )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* ── Continue Watching Row (Legacy Multi-Category Mode) ── */}
       {!isLoading &&
+        !hentaiOnly &&
         filterSubItems(
           visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
         ).length > 0 &&
@@ -722,14 +1598,19 @@ export default function HomePage({
             title="Үргэлжлүүлэн үзэх"
             onSelect={onSelect}
             ratingsMap={enrichedRatingsMap}
+            progressMap={progress}
+            continueWatching={true}
             watched={watched}
             onMarkWatched={onMarkWatched}
             onMarkUnwatched={onMarkUnwatched}
+            isSaved={isSaved}
+            onToggleSave={onToggleSave}
           />
         )}
 
       {/* ── Admin Featured Row ── */}
       {!isLoading &&
+        !hentaiOnly &&
         filterSubItems(adminFeaturedItems).length > 0 &&
         activeCategory === "all" && (
           <TrendingCarousel
@@ -745,6 +1626,7 @@ export default function HomePage({
 
       {/* ── Category Rows (Strictly Site-Added Catalog Items) ── */}
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "kdrama") && (
           <TrendingCarousel
             items={filterSubItems(adminKdramaItems)}
@@ -759,6 +1641,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "movies") && (
           <TrendingCarousel
             items={filterSubItems(adminMovieItems)}
@@ -773,6 +1656,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "series") && (
           <TrendingCarousel
             items={filterSubItems(adminSeriesItems)}
@@ -787,6 +1671,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "cdrama") && (
           <TrendingCarousel
             items={filterSubItems(adminCdramaItems)}
@@ -801,6 +1686,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "jdrama") && (
           <TrendingCarousel
             items={filterSubItems(adminJdramaItems)}
@@ -815,6 +1701,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         (activeCategory === "all" || activeCategory === "top10") && (
           <TrendingCarousel
             items={filterSubItems(adminTop10Items)}
@@ -829,6 +1716,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         activeCategory === "hentai" &&
         !showHentaiGate && (
           <TrendingCarousel
@@ -844,6 +1732,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         activeCategory === "adult" &&
         !showHentaiGate && (
           <TrendingCarousel
@@ -859,6 +1748,7 @@ export default function HomePage({
         )}
 
       {!isLoading &&
+        !hentaiOnly &&
         activeCategory === "all" &&
         filterSubItems(filteredRecommendedItems).length > 0 && (
           <TrendingCarousel
@@ -874,6 +1764,7 @@ export default function HomePage({
 
       {!isLoading &&
         !showHentaiGate &&
+        !isCategoriesView &&
         visibleCount === 0 &&
         (!offline || adminItems.length > 0) && (
         <div
@@ -914,11 +1805,12 @@ export default function HomePage({
                 ]
                   .filter(Boolean)
                   .join(" · ")}{" "}
-                кино одоогоор олдсонгүй
+                {hentaiOnly ? "Хентай одоогоор олдсонгүй" : "кино одоогоор олдсонгүй"}
               </div>
               <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 420 }}>
-                Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг
-                үзэх эсвэл өөр ангилал сонгоно уу.
+                {hentaiOnly
+                  ? "Та шүүлтүүрийг арилгаж бүх Хентай контентыг үзэх эсвэл өөр төрөл сонгоно уу."
+                  : "Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг үзэх эсвэл өөр ангилал сонгоно уу."}
               </div>
               <button
                 type="button"
@@ -932,6 +1824,64 @@ export default function HomePage({
               >
                 Шүүлтүүрийг цэвэрлэх
               </button>
+            </>
+          ) : hentaiOnly && activeHentaiGenre ? (
+            <>
+              <div style={{ fontSize: 34 }}>{activeHentaiGenre.emoji}</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                «{activeHentaiGenre.label}» төрөлд одоогоор нэмэгдсэн Хентай алга байна
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                Админ самбараас Хентай нэмж эсвэл байгаа Хентайд «{activeHentaiGenre.label}»
+                төрөл оноосноор энд харагдах болно.
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenAdmin({ initialPreset: "hentai_all" })}
+                  >
+                    👑 Админ самбараас Хентай нэмэх
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  Бүх төрөл рүү буцах
+                </button>
+              </div>
+            </>
+          ) : hentaiOnly ? (
+            <>
+              <div style={{ fontSize: 34 }}>🔞</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                Одоогоор сайтад нэмэгдсэн Хентай алга байна
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                Админ самбараас «🔞 Бүх Хентай» хэсгээр Хентай нэмж төрлүүдийг нь
+                сонгосноор нүүр хуудсанд төрөл төрлөөрөө харагдах болно.
+              </div>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ marginTop: 4 }}
+                  onClick={() => onOpenAdmin({ initialPreset: "hentai_all" })}
+                >
+                  👑 Админ самбараас Хентай нэмэх
+                </button>
+              )}
             </>
           ) : activeCategory === "adult" ? (
             <>

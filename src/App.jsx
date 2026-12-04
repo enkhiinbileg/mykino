@@ -40,6 +40,10 @@ import UpdateModal from "./components/UpdateModal";
 import AuthModal from "./components/AuthModal";
 import VipModal from "./components/VipModal";
 import AiGlobalJobBanner from "./components/AiGlobalJobBanner";
+import HentaiAgeGateModal, {
+  isHentaiAgeConfirmed,
+} from "./components/HentaiAgeGateModal";
+import { getAgeLimitSetting } from "./utils/ageRating";
 import { resumePendingAiJobsIfAny } from "./utils/aiSubtitleTranslator";
 import { AuthProvider, useAuth } from "./utils/auth";
 import { useGamepadNav } from "./utils/useGamepadNav";
@@ -53,6 +57,7 @@ import {
   saveCloudUserData,
   mergeUserDataSnapshots,
 } from "./utils/cloudSync";
+import { buildContinueWatchingList } from "./utils/watchProgress";
 import {
   getAdminCatalog,
   buildAdminCatalogMap,
@@ -61,6 +66,9 @@ import {
   syncAdminCatalogFromSupabase,
   ensureAdminCatalogSynced,
   getCatalogItemKey,
+  isHentaiOnlyMode,
+  normalizeSiteCategory,
+  getHentaiGenreById,
 } from "./utils/adminCatalog";
 
 // Lazy-loaded pages: each chunk is only downloaded when the user first visits
@@ -94,7 +102,10 @@ function AppShell() {
         : storage.get("startPage") || "home",
   );
   const [activeCategory, setActiveCategory] = useState(
-    () => initialRoute.category || "all",
+    () => normalizeSiteCategory(initialRoute.category || "all"),
+  );
+  const [hentaiAgeConfirmed, setHentaiAgeConfirmed] = useState(() =>
+    isHentaiAgeConfirmed(),
   );
   const [selected, setSelected] = useState(null);
   const routeHydratedRef = useRef(
@@ -111,6 +122,10 @@ function AppShell() {
   const [authModalMode, setAuthModalMode] = useState(null); // null | "login" | "signup" | "profile"
   const [vipModalTab, setVipModalTab] = useState(null); // null | "all" | "standard" | "secret"
   const openVipModal = useCallback((tab = "all") => {
+    if (isHentaiOnlyMode()) {
+      setVipModalTab("secret");
+      return;
+    }
     setVipModalTab(
       tab === "secret" || tab === "nsfw"
         ? "secret"
@@ -848,7 +863,7 @@ function AppShell() {
       }
       setSelected(null);
       setPage(route.page || "home");
-      if (route.category) setActiveCategory(route.category);
+      if (route.category) setActiveCategory(normalizeSiteCategory(route.category));
     };
     window.addEventListener("popstate", onPopOrHash);
     window.addEventListener("hashchange", onPopOrHash);
@@ -860,15 +875,21 @@ function AppShell() {
 
   useEffect(() => {
     if (!apiKeyLoaded || !routeHydratedRef.current) return;
+    const hentaiOnly = isHentaiOnlyMode();
     const itemTitle = selected?.customTitle || selected?.title || selected?.name;
     if ((page === "movie" || page === "tv") && itemTitle) {
       document.title = `${itemTitle} — UZVERSE`;
-    } else if (page === "library") {
+    } else if (page === "library" || page === "history") {
       document.title = "Миний жагсаалт — UZVERSE";
     } else if (page === "settings") {
       document.title = "Тохиргоо — UZVERSE";
     } else if (page === "admin") {
       document.title = "Админ самбар — UZVERSE";
+    } else if (hentaiOnly) {
+      const genreObj = getHentaiGenreById(activeCategory);
+      document.title = genreObj
+        ? `${genreObj.label} — UZVERSE Хентай 18+`
+        : "UZVERSE — Хентай 18+ Онлайн";
     } else {
       document.title = "UZVERSE — Кино, Драма, Анимэ Онлайн";
     }
@@ -1169,35 +1190,10 @@ function AppShell() {
     });
   }, []);
 
-  // Memoized, avoids re-filtering on every download-progress event
-  // Pre-compute progress keys for history items once; only re-runs when history changes.
-  const historyWithKeys = useMemo(
-    () =>
-      history
-        .filter((h) => {
-          if (h.media_type === "tv" && (h.season == null || h.episode == null))
-            return false;
-          return true;
-        })
-        .map((h) => ({
-          ...h,
-          _pk:
-            h.media_type === "movie"
-              ? `movie_${h.id}`
-              : `tv_${h.id}_s${h.season}e${h.episode}`,
-        })),
-    [history],
-  );
-
-  // Filter by progress/watched
+  // Deduplicated Continue Watching list (one card per title, most recent in-progress episode)
   const inProgress = useMemo(
-    () =>
-      historyWithKeys.filter((h) => {
-        if (watched[h._pk]) return false;
-        const pct = progress[h._pk];
-        return pct != null && pct > 2 && pct < 98;
-      }),
-    [historyWithKeys, progress, watched],
+    () => buildContinueWatchingList(history, progress, watched),
+    [history, progress, watched],
   );
 
   // Memoized, avoids re-mapping on every download-progress event
@@ -1300,7 +1296,7 @@ function AppShell() {
             page={page}
             activeCategory={activeCategory}
             onSelectCategory={(cat) => {
-              setActiveCategory(cat);
+              setActiveCategory(normalizeSiteCategory(cat));
               if (page !== "home") navigate("home");
             }}
             onNavigate={navigate}
@@ -1372,8 +1368,12 @@ function AppShell() {
                 onMarkUnwatched={markUnwatched}
                 history={visibleHistory}
                 apiKey={apiKey}
+                isSaved={isSaved}
+                onToggleSave={toggleSave}
                 activeCategory={activeCategory}
-                onSelectCategory={setActiveCategory}
+                onSelectCategory={(cat) =>
+                  setActiveCategory(normalizeSiteCategory(cat))
+                }
                 onOpenAdmin={
                   isAdmin ? (opts) => navigate("admin", opts || null) : null
                 }
@@ -1760,6 +1760,20 @@ function AppShell() {
             onToast={(msg) => msg && showToast(msg)}
           />
         )}
+        {isHentaiOnlyMode() &&
+          page !== "settings" &&
+          page !== "admin" &&
+          (() => {
+            const ageLim = getAgeLimitSetting(storage);
+            const blockedByAge =
+              ageLim !== null && ageLim !== undefined && ageLim < 18;
+            return !hentaiAgeConfirmed || blockedByAge;
+          })() && (
+            <HentaiAgeGateModal
+              onConfirm={() => setHentaiAgeConfirmed(true)}
+              onOpenSettings={() => navigate("settings")}
+            />
+          )}
         <AiGlobalJobBanner onNavigateJob={handleNavigateAiJob} />
       </div>
     </>

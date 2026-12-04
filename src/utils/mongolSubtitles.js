@@ -875,6 +875,226 @@ function parseTimestamp(ts) {
   return parseSrtTimestamp(ts);
 }
 
+const DIALOGUE_LINE_START_RE = /^[-–—](?![-–—])\s*\S/;
+const DIALOGUE_SLASH_SPLIT_RE =
+  /(\s+\/\s*|([.!?…»"')\]])\/\s*)(?=[-–—](?![-–—])\s*[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[])/g;
+const DIALOGUE_INLINE_DASHED_SPLIT_RE =
+  /([.!?…»"')\]\u2014]|--)\s+([-–—](?![-–—])\s*(?=[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[]))/g;
+const DIALOGUE_INLINE_PLAIN_SPLIT_RE =
+  /([.!?…»"')\]\u2014]|--)\s+([-–](?![-–—])\s*(?=[А-ЯЁӨҮA-Z«"'(\[]))/g;
+const DIALOGUE_DASH_PAD_RE = /^([-–—])(?=[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[])/;
+const SENTENCE_END_PUNCT_RE = /[.!?…»"')\]\u2014]$/;
+const UPPER_START_RE = /^[«"'(\[]?[А-ЯЁӨҮA-Z]/;
+const SPEAKER_LABEL_RE =
+  /^[А-ЯЁӨҮA-Z][а-яёөүa-zА-ЯЁӨҮA-Z-]{1,18}:\s+\S/;
+const NAMEPLATE_LINE_RE =
+  /^[А-ЯЁӨҮA-Z][а-яёөүa-z-]+(?:\s+[А-ЯЁӨҮA-Z][а-яёөүa-z-]+){1,2}$/;
+const TIMECARD_LINE_RE =
+  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)$/;
+const MICRO_OVERLAP_THRESHOLD_SEC = 0.15;
+
+/**
+ * Normalize two-speaker dialogue inside a single SRT/VTT cue so each speaker
+ * starts on a separate line (e.g. "- А? - Б." or "- А. / - Б?" -> "- А?\n- Б."),
+ * while keeping single-speaker multi-line sentences and titles intact.
+ */
+export function normalizeDialogueText(rawText) {
+  if (!rawText) return "";
+  const inputLines = String(rawText)
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const outLines = [];
+  for (const rawLine of inputLines) {
+    const slashParts = rawLine
+      .replace(DIALOGUE_SLASH_SPLIT_RE, (_m, _full, punct) =>
+        punct ? `${punct}\n` : "\n",
+      )
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const part of slashParts) {
+      const startsWithDash = DIALOGUE_LINE_START_RE.test(part);
+      const splitPart = startsWithDash
+        ? part.replace(DIALOGUE_INLINE_DASHED_SPLIT_RE, "$1\n$2")
+        : part.replace(DIALOGUE_INLINE_PLAIN_SPLIT_RE, "$1\n$2");
+
+      for (const s of splitPart.split("\n")) {
+        const trimmed = s.trim();
+        if (trimmed) outLines.push(trimmed);
+      }
+    }
+  }
+
+  const hasSpeakerTurnBreak = outLines.some(
+    (l, idx) => idx > 0 && DIALOGUE_LINE_START_RE.test(l),
+  );
+  if (hasSpeakerTurnBreak) {
+    return outLines
+      .map((l) => l.replace(DIALOGUE_DASH_PAD_RE, "$1 "))
+      .join("\n");
+  }
+  return outLines.join("\n");
+}
+
+function isSeparateTurnLine(prevLine, nextLine) {
+  if (!prevLine || !nextLine) return false;
+  if (DIALOGUE_LINE_START_RE.test(nextLine)) return true;
+  if (SPEAKER_LABEL_RE.test(nextLine)) return true;
+  if (SENTENCE_END_PUNCT_RE.test(prevLine) && UPPER_START_RE.test(nextLine)) {
+    return true;
+  }
+  if (
+    (NAMEPLATE_LINE_RE.test(prevLine) || TIMECARD_LINE_RE.test(prevLine)) &&
+    UPPER_START_RE.test(nextLine)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Split a subtitle cue into separate stacked turns when 2+ speakers, narrator +
+ * character lines, or on-screen nameplates/timecards appear in the same cue.
+ * Single-speaker wrapped continuations stay merged inside one pill.
+ */
+export function splitCueToSpeakerTurns(rawText) {
+  const normalized = normalizeDialogueText(rawText);
+  if (!normalized) return [];
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) return lines.length ? [lines[0]] : [];
+
+  const turns = [lines[0]];
+  for (let i = 1; i < lines.length; i++) {
+    if (isSeparateTurnLine(lines[i - 1], lines[i])) {
+      turns.push(lines[i]);
+    } else {
+      turns[turns.length - 1] += `\n${lines[i]}`;
+    }
+  }
+  return turns;
+}
+
+/**
+ * Return all subtitle cues active at `effectiveTime` (chronologically ordered
+ * by start time so an earlier speaker stays on top while a simultaneous speaker
+ * appears below). Deduplicates identical text and caps simultaneous cues.
+ */
+export function getActiveSubtitleCues(
+  cues = [],
+  effectiveTime = 0,
+  { maxSimultaneous = 3 } = {},
+) {
+  if (!Array.isArray(cues) || cues.length === 0) return [];
+  const t = Number(effectiveTime) || 0;
+  const matched = [];
+
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i];
+    if (!c) continue;
+    const isActive =
+      c.end > c.start
+        ? t >= c.start && t < c.end
+        : t >= c.start && t <= c.end;
+    if (isActive) {
+      matched.push({ cue: c, order: i });
+    }
+  }
+
+  if (matched.length <= 1) {
+    return matched.map((m) => m.cue);
+  }
+
+  matched.sort((a, b) => a.cue.start - b.cue.start || a.order - b.order);
+
+  const deduped = [];
+  const seenTexts = new Set();
+  for (const m of matched) {
+    const key = String(m.cue.text || "").trim();
+    if (!key || seenTexts.has(key)) continue;
+    seenTexts.add(key);
+    deduped.push(m.cue);
+  }
+
+  if (deduped.length > maxSimultaneous) {
+    return deduped.slice(-maxSimultaneous);
+  }
+  return deduped;
+}
+
+/**
+ * Build stacked visual pill entries from one or more active cues, splitting
+ * multi-speaker dialogue lines into separate top-to-bottom pills and pairing
+ * optional dual-language source cues cleanly.
+ */
+export function buildSubtitleDisplayItems(
+  activeCues = [],
+  activeSourceCues = [],
+) {
+  if (!Array.isArray(activeCues) || activeCues.length === 0) return [];
+
+  const items = [];
+  const seenIds = new Map();
+  const seenTurns = new Set();
+
+  for (const cue of activeCues) {
+    if (!cue?.text) continue;
+    const turns = splitCueToSpeakerTurns(cue.text);
+    const startKey = Number(cue.start || 0).toFixed(3);
+    const endKey = Number(cue.end || 0).toFixed(3);
+
+    turns.forEach((turnText, turnIdx) => {
+      const cleanTurn = String(turnText || "").trim();
+      if (!cleanTurn) return;
+      if (activeCues.length > 1 && seenTurns.has(cleanTurn)) return;
+      seenTurns.add(cleanTurn);
+
+      const baseId = `${startKey}_${endKey}_${turnIdx}`;
+      const dupCount = seenIds.get(baseId) || 0;
+      seenIds.set(baseId, dupCount + 1);
+      const id = dupCount > 0 ? `${baseId}_${dupCount}` : baseId;
+
+      items.push({
+        id,
+        text: cleanTurn,
+        secondaryText: "",
+      });
+    });
+  }
+
+  if (
+    items.length > 0 &&
+    Array.isArray(activeSourceCues) &&
+    activeSourceCues.length > 0
+  ) {
+    const srcTurns = [];
+    for (const srcCue of activeSourceCues) {
+      if (!srcCue?.text) continue;
+      for (const t of splitCueToSpeakerTurns(srcCue.text)) {
+        const clean = String(t || "").trim();
+        if (clean) srcTurns.push(clean);
+      }
+    }
+
+    if (srcTurns.length === items.length) {
+      for (let i = 0; i < items.length; i++) {
+        items[i].secondaryText = srcTurns[i];
+      }
+    } else if (srcTurns.length > 0) {
+      items[items.length - 1].secondaryText = srcTurns.join("\n");
+    }
+  }
+
+  return items;
+}
+
 export function parseSrtToCues(srtText) {
   if (!srtText) return [];
   const normalized = srtText
@@ -903,22 +1123,37 @@ export function parseSrtToCues(srtText) {
     const end = parseTimestamp(endRaw.trim().split(/\s+/)[0]);
     const textLines = lines
       .slice(timeLineIdx + 1)
-      .map((l) => l.replace(/<[^>]+>/g, ""))
+      .map((l) =>
+        l
+          .replace(/\{\\[^}]+\}/g, "")
+          .replace(/<[^>]+>/g, "")
+          .trim(),
+      )
       .filter(Boolean);
 
     if (textLines.length > 0 && end >= start) {
-      cues.push({
-        start,
-        end,
-        text: textLines.join("\n"),
-      });
+      const normalizedText = normalizeDialogueText(textLines.join("\n"));
+      if (normalizedText) {
+        cues.push({
+          start,
+          end,
+          text: normalizedText,
+        });
+      }
     }
   }
 
-  // Prevent sequential cues from overlapping each other
+  // Trim tiny back-to-back boundary overlaps (<= 150ms) so sequential lines
+  // transition cleanly without flickering, while preserving genuine simultaneous
+  // multi-speaker overlaps (> 150ms) so both speakers can stack top-to-bottom.
   for (let i = 0; i < cues.length - 1; i++) {
-    if (cues[i + 1].start > cues[i].start && cues[i].end >= cues[i + 1].start) {
-      cues[i].end = Math.max(cues[i].start, cues[i + 1].start - 0.02);
+    const overlap = cues[i].end - cues[i + 1].start;
+    if (
+      cues[i + 1].start > cues[i].start &&
+      overlap > 0 &&
+      overlap <= MICRO_OVERLAP_THRESHOLD_SEC
+    ) {
+      cues[i].end = Math.max(cues[i].start, cues[i + 1].start);
     }
   }
 

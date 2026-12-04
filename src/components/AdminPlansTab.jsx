@@ -5,6 +5,7 @@ import {
   adminDeletePricingPlan,
   isSecretPlan,
 } from "../utils/auth";
+import { isHentaiOnlyMode } from "../utils/adminCatalog";
 
 function toEditablePlan(plan) {
   return {
@@ -416,16 +417,19 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   // New plan creation state
+  const hentaiOnly = isHentaiOnlyMode();
   const [showCreate, setShowCreate] = useState(false);
-  const [newPlan, setNewPlan] = useState({
+  const [newPlan, setNewPlan] = useState(() => ({
     title: "",
     price: 10000,
     duration_value: 1,
     duration_unit: "months",
-    is_nsfw: false,
+    is_nsfw: hentaiOnly,
     is_recommended: false,
-    featuresText: "Бүх кино, цуврал хязгааргүй үзэх\n1080p Full HD чанар\nЗар сурталчилгаагүй",
-  });
+    featuresText: hentaiOnly
+      ? "Бүх Хентай (18+) хязгааргүй үзэх\n1080p Full HD чанар\nЗар сурталчилгаагүй\nМонгол AI хадмал"
+      : "Бүх кино, цуврал хязгааргүй үзэх\n1080p Full HD чанар\nЗар сурталчилгаагүй",
+  }));
 
   const loadPlans = useCallback(async () => {
     setLoading(true);
@@ -711,21 +715,31 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
         </div>
       ) : (
         <>
-          {/* Standard VIP Plans */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {/* Secret 18+ Plans (Top priority in Hentai-only mode) */}
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              order: hentaiOnly ? 1 : 2,
+            }}
+          >
             <div
               style={{
                 fontSize: 13.5,
                 fontWeight: 700,
-                color: "var(--gold)",
+                color: "#fb7185",
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
               }}
             >
-              <span>👑</span> Энгийн VIP багцууд ({standardPlans.length})
+              <span>🔥</span>{" "}
+              {hentaiOnly
+                ? `Secret (18+ Хентай) багцууд (${secretPlans.length}) — Сайт дээр идэвхтэй`
+                : `Secret (18+ Порн & Хентай) багцууд (${secretPlans.length})`}
             </div>
-            {standardPlans.map((plan) => (
+            {secretPlans.map((plan) => (
               <PlanEditorCard
                 key={plan.id}
                 plan={plan}
@@ -739,21 +753,45 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
             ))}
           </div>
 
-          {/* Secret 18+ Plans */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {/* Standard VIP Plans */}
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              order: hentaiOnly ? 2 : 1,
+              opacity: hentaiOnly ? 0.72 : 1,
+            }}
+          >
             <div
               style={{
                 fontSize: 13.5,
                 fontWeight: 700,
-                color: "#fb7185",
+                color: "var(--gold)",
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
+                flexWrap: "wrap",
               }}
             >
-              <span>🔥</span> Secret (18+ Порн & Хентай) багцууд ({secretPlans.length})
+              <span>👑</span> Энгийн VIP багцууд ({standardPlans.length})
+              {hentaiOnly && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: "#fbbf24",
+                    background: "rgba(245, 158, 11, 0.14)",
+                    border: "1px solid rgba(245, 158, 11, 0.35)",
+                    padding: "1px 8px",
+                    borderRadius: 999,
+                  }}
+                >
+                  🙈 Сайтаас түр нуусан
+                </span>
+              )}
             </div>
-            {secretPlans.map((plan) => (
+            {standardPlans.map((plan) => (
               <PlanEditorCard
                 key={plan.id}
                 plan={plan}

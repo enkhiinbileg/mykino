@@ -6,6 +6,8 @@ import {
   uploadMongolSrtFile,
   deleteMongolSubtitle,
   parseSrtToCues,
+  getActiveSubtitleCues,
+  buildSubtitleDisplayItems,
   parseIframePlayerMessage,
   parseClockInput,
   evaluateVidriftSubtitleState,
@@ -804,26 +806,18 @@ export default function MongolSubtitleOverlay({
 
   const activeCues = useMemo(() => {
     if (!subEnabled || cues.length === 0) return [];
-
-    // Match exact SRT cue timestamp window, and always return only the latest active cue
-    // so previous and next lines never overlap on screen.
-    const direct = cues.filter(
-      (c) => effectiveTime >= c.start && effectiveTime <= c.end,
-    );
-    if (direct.length > 0) {
-      return [direct[direct.length - 1]];
-    }
-
-    return [];
+    return getActiveSubtitleCues(cues, effectiveTime);
   }, [cues, effectiveTime, subEnabled]);
 
-  const activeSourceCue = useMemo(() => {
-    if (!subEnabled || !dualSubEnabled || sourceCues.length === 0) return null;
-    const direct = sourceCues.filter(
-      (c) => effectiveTime >= c.start && effectiveTime <= c.end,
-    );
-    return direct.length > 0 ? direct[direct.length - 1] : null;
+  const activeSourceCues = useMemo(() => {
+    if (!subEnabled || !dualSubEnabled || sourceCues.length === 0) return [];
+    return getActiveSubtitleCues(sourceCues, effectiveTime);
   }, [sourceCues, effectiveTime, subEnabled, dualSubEnabled]);
+
+  const displayItems = useMemo(() => {
+    if (!hasSub || cues.length === 0 || activeCues.length === 0) return [];
+    return buildSubtitleDisplayItems(activeCues, activeSourceCues);
+  }, [hasSub, cues.length, activeCues, activeSourceCues]);
 
   const adjustOffset = (delta) => {
     setOffsetSec((prev) => {
@@ -846,7 +840,6 @@ export default function MongolSubtitleOverlay({
     storage.set("subBgStyle", next);
   };
 
-  const showSubCue = hasSub && cues.length > 0 && activeCues.length > 0;
   const canShowPauseCard =
     (hasAutoSync || Boolean(nativePlayback?.active)) &&
     showPauseCard &&
@@ -872,7 +865,6 @@ export default function MongolSubtitleOverlay({
 
   if (!hasSub && !canShowPauseCard) return null;
 
-  const currentCue = showSubCue ? activeCues[activeCues.length - 1] : null;
   const syncModeLabel = sourceLabel || playerSource || "Энэ сервер";
   const isManualFallback = !nativePlayback?.active && !hasAutoSync;
   const isPlayerControlsHidden = nativePlayback?.active
@@ -1138,17 +1130,22 @@ export default function MongolSubtitleOverlay({
         </div>
       )}
 
-      {/* Active Mongolian Subtitle Cue */}
-      {currentCue && (
+      {/* Active Mongolian Subtitle Cue(s) — stacked per speaker / simultaneous dialogue */}
+      {displayItems.length > 0 && (
         <div
-          className={`mn-sub-container${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
+          className={`mn-sub-container${displayItems.length > 1 ? " mn-sub-container--multi" : ""}${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
         >
-          <div className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}`}>
-            {currentCue.text}
-            {activeSourceCue?.text && (
-              <div className="mn-sub-secondary">{activeSourceCue.text}</div>
-            )}
-          </div>
+          {displayItems.map((item, idx) => (
+            <div
+              key={item.id}
+              className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}${displayItems.length > 1 ? ` mn-sub-pill--dialogue mn-sub-pill--speaker-${(idx % 2) + 1}` : ""}`}
+            >
+              {item.text}
+              {item.secondaryText && (
+                <div className="mn-sub-secondary">{item.secondaryText}</div>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </>

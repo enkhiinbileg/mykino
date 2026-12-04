@@ -19,6 +19,10 @@ import {
   shiftSrtBlocksTimestamps,
   replaceTextInSrtBlocks,
   parseSrtToCues,
+  normalizeDialogueText,
+  splitCueToSpeakerTurns,
+  getActiveSubtitleCues,
+  buildSubtitleDisplayItems,
   parseIframePlayerMessage,
   parseClockInput,
   evaluateVidriftSubtitleState,
@@ -1296,5 +1300,241 @@ describe("parseClockInput & MongolSubtitleOverlay fallback sync UI", () => {
       localStorage.removeItem(`mongolSrt_${subKey}`);
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Two-speaker dialogue stacking & simultaneous cues", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    localStorage.clear();
+  });
+
+  it("splits inline two-speaker patterns onto separate lines while preserving non-dialogue dashes", () => {
+    expect(normalizeDialogueText("- Түр азнаарай. / - Юу болов?")).toBe(
+      "- Түр азнаарай.\n- Юу болов?",
+    );
+    expect(normalizeDialogueText("- Муу новш чинь! - Дуугаа тат.")).toBe(
+      "- Муу новш чинь!\n- Дуугаа тат.",
+    );
+    expect(normalizeDialogueText("-Хөөе! -Амаа татаарай!")).toBe(
+      "- Хөөе!\n- Амаа татаарай!",
+    );
+    expect(normalizeDialogueText("Алив, түргэлээрэй! - Ойлголоо, ноёнтоон.")).toBe(
+      "Алив, түргэлээрэй!\n- Ойлголоо, ноёнтоон.",
+    );
+
+    // Must NOT falsely split titles, compound words, or single-speaker line wraps
+    expect(
+      normalizeDialogueText(
+        "ЖИНСОН СЭТГҮҮЛИЙН ДАДЛАГАЖИГЧИЙН ЯРИЛЦЛАГА — 2015",
+      ),
+    ).toBe("ЖИНСОН СЭТГҮҮЛИЙН ДАДЛАГАЖИГЧИЙН ЯРИЛЦЛАГА — 2015");
+    expect(
+      splitCueToSpeakerTurns(
+        "- Сэтгэлгээнд нь нөлөөлөх тушаалаар\nнэг ойлголтыг нөгөөгөөр",
+      ),
+    ).toEqual(["- Сэтгэлгээнд нь нөлөөлөх тушаалаар\nнэг ойлголтыг нөгөөгөөр"]);
+
+    // Wrapped continuation lines stay attached to their own speaker
+    expect(
+      splitCueToSpeakerTurns(
+        "- Эхний хүний яриа\nүргэлжилж байна.\n- Хоёр дахь хүн\nхариулж байна.",
+      ),
+    ).toEqual([
+      "- Эхний хүний яриа\nүргэлжилж байна.",
+      "- Хоёр дахь хүн\nхариулж байна.",
+    ]);
+
+    // Non-dashed simultaneous dialogue / narrator + character / nameplate lines split cleanly
+    expect(
+      splitCueToSpeakerTurns("Одоо больчих л доо!\nНогами ховсны үзүүлбэр"),
+    ).toEqual(["Одоо больчих л доо!", "Ногами ховсны үзүүлбэр"]);
+    expect(
+      splitCueToSpeakerTurns("Ногами Изүми\nНаад царай чинь ямар гоё гээч."),
+    ).toEqual(["Ногами Изүми", "Наад царай чинь ямар гоё гээч."]);
+    expect(
+      splitCueToSpeakerTurns(
+        "Хоёр долоо хоногийн өмнө\nНогами, намайг сонсож байна уу?",
+      ),
+    ).toEqual(["Хоёр долоо хоногийн өмнө", "Ногами, намайг сонсож байна уу?"]);
+
+    // Non-dashed single-speaker wrapped sentences stay 1 pill
+    expect(
+      splitCueToSpeakerTurns(
+        "Аав ээжийнхээ түрийвчнээс\nавчихаж чаддаггүй юм уу?",
+      ),
+    ).toEqual(["Аав ээжийнхээ түрийвчнээс\nавчихаж чаддаггүй юм уу?"]);
+    expect(
+      splitCueToSpeakerTurns(
+        "Таныг хөхөхөөр сэрэл хөдлөөд байна,\nХанэда гуай!",
+      ),
+    ).toEqual(["Таныг хөхөхөөр сэрэл хөдлөөд байна,\nХанэда гуай!"]);
+  });
+
+  it("preserves genuine overlapping cues (>150ms) while trimming back-to-back micro-overlaps", () => {
+    const srt = [
+      "1\n00:00:01,000 --> 00:00:03,060\nЭхний мөр.",
+      "2\n00:00:03,000 --> 00:00:05,000\nДараагийн мөр.",
+      "3\n00:00:10,000 --> 00:00:13,500\nБи ганцаараа догдлоод байна.",
+      "4\n00:00:10,500 --> 00:00:12,800\nАрыг чинь даая.",
+    ].join("\n\n");
+
+    const cues = parseSrtToCues(srt);
+    expect(cues).toHaveLength(4);
+
+    // Micro-overlap (60ms) between #1 and #2 trimmed seamlessly to boundary 3.0s
+    expect(cues[0].end).toBeCloseTo(3.0, 2);
+    expect(getActiveSubtitleCues(cues, 3.0).map((c) => c.text)).toEqual([
+      "Дараагийн мөр.",
+    ]);
+
+    // Genuine overlap (3.0s) between #3 and #4 preserved chronologically (top -> bottom)
+    expect(cues[2].end).toBeCloseTo(13.5, 2);
+    expect(getActiveSubtitleCues(cues, 11.2).map((c) => c.text)).toEqual([
+      "Би ганцаараа догдлоод байна.",
+      "Арыг чинь даая.",
+    ]);
+
+    const items = buildSubtitleDisplayItems(getActiveSubtitleCues(cues, 11.2));
+    expect(items.map((x) => x.text)).toEqual([
+      "Би ганцаараа догдлоод байна.",
+      "Арыг чинь даая.",
+    ]);
+  });
+
+  it("renders two stacked .mn-sub-pill boxes in MongolSubtitleOverlay for both inline dialogue and overlapping cues", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const subKey = "tv_999004_s1e1";
+    localStorage.setItem(
+      `mongolSrt_${subKey}`,
+      [
+        "1\n00:00:01,000 --> 00:00:04,000\n- Түр азнаарай. / - Юу болов?",
+        "2\n00:00:06,000 --> 00:00:09,000\nГанц хүний яриа\nхоёр дахь мөрөнд.",
+        "3\n00:00:12,000 --> 00:00:16,000\nЭхний хүн ярьж байна.",
+        "4\n00:00:12,500 --> 00:00:15,500\nХоёр дахь хүн давхар ярьж байна.",
+        "5\n00:01:37,440 --> 00:01:40,190\nОдоо больчих л доо!\nНогами ховсны үзүүлбэр",
+      ].join("\n\n"),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderAt = async (sec) => {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            nativePlayback: {
+              active: true,
+              isNativeVideo: true,
+              currentTime: sec,
+              duration: 600,
+              paused: false,
+              controlsVisible: false,
+            },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      });
+    };
+
+    try {
+      // 1. Inline "- A / - B" splits into 2 separate stacked pills
+      await renderAt(2.0);
+      let subBox = container.querySelector(".mn-sub-container");
+      let pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
+      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(pills).toHaveLength(2);
+      expect(pills[0].textContent).toBe("- Түр азнаарай.");
+      expect(pills[1].textContent).toBe("- Юу болов?");
+
+      // 2. Single speaker 2-line wrap renders as 1 pill (no --multi)
+      await renderAt(7.0);
+      subBox = container.querySelector(".mn-sub-container");
+      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
+      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(false);
+      expect(pills).toHaveLength(1);
+      expect(pills[0].textContent).toBe("Ганц хүний яриа\nхоёр дахь мөрөнд.");
+
+      // 3. Simultaneous overlapping cues render as 2 separate stacked pills
+      await renderAt(13.5);
+      subBox = container.querySelector(".mn-sub-container");
+      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
+      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(pills).toHaveLength(2);
+      expect(pills[0].textContent).toBe("Эхний хүн ярьж байна.");
+      expect(pills[1].textContent).toBe("Хоёр дахь хүн давхар ярьж байна.");
+
+      // 4. Non-dashed narrator + speaker 2-line cue renders as 2 separate stacked pills
+      await renderAt(98.0);
+      subBox = container.querySelector(".mn-sub-container");
+      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
+      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(pills).toHaveLength(2);
+      expect(pills[0].textContent).toBe("Одоо больчих л доо!");
+      expect(pills[1].textContent).toBe("Ногами ховсны үзүүлбэр");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      localStorage.removeItem(`mongolSrt_${subKey}`);
+      vi.useRealTimers();
+    }
+  });
+
+  it("splits inline two-speaker dialogues in WebVTT conversion and Gemini AI translation output", async () => {
+    const mod = await import("../api/subtitles/vtt.js");
+    const convertSrtToWebVtt =
+      mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
+    const vtt = convertSrtToWebVtt(
+      "1\n00:00:05,000 --> 00:00:08,000\n- Муу новш чинь! - Дуугаа тат.\n\n2\n00:00:09,000 --> 00:00:11,000\nЯРИЛЦЛАГА — 2015\n",
+    );
+    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000\n- Муу новш чинь!\n- Дуугаа тат.");
+    expect(vtt).toContain("00:00:09.000 --> 00:00:11.000\nЯРИЛЦЛАГА — 2015");
+
+    // Verify Gemini translation prompt includes two-speaker rule and normalizes inline output
+    let capturedSystem = "";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (!String(url).includes("generativelanguage.googleapis.com")) {
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      }
+      const body = JSON.parse(init.body || "{}");
+      capturedSystem = body?.systemInstruction?.parts?.[0]?.text || "";
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: "STOP",
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      { i: 1, t: "- Тийм ээ. - Тэгэлгүй яахав." },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const translatedSrt = await translateSrtContentWithGemini({
+      srtContent: "1\n00:00:01,000 --> 00:00:03,000\n- Yes.\n- Of course.\n",
+      apiKey: "AIzaTestDialogueKey1234567890",
+      model: "gemini-3.8-flash",
+      batchSize: 50,
+      parallelBatches: 1,
+    });
+
+    expect(capturedSystem).toContain("ХОЁР ХҮНИЙ ХАРИЛЦАН ЯРИА");
+    expect(translatedSrt).toContain("- Тийм ээ.\n- Тэгэлгүй яахав.");
   });
 });

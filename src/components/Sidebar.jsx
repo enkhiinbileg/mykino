@@ -11,8 +11,10 @@ import {
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
+import { isHentaiOnlyMode, HENTAI_GENRES } from "../utils/adminCatalog";
 import {
   NAV_CATEGORIES,
+  getNavCategories,
   CategoryBottomSheet,
   GridMenuIcon,
 } from "./MobileCategoryBar";
@@ -80,6 +82,9 @@ export default function Sidebar({
     user?.user_metadata?.picture ||
     null;
 
+  const hentaiOnly = isHentaiOnlyMode();
+  const navCategories = getNavCategories();
+
   return (
     <>
       <header className="kat-navbar">
@@ -105,24 +110,49 @@ export default function Sidebar({
             className="kat-brand-logo"
           />
           <span className="kat-brand-text">UZVERSE</span>
+          {hentaiOnly && <span className="kat-brand-18-badge">18+</span>}
         </div>
       </div>
 
-      <nav className="kat-navbar-links">
-        {NAV_CATEGORIES.map((cat) => {
-          const isActive = page === "home" && activeCategory === cat.id;
-          return (
+      <nav className="kat-navbar-links" aria-label="Үндсэн цэс">
+        {hentaiOnly ? (
+          <>
             <button
-              key={cat.id}
-              className={`kat-nav-link${isActive ? " active" : ""}`}
-              onClick={() => handleCatClick(cat.id)}
+              type="button"
+              className={`kat-nav-link${page === "home" && activeCategory === "all" ? " active" : ""}`}
+              onClick={() => handleCatClick("all")}
             >
-              {cat.label}
+              Нүүр
             </button>
-          );
-        })}
+
+            <button
+              type="button"
+              className={`kat-nav-link${
+                page === "home" && activeCategory !== "all" ? " active" : ""
+              }`}
+              onClick={() => handleCatClick("categories")}
+              title="Бүх Хентай ангиллууд"
+            >
+              Ангилал
+            </button>
+          </>
+        ) : (
+          navCategories.map((cat) => {
+            const isActive = page === "home" && activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                className={`kat-nav-link${isActive ? " active" : ""}`}
+                onClick={() => handleCatClick(cat.id)}
+              >
+                {cat.label}
+              </button>
+            );
+          })
+        )}
 
         <button
+          type="button"
           className={`kat-nav-link${page === "library" || page === "history" ? " active" : ""}`}
           onClick={() => onNavigate("history")}
         >
@@ -134,24 +164,56 @@ export default function Sidebar({
 
         {isAdmin && (
           <button
+            type="button"
             className={`kat-nav-link${page === "admin" ? " active" : ""}`}
             onClick={() => onNavigate("admin")}
           >
-            👑 Админ
+            Админ
           </button>
         )}
 
-        <button
-          className={`kat-nav-link${page === "settings" ? " active" : ""}`}
-          onClick={() => onNavigate("settings")}
-        >
-          Тохиргоо
-        </button>
+        {(!hentaiOnly || !user) && (
+          <button
+            type="button"
+            className={`kat-nav-link${page === "settings" ? " active" : ""}`}
+            onClick={() => onNavigate("settings")}
+          >
+            Тохиргоо
+          </button>
+        )}
       </nav>
 
       <div className="kat-navbar-right">
-        {/* Compact Unified VIP & Secret Status Pill */}
-        {isVip && isSecretVip ? (
+        {/* Compact VIP & Secret Status Pill (Secret-only in Hentai mode) */}
+        {hentaiOnly ? (
+          isSecretVip ? (
+            <button
+              type="button"
+              className="kat-tier-pill kat-tier-pill--secret"
+              onClick={() => onOpenVip?.("secret")}
+              title={`Secret (18+) эрх идэвхтэй (${secretVipDaysLeft ? `${secretVipDaysLeft} хоног` : "Хугацаагүй"})`}
+            >
+              <span className="kat-tier-ico">🔥</span>
+              <span className="kat-tier-full">
+                {`Secret${secretVipDaysLeft ? ` · ${secretVipDaysLeft}х` : ""}`}
+              </span>
+              <span className="kat-tier-compact">
+                {secretVipDaysLeft ? `${secretVipDaysLeft}х` : "18+"}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="kat-tier-pill kat-tier-pill--secret kat-tier-pill--secret-cta"
+              onClick={() => onOpenVip?.("secret")}
+              title="Secret (18+) Хентай багц авах"
+            >
+              <span className="kat-tier-ico">🔥</span>
+              <span className="kat-tier-full">Secret Авах</span>
+              <span className="kat-tier-compact">18+</span>
+            </button>
+          )
+        ) : isVip && isSecretVip ? (
           <div
             className="kat-tier-pill kat-tier-pill--dual"
             role="group"
@@ -221,12 +283,15 @@ export default function Sidebar({
         )}
 
         <button
-          className="kat-nav-icon-btn kat-nav-search-btn"
+          type="button"
+          className="kat-nav-search-pill"
           onClick={onSearch}
           title="Хайлт хийх (Ctrl+K)"
           aria-label="Хайлт хийх"
         >
           <SearchIcon />
+          <span className="kat-nav-search-pill-text">Хайх…</span>
+          <kbd className="kat-nav-search-pill-kbd">Ctrl K</kbd>
         </button>
 
         {isElectron && (
@@ -242,20 +307,22 @@ export default function Sidebar({
           </button>
         )}
 
-        <button
-          className="kat-nav-icon-btn kat-nav-hide-mobile"
-          onClick={onShowShortcuts}
-          title="Тусламж ба гарын товчлуурууд (?)"
-        >
-          <HelpIcon />
-        </button>
+        {!hentaiOnly && (
+          <button
+            className="kat-nav-icon-btn kat-nav-hide-mobile"
+            onClick={onShowShortcuts}
+            title="Тусламж ба гарын товчлуурууд (?)"
+          >
+            <HelpIcon />
+          </button>
+        )}
 
         {/* User / Auth Menu */}
         {user ? (
           <div style={{ position: "relative" }} ref={menuRef}>
             <button
               type="button"
-              className={`kat-user-pill${isVip ? " kat-user-pill--vip" : ""}`}
+              className={`kat-user-pill${(hentaiOnly ? isSecretVip : isVip) ? " kat-user-pill--vip" : ""}`}
               onClick={() => setMenuOpen((v) => !v)}
               title={displayName}
               aria-label={displayName}
@@ -289,7 +356,7 @@ export default function Sidebar({
                     }}
                   >
                     <span>{displayName}</span>
-                    {isVip && <span className="kat-badge-vip">VIP</span>}
+                    {!hentaiOnly && isVip && <span className="kat-badge-vip">VIP</span>}
                     {isSecretVip && (
                       <span className="kat-badge-secret">🔥 SECRET</span>
                     )}
@@ -336,13 +403,17 @@ export default function Sidebar({
                   className="kat-user-dropdown-item"
                   onClick={() => {
                     setMenuOpen(false);
-                    onOpenVip?.();
+                    onOpenVip?.(hentaiOnly ? "secret" : "all");
                   }}
                 >
-                  <span>👑</span>{" "}
-                  {isVip || isSecretVip
-                    ? "VIP & Secret багц сунгах"
-                    : "VIP & Secret багц авах"}
+                  <span>{hentaiOnly ? "🔥" : "👑"}</span>{" "}
+                  {hentaiOnly
+                    ? isSecretVip
+                      ? "Secret (18+) багц сунгах"
+                      : "Secret (18+) багц авах"
+                    : isVip || isSecretVip
+                      ? "VIP & Secret багц сунгах"
+                      : "VIP & Secret багц авах"}
                 </button>
 
                 <button
@@ -378,6 +449,17 @@ export default function Sidebar({
                   }}
                 >
                   <span>⚙️</span> Тохиргоо
+                </button>
+
+                <button
+                  type="button"
+                  className="kat-user-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onShowShortcuts?.();
+                  }}
+                >
+                  <span>⌨️</span> Гарын товчлуурууд
                 </button>
 
                 <div className="kat-user-dropdown-sep" />
@@ -476,12 +558,12 @@ export default function Sidebar({
           className={`kat-bottom-tab${vipModalOpen && !catSheetOpen ? " active" : ""}`}
           onClick={() => {
             setCatSheetOpen(false);
-            onOpenVip?.();
+            onOpenVip?.(hentaiOnly ? "secret" : "all");
           }}
         >
           <span className="kat-bottom-tab-icon">
             <GemIcon size={20} />
-            {isVip && (
+            {(hentaiOnly ? isSecretVip : isVip) && (
               <span className="kat-bottom-vip-dot" aria-hidden="true" />
             )}
           </span>

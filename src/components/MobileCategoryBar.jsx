@@ -15,9 +15,14 @@ import {
   formatRatingFilterLabel,
   getPublicAdminCatalog,
   isAdultCatalogItem,
+  HENTAI_ONLY_MODE,
+  HENTAI_GENRES,
+  HENTAI_NAV_GENRES,
+  isHentaiOnlyMode,
+  isHentaiCatalogItem,
 } from "../utils/adminCatalog";
 
-export const NAV_CATEGORIES = [
+export const FULL_NAV_CATEGORIES = [
   { id: "all", label: "Нүүр" },
   { id: "kdrama", label: "К-Драма" },
   { id: "cdrama", label: "Хятад драма" },
@@ -28,6 +33,34 @@ export const NAV_CATEGORIES = [
   { id: "hentai", label: "Хентай" },
   { id: "adult", label: "18+ Порн" },
 ];
+
+export const HENTAI_NAV_CATEGORIES = [
+  { id: "all", label: "Нүүр" },
+  ...HENTAI_NAV_GENRES.map((g) => ({ id: g.id, label: g.shortLabel })),
+];
+
+export const ALL_HENTAI_SHEET_CATEGORIES = [
+  { id: "all", label: "Нүүр", enLabel: "HOME", keywords: ["нүүр", "all", "home"] },
+  ...HENTAI_GENRES.map((g) => ({
+    id: g.id,
+    label: g.label,
+    shortLabel: g.shortLabel,
+    enLabel: g.enLabel,
+    keywords: g.keywords || [],
+  })),
+];
+
+export const NAV_CATEGORIES = HENTAI_ONLY_MODE
+  ? HENTAI_NAV_CATEGORIES
+  : FULL_NAV_CATEGORIES;
+
+export function getNavCategories() {
+  return isHentaiOnlyMode() ? HENTAI_NAV_CATEGORIES : FULL_NAV_CATEGORIES;
+}
+
+export function getAllSheetCategories() {
+  return isHentaiOnlyMode() ? ALL_HENTAI_SHEET_CATEGORIES : FULL_NAV_CATEGORIES;
+}
 
 export function GridMenuIcon({ size = 15 }) {
   return (
@@ -86,14 +119,29 @@ function CheckIcon({ size = 13 }) {
   );
 }
 
+const HENTAI_GENRE_META = Object.fromEntries(
+  HENTAI_GENRES.map((g) => [
+    g.id,
+    {
+      subtitle: g.subtitle,
+      accent: g.accent,
+      accentBg: g.accentBg,
+      monogram: g.monogram,
+      adult: true,
+    },
+  ]),
+);
+
 const CATEGORY_META = {
   all: {
     subtitle: "Бүх онцлох кино & цуврал",
+    hentaiSubtitle: "Бүх онцлох Хентай төрлүүд",
     accent: "#e50914",
     accentBg: "rgba(229, 9, 20, 0.16)",
     icon: () => <HomeIcon />,
     fullWidth: true,
   },
+  ...HENTAI_GENRE_META,
   kdrama: {
     subtitle: "Солонгос олон ангит",
     accent: "#fb7185",
@@ -264,10 +312,14 @@ function BottomSheet({ open, onClose, title, headerRight, footer, children, clas
 
 function computeCatalogCategoryCounts() {
   const items = getPublicAdminCatalog() || [];
+  const hentaiOnly = isHentaiOnlyMode();
+  const categories = getAllSheetCategories();
   const counts = {
-    all: items.filter((a) => !isAdultCatalogItem(a)).length,
+    all: hentaiOnly
+      ? items.filter((a) => isHentaiCatalogItem(a)).length
+      : items.filter((a) => !isAdultCatalogItem(a)).length,
   };
-  for (const cat of NAV_CATEGORIES) {
+  for (const cat of categories) {
     if (cat.id === "all") continue;
     counts[cat.id] = items.filter((a) =>
       (a.categories || []).includes(cat.id),
@@ -286,6 +338,11 @@ export function CategoryBottomSheet({
   const [liveCounts, setLiveCounts] = useState(() =>
     categoryCounts ? categoryCounts : computeCatalogCategoryCounts(),
   );
+  const [sheetQuery, setSheetQuery] = useState("");
+
+  useEffect(() => {
+    if (!open) setSheetQuery("");
+  }, [open]);
 
   useEffect(() => {
     if (categoryCounts) {
@@ -301,6 +358,37 @@ export function CategoryBottomSheet({
   }, [open, categoryCounts]);
 
   const counts = categoryCounts || liveCounts;
+  const hentaiOnly = isHentaiOnlyMode();
+  const allCategories = getAllSheetCategories();
+
+  const visibleCategories = (() => {
+    const q = sheetQuery.trim().toLowerCase();
+    const list = q
+      ? allCategories.filter((cat) => {
+          if (cat.id === "all") return false;
+          const hay = [
+            cat.label,
+            cat.shortLabel,
+            cat.enLabel,
+            ...(cat.keywords || []),
+            CATEGORY_META[cat.id]?.subtitle,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : allCategories;
+    if (!hentaiOnly || q) return list;
+    // Keep "all" pinned first, then populated categories by count desc, then remaining in order
+    const homeItem = list.find((c) => c.id === "all");
+    const rest = list.filter((c) => c.id !== "all");
+    const populated = rest
+      .filter((c) => (Number(counts?.[c.id]) || 0) > 0)
+      .sort((a, b) => (Number(counts?.[b.id]) || 0) - (Number(counts?.[a.id]) || 0));
+    const empty = rest.filter((c) => (Number(counts?.[c.id]) || 0) === 0);
+    return [...(homeItem ? [homeItem] : []), ...populated, ...empty];
+  })();
 
   const handleSelect = (catId) => {
     onSelectCategory?.(catId);
@@ -312,14 +400,34 @@ export function CategoryBottomSheet({
     <BottomSheet
       open={open}
       onClose={onClose}
-      title="Ангилал сонгох"
+      title={
+        hentaiOnly
+          ? `Хентай төрөл сонгох (${HENTAI_GENRES.length})`
+          : "Ангилал сонгох"
+      }
       className="kat-sheet--categories"
     >
+      {hentaiOnly && (
+        <div style={{ marginBottom: 12 }}>
+          <input
+            type="search"
+            className="kat-cat-sheet-search"
+            placeholder="Ангилал хайх (Maid, NTR, 3D...)"
+            value={sheetQuery}
+            onChange={(e) => setSheetQuery(e.target.value)}
+            aria-label="Хентай ангилал хайх"
+          />
+        </div>
+      )}
       <div className="kat-cat-grid" role="listbox" aria-label="Бүх ангилал">
-        {NAV_CATEGORIES.map((cat) => {
+        {visibleCategories.map((cat) => {
           const meta = CATEGORY_META[cat.id] || {};
           const isActive = activeCategory === cat.id;
           const count = Number(counts?.[cat.id]) || 0;
+          const subtitle =
+            cat.id === "all" && hentaiOnly
+              ? meta.hentaiSubtitle || meta.subtitle
+              : meta.subtitle;
           return (
             <button
               key={cat.id}
@@ -346,9 +454,11 @@ export function CategoryBottomSheet({
                 )}
               </span>
               <span className="kat-cat-card-info">
-                <span className="kat-cat-card-title">{cat.label}</span>
-                {meta.subtitle && (
-                  <span className="kat-cat-card-sub">{meta.subtitle}</span>
+                <span className="kat-cat-card-title">
+                  {cat.shortLabel || cat.label}
+                </span>
+                {subtitle && (
+                  <span className="kat-cat-card-sub">{subtitle}</span>
                 )}
               </span>
               <span className="kat-cat-card-end">
@@ -391,8 +501,12 @@ export default function MobileCategoryBar({
 
   const railRef = useRef(null);
 
+  const navCategories = getNavCategories();
+  const allSheetCats = getAllSheetCategories();
   const activeCatObj =
-    NAV_CATEGORIES.find((c) => c.id === activeCategory) || NAV_CATEGORIES[0];
+    allSheetCats.find((c) => c.id === activeCategory) ||
+    navCategories.find((c) => c.id === activeCategory) ||
+    navCategories[0];
   const isFilteredCategory = activeCategory !== "all";
 
   const activeFilterCount =
@@ -491,7 +605,9 @@ export default function MobileCategoryBar({
             >
               <GridMenuIcon size={14} />
               <span className="kat-mobile-cat-trigger-label">
-                {isFilteredCategory ? activeCatObj.label : "Ангилал"}
+                {isFilteredCategory
+                  ? activeCatObj.shortLabel || activeCatObj.label
+                  : "Ангилал"}
               </span>
               <span className="kat-mobile-cat-trigger-chevron">
                 <ChevronDownIcon size={12} />
@@ -507,7 +623,7 @@ export default function MobileCategoryBar({
             aria-label="Ангилал"
             onScroll={syncRailScrollEdges}
           >
-            {NAV_CATEGORIES.filter(
+            {navCategories.filter(
               (cat) => cat.id !== "all" && cat.id !== activeCategory,
             ).map((cat) => (
               <button
@@ -633,7 +749,9 @@ export default function MobileCategoryBar({
             <div className="kat-filter-switch-copy">
               <div className="kat-filter-switch-title">Монгол хадмалтай</div>
               <div className="kat-filter-switch-sub">
-                Зөвхөн монгол хадмал орсон кино, цуврал
+                {isHentaiOnlyMode()
+                  ? "Зөвхөн монгол хадмал орсон Хентай"
+                  : "Зөвхөн монгол хадмал орсон кино, цуврал"}
               </div>
             </div>
             <span className={`kat-ios-switch${onlyMongolSubs ? " on" : ""}`} aria-hidden="true">
