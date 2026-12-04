@@ -429,8 +429,8 @@ export default function AdminAddTab({
               .slice(0, 4)
               .map(
                 (id) =>
-                  getHentaiGenreById(id)?.enLabel ||
                   getHentaiGenreById(id)?.shortLabel ||
+                  getHentaiGenreById(id)?.label ||
                   id,
               )
               .join(", ");
@@ -926,8 +926,8 @@ export default function AdminAddTab({
               .slice(0, 4)
               .map(
                 (id) =>
-                  getHentaiGenreById(id)?.enLabel ||
                   getHentaiGenreById(id)?.shortLabel ||
+                  getHentaiGenreById(id)?.label ||
                   id,
               )
               .join(", ");
@@ -1672,7 +1672,7 @@ export default function AdminAddTab({
                     }}
                   >
                     {active ? "✓ " : ""}
-                    {genre.emoji} {genre.enLabel || genre.shortLabel}
+                    {genre.emoji} {genre.shortLabel || genre.label}
                   </button>
                 );
               });

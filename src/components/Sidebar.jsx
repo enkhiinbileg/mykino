@@ -8,6 +8,7 @@ import {
   BookmarkIcon,
   CrownIcon,
   GemIcon,
+  FilmIcon,
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
@@ -66,6 +67,9 @@ export default function Sidebar({
       onSelectCategory(catId);
     } else {
       onNavigate("home");
+    }
+    if (typeof document !== "undefined") {
+      document.querySelector(".main")?.scrollTo?.({ top: 0, behavior: "smooth" });
     }
   };
 
@@ -127,8 +131,21 @@ export default function Sidebar({
 
             <button
               type="button"
+              className={`kat-nav-link${page === "home" && activeCategory === "catalog" ? " active" : ""}`}
+              onClick={() => handleCatClick("catalog")}
+              title="Бүх Хентай жагсаалт"
+            >
+              Бүгд
+            </button>
+
+            <button
+              type="button"
               className={`kat-nav-link${
-                page === "home" && activeCategory !== "all" ? " active" : ""
+                page === "home" &&
+                activeCategory !== "all" &&
+                activeCategory !== "catalog"
+                  ? " active"
+                  : ""
               }`}
               onClick={() => handleCatClick("categories")}
               title="Бүх Хентай ангиллууд"
@@ -506,14 +523,14 @@ export default function Sidebar({
 
         <button
           type="button"
-          className={`kat-bottom-tab${catSheetOpen || (page === "home" && activeCategory !== "all" && !vipModalOpen) ? " active" : ""}`}
+          className={`kat-bottom-tab${catSheetOpen || (page === "home" && activeCategory !== "all" && activeCategory !== "catalog" && !vipModalOpen) ? " active" : ""}`}
           onClick={() => setCatSheetOpen((v) => !v)}
           aria-haspopup="dialog"
           aria-expanded={catSheetOpen}
         >
           <span className="kat-bottom-tab-icon">
             <GridMenuIcon size={20} />
-            {activeCategory !== "all" && (
+            {activeCategory !== "all" && activeCategory !== "catalog" && (
               <span className="kat-bottom-cat-dot" aria-hidden="true" />
             )}
           </span>
@@ -537,20 +554,36 @@ export default function Sidebar({
           <span>Хадгалсан</span>
         </button>
 
-        {isAdmin && (
+        {hentaiOnly ? (
           <button
             type="button"
-            className={`kat-bottom-tab${page === "admin" && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
+            className={`kat-bottom-tab${page === "home" && activeCategory === "catalog" && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
             onClick={() => {
               setCatSheetOpen(false);
-              onNavigate("admin");
+              handleCatClick("catalog");
             }}
           >
             <span className="kat-bottom-tab-icon">
-              <CrownIcon size={20} />
+              <FilmIcon />
             </span>
-            <span>Админ</span>
+            <span>Бүгд</span>
           </button>
+        ) : (
+          isAdmin && (
+            <button
+              type="button"
+              className={`kat-bottom-tab${page === "admin" && !catSheetOpen && !vipModalOpen ? " active" : ""}`}
+              onClick={() => {
+                setCatSheetOpen(false);
+                onNavigate("admin");
+              }}
+            >
+              <span className="kat-bottom-tab-icon">
+                <CrownIcon size={20} />
+              </span>
+              <span>Админ</span>
+            </button>
+          )
         )}
 
         <button

@@ -264,8 +264,8 @@ export default function AdminCatalogTab({
           .slice(0, 5)
           .map(
             (id) =>
-              getHentaiGenreById(id)?.enLabel ||
               getHentaiGenreById(id)?.shortLabel ||
+              getHentaiGenreById(id)?.label ||
               id,
           )
           .join(", ");
@@ -1250,7 +1250,7 @@ export default function AdminCatalogTab({
                               onClick={() =>
                                 handleQuickToggleHentaiGenre(item, genre.id)
                               }
-                              title={`«${genre.enLabel || genre.label}» төрлөөс хасах`}
+                              title={`«${genre.label}» төрлөөс хасах`}
                               style={{
                                 fontSize: 10,
                                 fontWeight: 700,
@@ -1262,7 +1262,7 @@ export default function AdminCatalogTab({
                                 cursor: "pointer",
                               }}
                             >
-                              {genre.emoji} {genre.enLabel || genre.shortLabel} ×
+                              {genre.emoji} {genre.shortLabel || genre.label} ×
                             </button>
                           ));
                         })()}

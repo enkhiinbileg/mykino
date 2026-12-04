@@ -256,7 +256,7 @@ describe("Mobile UX/UI components", () => {
       const catCards = document.body.querySelectorAll(".kat-cat-card");
       expect(catCards.length).toBe(1 + HENTAI_GENRES.length);
       expect(document.body.querySelector(".kat-cat-sheet-search")).toBeTruthy();
-      const maidCard = Array.from(catCards).find((c) => c.textContent?.includes("Maid"));
+      const maidCard = Array.from(catCards).find((c) => c.textContent?.includes("Үйлчлэгч"));
       expect(maidCard).toBeTruthy();
       expect(maidCard.textContent).toContain("12");
 
@@ -289,7 +289,7 @@ describe("Mobile UX/UI components", () => {
 
       const resetBtn = container.querySelector(".kat-mobile-cat-reset");
       expect(resetBtn).toBeTruthy();
-      expect(container.querySelector(".kat-mobile-cat-trigger")?.textContent).toContain("Maid");
+      expect(container.querySelector(".kat-mobile-cat-trigger")?.textContent).toContain("Үйлчлэгч");
       expect(container.querySelector(".kat-mobile-filter-badge")?.textContent).toBe("3");
       expect(container.querySelectorAll(".kat-mobile-active-pill").length).toBe(3);
 
@@ -352,8 +352,19 @@ describe("Mobile UX/UI components", () => {
       expect(bottomNav).toBeTruthy();
       expect(bottomNav.textContent).not.toContain("Хайлт");
       expect(bottomNav.textContent).not.toContain("Тохиргоо");
+      expect(bottomNav.textContent).not.toContain("Админ");
       expect(bottomNav.textContent).toContain("Ангилал");
+      expect(bottomNav.textContent).toContain("Бүгд");
       expect(bottomNav.textContent).toContain("Багц");
+
+      const allHentaiTab = Array.from(bottomNav.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("Бүгд"),
+      );
+      expect(allHentaiTab).toBeTruthy();
+      await act(async () => {
+        allHentaiTab.click();
+      });
+      expect(onSelectCategory).toHaveBeenCalledWith("catalog");
 
       const catTab = Array.from(bottomNav.querySelectorAll("button")).find(
         (b) => b.textContent?.includes("Ангилал"),
@@ -635,8 +646,10 @@ describe("Mobile UX/UI components", () => {
         activeCategory: "all",
       }),
     );
-    expect(homeHtml).toContain("Үйлчлэгч (Maid)");
-    expect(homeHtml).toContain("UNCENSORED · Цензургүй");
+    expect(homeHtml).toContain("kat-genre-rail-shell");
+    expect(homeHtml).not.toContain("hero-type");
+    expect(homeHtml).toContain("Гэрийн үйлчлэгч");
+    expect(homeHtml).toContain("Цензургүй");
     expect(homeHtml).toContain("Үйлчлэгч Хентай");
     expect(homeHtml).toContain("Цензургүй Хентай");
     // Home page stays clean & video-first (no 53-card empty category wall!)
@@ -656,8 +669,24 @@ describe("Mobile UX/UI components", () => {
     expect(catsHtml).toContain("kat-all-hentai-categories");
     expect(catsHtml).toContain("kat-visual-cat-grid");
     expect(catsHtml).toContain("kat-empty-cat-cloud");
-    expect(catsHtml).toContain("MAID");
-    expect(catsHtml).toContain("UNCENSORED");
+    expect(catsHtml).toContain("Үйлчлэгч");
+    expect(catsHtml).toContain("Цензургүй");
     expect(catsHtml).not.toContain("is-empty");
+
+    // 5. Dedicated All Hentai ("catalog") view shows every Hentai in a clean full poster grid without Hero or extra header
+    const allCatalogHtml = renderToStaticMarkup(
+      React.createElement(HomePage, {
+        loading: false,
+        onSelect: () => {},
+        activeCategory: "catalog",
+      }),
+    );
+    expect(allCatalogHtml).toContain("cards-grid");
+    expect(allCatalogHtml).toContain("Үйлчлэгч Хентай");
+    expect(allCatalogHtml).toContain("Цензургүй Хентай");
+    expect(allCatalogHtml).not.toContain("kat-genre-page-header");
+    expect(allCatalogHtml).not.toContain("class=\"hero\"");
+    expect(allCatalogHtml).not.toContain("Нуугдсан К-Драма");
+    expect(allCatalogHtml).not.toContain("Нуугдсан Порн Видео");
   });
 });

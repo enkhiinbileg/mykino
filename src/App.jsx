@@ -64,6 +64,7 @@ import {
   isItemInAdminCatalog,
   filterItemsToAdminCatalog,
   syncAdminCatalogFromSupabase,
+  syncHentaiCategoryLabelsFromSupabase,
   ensureAdminCatalogSynced,
   getCatalogItemKey,
   isHentaiOnlyMode,
@@ -176,6 +177,10 @@ function AppShell() {
     () => buildAdminCatalogMap(adminCatalog, { includeHidden: true }),
     [adminCatalog],
   );
+
+  useEffect(() => {
+    void syncHentaiCategoryLabelsFromSupabase();
+  }, []);
 
   const prevAuthRoleKeyRef = useRef(null);
   useEffect(() => {
@@ -1447,6 +1452,7 @@ function AppShell() {
                 apiKey={apiKey}
                 onSelect={handleSelectResult}
                 initialPreset={selected?.initialPreset || null}
+                initialTab={selected?.initialTab || null}
               />
             )}
             {page === "settings" && (

@@ -891,7 +891,10 @@ const NAMEPLATE_LINE_RE =
   /^[А-ЯЁӨҮA-Z][а-яёөүa-z-]+(?:\s+[А-ЯЁӨҮA-Z][а-яёөүa-z-]+){1,2}$/;
 const TIMECARD_LINE_RE =
   /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)$/;
-const MICRO_OVERLAP_THRESHOLD_SEC = 0.15;
+const SUBTITLE_HTML_TAG_RE =
+  /<\/?(?:i|b|u|s|font|span|div|br|ruby|rt|rp|v|c)(?:\b[^>]*)?>/gi;
+const MICRO_OVERLAP_THRESHOLD_SEC = 0.08;
+const MIN_PRE_OVERLAP_VISIBLE_SEC = 0.4;
 
 /**
  * Normalize two-speaker dialogue inside a single SRT/VTT cue so each speaker
@@ -985,12 +988,14 @@ export function splitCueToSpeakerTurns(rawText) {
 /**
  * Return all subtitle cues active at `effectiveTime` (chronologically ordered
  * by start time so an earlier speaker stays on top while a simultaneous speaker
- * appears below). Deduplicates identical text and caps simultaneous cues.
+ * appears below). Deduplicates only identical ASS shadow-layer duplicates
+ * (same text AND identical start/end within 50ms) so two speakers saying the
+ * same word at overlapping times are never dropped.
  */
 export function getActiveSubtitleCues(
   cues = [],
   effectiveTime = 0,
-  { maxSimultaneous = 3 } = {},
+  { maxSimultaneous = 4 } = {},
 ) {
   if (!Array.isArray(cues) || cues.length === 0) return [];
   const t = Number(effectiveTime) || 0;
@@ -1015,11 +1020,16 @@ export function getActiveSubtitleCues(
   matched.sort((a, b) => a.cue.start - b.cue.start || a.order - b.order);
 
   const deduped = [];
-  const seenTexts = new Set();
   for (const m of matched) {
     const key = String(m.cue.text || "").trim();
-    if (!key || seenTexts.has(key)) continue;
-    seenTexts.add(key);
+    if (!key) continue;
+    const isShadowDuplicate = deduped.some(
+      (prev) =>
+        String(prev.text || "").trim() === key &&
+        Math.abs(prev.start - m.cue.start) < 0.05 &&
+        Math.abs(prev.end - m.cue.end) < 0.05,
+    );
+    if (isShadowDuplicate) continue;
     deduped.push(m.cue);
   }
 
@@ -1042,7 +1052,6 @@ export function buildSubtitleDisplayItems(
 
   const items = [];
   const seenIds = new Map();
-  const seenTurns = new Set();
 
   for (const cue of activeCues) {
     if (!cue?.text) continue;
@@ -1053,8 +1062,6 @@ export function buildSubtitleDisplayItems(
     turns.forEach((turnText, turnIdx) => {
       const cleanTurn = String(turnText || "").trim();
       if (!cleanTurn) return;
-      if (activeCues.length > 1 && seenTurns.has(cleanTurn)) return;
-      seenTurns.add(cleanTurn);
 
       const baseId = `${startKey}_${endKey}_${turnIdx}`;
       const dupCount = seenIds.get(baseId) || 0;
@@ -1095,6 +1102,71 @@ export function buildSubtitleDisplayItems(
   return items;
 }
 
+/**
+ * Split active subtitle cues into `{ topItems, bottomItems }` so a single
+ * speaker stays at the bottom of the screen while two different speakers /
+ * simultaneous speech separate cleanly across the TOP and BOTTOM of the frame:
+ *
+ * - 1 speaker (1 turn total): bottom only (`topItems: []`, `bottomItems: [item]`).
+ * - 1 cue with 2+ speaker turns (e.g. `- А?\n- Б.` or `Одоо больчих л доо!\nНогами ховсны үзүүлбэр`):
+ *   first turn(s) at TOP, second turn(s) at BOTTOM.
+ * - 2+ simultaneous overlapping cues:
+ *   - Started at practically the same instant (< 50ms apart): first cue at TOP, later cue(s) at BOTTOM.
+ *   - Staggered overlap (Speaker A was already on screen at bottom when Speaker B chimes in):
+ *     keep Speaker A anchored at BOTTOM (no visual jump) and display overlapping Speaker B at TOP.
+ */
+export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
+  if (!Array.isArray(activeCues) || activeCues.length === 0) {
+    return { topItems: [], bottomItems: [] };
+  }
+
+  if (activeCues.length === 1) {
+    const items = buildSubtitleDisplayItems(activeCues, activeSourceCues);
+    if (items.length <= 1) {
+      return { topItems: [], bottomItems: items };
+    }
+    const splitAt = Math.ceil(items.length / 2);
+    return {
+      topItems: items.slice(0, splitAt),
+      bottomItems: items.slice(splitAt),
+    };
+  }
+
+  const firstCue = activeCues[0];
+  const secondCue = activeCues[1];
+  const startedTogether =
+    Math.abs(Number(secondCue?.start || 0) - Number(firstCue?.start || 0)) < 0.05;
+
+  const topCues = startedTogether ? [firstCue] : activeCues.slice(1);
+  const bottomCues = startedTogether ? activeCues.slice(1) : [firstCue];
+
+  const topItems = buildSubtitleDisplayItems(topCues, []);
+  const bottomItems = buildSubtitleDisplayItems(bottomCues, []);
+
+  if (Array.isArray(activeSourceCues) && activeSourceCues.length > 0) {
+    const srcTurns = [];
+    for (const srcCue of activeSourceCues) {
+      if (!srcCue?.text) continue;
+      for (const t of splitCueToSpeakerTurns(srcCue.text)) {
+        const clean = String(t || "").trim();
+        if (clean) srcTurns.push(clean);
+      }
+    }
+    const orderedItems = startedTogether
+      ? [...topItems, ...bottomItems]
+      : [...bottomItems, ...topItems];
+    if (srcTurns.length === orderedItems.length) {
+      for (let i = 0; i < orderedItems.length; i++) {
+        orderedItems[i].secondaryText = srcTurns[i];
+      }
+    } else if (srcTurns.length > 0 && bottomItems.length > 0) {
+      bottomItems[bottomItems.length - 1].secondaryText = srcTurns.join("\n");
+    }
+  }
+
+  return { topItems, bottomItems };
+}
+
 export function parseSrtToCues(srtText) {
   if (!srtText) return [];
   const normalized = srtText
@@ -1120,13 +1192,16 @@ export function parseSrtToCues(srtText) {
     if (!startRaw || !endRaw) continue;
 
     const start = parseTimestamp(startRaw.trim());
-    const end = parseTimestamp(endRaw.trim().split(/\s+/)[0]);
+    let end = parseTimestamp(endRaw.trim().split(/\s+/)[0]);
+    if (end < start && start - end <= 2) {
+      end = start + 1.5;
+    }
     const textLines = lines
       .slice(timeLineIdx + 1)
       .map((l) =>
         l
           .replace(/\{\\[^}]+\}/g, "")
-          .replace(/<[^>]+>/g, "")
+          .replace(SUBTITLE_HTML_TAG_RE, "")
           .trim(),
       )
       .filter(Boolean);
@@ -1143,13 +1218,14 @@ export function parseSrtToCues(srtText) {
     }
   }
 
-  // Trim tiny back-to-back boundary overlaps (<= 150ms) so sequential lines
-  // transition cleanly without flickering, while preserving genuine simultaneous
-  // multi-speaker overlaps (> 150ms) so both speakers can stack top-to-bottom.
+  // Trim only tiny back-to-back boundary rounding overlaps (<= 80ms) after the
+  // preceding cue has already been visible for >= 400ms, so genuine simultaneous
+  // multi-speaker overlaps and short overlapping interjections are never cut off.
   for (let i = 0; i < cues.length - 1; i++) {
     const overlap = cues[i].end - cues[i + 1].start;
+    const preOverlapVisible = cues[i + 1].start - cues[i].start;
     if (
-      cues[i + 1].start > cues[i].start &&
+      preOverlapVisible >= MIN_PRE_OVERLAP_VISIBLE_SEC &&
       overlap > 0 &&
       overlap <= MICRO_OVERLAP_THRESHOLD_SEC
     ) {

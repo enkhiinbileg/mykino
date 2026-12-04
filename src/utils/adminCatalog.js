@@ -7,12 +7,28 @@ import {
 } from "./mediaStorage";
 import {
   HENTAI_CATEGORIES_CATALOG,
+  DEFAULT_HENTAI_CATEGORY_LABELS,
+  HENTAI_CATEGORY_LABELS_STORAGE_KEY,
+  getDefaultHentaiCategoryLabels,
+  getHentaiCategoryLabelOverrides,
+  applyHentaiCategoryLabelOverrides,
+  saveHentaiCategoryLabelOverrides,
+  syncHentaiCategoryLabelsFromSupabase,
+  resetHentaiCategoryLabelOverrides,
   classifyHentaiCategoriesFromSignals,
   autoClassifyHentaiMetadata,
 } from "./hentaiAutoTagger";
 
 export {
   HENTAI_CATEGORIES_CATALOG,
+  DEFAULT_HENTAI_CATEGORY_LABELS,
+  HENTAI_CATEGORY_LABELS_STORAGE_KEY,
+  getDefaultHentaiCategoryLabels,
+  getHentaiCategoryLabelOverrides,
+  applyHentaiCategoryLabelOverrides,
+  saveHentaiCategoryLabelOverrides,
+  syncHentaiCategoryLabelsFromSupabase,
+  resetHentaiCategoryLabelOverrides,
   classifyHentaiCategoriesFromSignals,
   autoClassifyHentaiMetadata,
 };
@@ -82,6 +98,24 @@ export const ADMIN_CATEGORIES = [
   ...LEGACY_NON_HENTAI_CATEGORIES,
 ];
 
+function refreshDerivedAdminCategoryLabels() {
+  for (const list of [HENTAI_ADMIN_CATEGORIES, ADMIN_CATEGORIES]) {
+    for (const entry of list) {
+      const g = HENTAI_GENRE_MAP.get(entry.id);
+      if (g) {
+        entry.label = `${g.emoji} ${g.label}`;
+      }
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "streambert:hentai-categories-changed",
+    refreshDerivedAdminCategoryLabels,
+  );
+}
+
 export function getVisibleAdminCategories() {
   return isHentaiOnlyMode() ? HENTAI_ADMIN_CATEGORIES : ADMIN_CATEGORIES;
 }
@@ -113,7 +147,7 @@ export function normalizeSiteCategory(catId) {
   const clean = String(catId || "").trim();
   if (isHentaiOnlyMode()) {
     if (!clean || clean === "all" || clean === "hentai") return "all";
-    if (clean === "categories") return "categories";
+    if (clean === "categories" || clean === "catalog") return clean;
     const aliased = LEGACY_HENTAI_GENRE_ALIASES[clean] || clean;
     return HENTAI_GENRE_IDS.has(aliased) ? aliased : "all";
   }

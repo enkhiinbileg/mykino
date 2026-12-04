@@ -60,9 +60,14 @@ const MediaCard = memo(function MediaCard({
     syncMeta();
     window.addEventListener("streambert:admin-catalog-changed", syncMeta);
     window.addEventListener("streambert:media-meta-changed", syncMeta);
+    window.addEventListener("streambert:hentai-categories-changed", syncMeta);
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", syncMeta);
       window.removeEventListener("streambert:media-meta-changed", syncMeta);
+      window.removeEventListener(
+        "streambert:hentai-categories-changed",
+        syncMeta,
+      );
     };
   }, [mediaKind, item.id]);
 

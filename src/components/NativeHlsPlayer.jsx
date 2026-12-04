@@ -374,6 +374,7 @@ export default function NativeHlsPlayer({
         currentTime: v.currentTime || 0,
         duration: v.duration || 0,
         paused: v.paused,
+        playbackRate: Number(v.playbackRate) || 1,
         controlsVisible: Boolean(nextControlsVisible),
       });
     },
@@ -574,6 +575,8 @@ export default function NativeHlsPlayer({
           syncOverlay(e.currentTarget);
           revealUi();
         }}
+        onSeeked={(e) => syncOverlay(e.currentTarget)}
+        onRateChange={(e) => syncOverlay(e.currentTarget)}
         onPause={(e) => {
           const v = e.currentTarget;
           setPaused(true);

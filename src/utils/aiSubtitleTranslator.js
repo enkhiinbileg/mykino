@@ -17,6 +17,7 @@ import {
   isUntranslatedCueText,
   analyzeSrtMongolianCoverage,
   normalizeDialogueText,
+  splitCueToSpeakerTurns,
 } from "./mongolSubtitles";
 import { addOrUpdateAdminItem, getAdminItem } from "./adminCatalog";
 
@@ -1728,7 +1729,10 @@ export function parseSrtBlocks(srtText) {
       .map((l) =>
         l
           .replace(/\{\\[^}]+\}/g, "")
-          .replace(/<[^>]+>/g, "")
+          .replace(
+            /<\/?(?:i|b|u|s|font|span|div|br|ruby|rt|rp|v|c)(?:\b[^>]*)?>/gi,
+            "",
+          )
           .trim(),
       )
       .filter(Boolean);
@@ -2073,7 +2077,7 @@ async function translateBatchWithGemini({
     '   - Буруу: "Надад завсарлага өгөөч" -> Зөв: "Больж үз дээ" / "Ядаргаатай юм бэ"',
     "4. ХҮНДЭТГЭЛ БА ЦОЛ ХЭРГЭМ: Дүрүүдийн харилцаа, зиндаанаас хамаарч «Та» болон «Чи»-г тууштай зөв ялга (Эзэн хаан, Хатан хаан, Ханхүү, Гүнж, Ордон, Эрхэм дээдэс, Таны ивээл гэх мэт язгууртны үг хэллэгийг түүхэн/ордны кинонд оновчтой хэрэглэ).",
     "5. ОНООСОН НЭР: Хүний болон газрын нэрийг орчуулахгүйгээр монгол дуудлагаар кирилл галигаар жигд бич.",
-    '6. ХОЁР ХҮНИЙ ХАРИЛЦАН ЯРИА БА ХҮҮРНЭЛ: Нэг мөр (`t`) дотор хоёр хүний харилцан яриа, хүүрнэгч + дүрийн зэрэг яриа, эсвэл дэлгэцийн нэр/тайлбар + яриа хамт байвал ЗААВАЛ `\\n` тэмдэгтээр дээр доор нь тусад нь салгаж (2 хүний харилцан яриа бол тус бүрийн эхэнд `- ` тавь: `"- Эхний хүний яриа\\n- Хоёр дахь хүний яриа"`), нэг мөрөнд `- ... - ...`, `/ -` эсвэл залгаж нийлүүлж БОЛОХГҮЙ.',
+    '6. ХОЁР ХҮНИЙ ХАРИЛЦАН ЯРИА БА ДАВХАР ЯРИА: Нэг мөр (`t`) дотор хоёр хүний харилцан яриа, хүүрнэгч + дүрийн зэрэг яриа, эсвэл дэлгэцийн нэр/тайлбар + яриа хамт байвал ХОЁУЛАНГИЙНХ нь яриаг нэг ч хэсгийг нь хасаж/устгалгүй бүрэн орчуулаад ЗААВАЛ `\\n` тэмдэгтээр дээр доор нь тусад нь салга (2 хүний харилцан яриа бол тус бүрийн эхэнд `- ` тавь: `"- Эхний хүний яриа\\n- Хоёр дахь хүний яриа"`). Нэг мөрөнд `- ... - ...`, `/ -` гэж нийлүүлэх, эсвэл давхар ярьсан аль нэг хүний яриаг алгасахыг ХАТУУ ХОРИГЛОНО.',
     '7. ГАРАЛТ: Зөвхөн JSON форматаар `[{"i": number, "t": "монгол орчуулга"}]` буцаа.',
   ]
     .filter(Boolean)
@@ -2243,6 +2247,18 @@ async function translateBatchWithGemini({
         !isMaxTokens && usableParsed.length === cuesBatch.length;
       const acceptedById = new Map();
 
+      const fallbackById = new Map();
+      const hasExplicitMultiSpeakerSource = (txt) => {
+        const ls = normalizeDialogueText(txt)
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        return (
+          ls.length >= 2 &&
+          ls.some((l, i) => i > 0 && /^[-–—](?![-–—])\s*\S/.test(l))
+        );
+      };
+
       cuesBatch.forEach((orig, idx) => {
         const rawCandidate =
           mapById.get(orig.id) ??
@@ -2251,7 +2267,17 @@ async function translateBatchWithGemini({
             : "");
         if (!rawCandidate) return;
         if (isUntranslatedCueText(rawCandidate, orig.text, sourceLang)) return;
-        acceptedById.set(orig.id, normalizeDialogueText(rawCandidate));
+        const normalizedCandidate = normalizeDialogueText(rawCandidate);
+        if (
+          splitDepth < 2 &&
+          hasExplicitMultiSpeakerSource(orig.text) &&
+          splitCueToSpeakerTurns(normalizedCandidate).length < 2 &&
+          normalizedCandidate.length < orig.text.length * 0.65
+        ) {
+          fallbackById.set(orig.id, normalizedCandidate);
+          return;
+        }
+        acceptedById.set(orig.id, normalizedCandidate);
       });
 
       const missingCues = cuesBatch.filter(
@@ -2317,6 +2343,12 @@ async function translateBatchWithGemini({
               acceptedById.set(rec.id, rec.text);
             }
           }
+        }
+      }
+
+      for (const [id, fallbackText] of fallbackById.entries()) {
+        if (!acceptedById.has(id) && fallbackText) {
+          acceptedById.set(id, fallbackText);
         }
       }
 

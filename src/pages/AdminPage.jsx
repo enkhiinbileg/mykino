@@ -20,6 +20,7 @@ import AdminOpsTab from "../components/AdminOpsTab";
 import AdminPlansTab from "../components/AdminPlansTab";
 import AdminAddTab from "../components/AdminAddTab";
 import AdminCatalogTab from "../components/AdminCatalogTab";
+import AdminCategoryLabelsTab from "../components/AdminCategoryLabelsTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import {
   getGeminiKeyPoolStatus,
@@ -109,15 +110,24 @@ function getUserVipStatus(u) {
   };
 }
 
-export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
+export default function AdminPage({
+  apiKey,
+  onSelect,
+  initialPreset = null,
+  initialTab = null,
+}) {
   const { user, isAdmin, refreshProfile } = useAuth();
-  const [activeAdminTab, setActiveAdminTab] = useState("add"); // "add" | "catalog" | "users" | "system"
+  const [activeAdminTab, setActiveAdminTab] = useState(
+    () => initialTab || "add",
+  ); // "add" | "catalog" | "categories" | "users" | "system"
 
   useEffect(() => {
-    if (initialPreset) {
+    if (initialTab) {
+      setActiveAdminTab(initialTab);
+    } else if (initialPreset) {
       setActiveAdminTab("add");
     }
-  }, [initialPreset]);
+  }, [initialPreset, initialTab]);
   const [catalog, setCatalog] = useState(() => getAdminCatalog());
   const [editingItem, setEditingItem] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
@@ -594,6 +604,7 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
         {[
           { id: "add", label: "➕ Кино нэмэх" },
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
+          { id: "categories", label: "🏷️ Ангилал орчуулга" },
           { id: "users", label: "👑 Хэрэглэгч & VIP" },
           { id: "system", label: "⚙️ AI & Систем" },
         ].map((tab) => {
@@ -646,6 +657,11 @@ export default function AdminPage({ apiKey, onSelect, initialPreset = null }) {
           onToast={showToast}
           onGoToAddTab={() => setActiveAdminTab("add")}
         />
+      )}
+
+      {/* ── TAB 3: CATEGORY TRANSLATIONS ── */}
+      {activeAdminTab === "categories" && (
+        <AdminCategoryLabelsTab catalog={catalog} onToast={showToast} />
       )}
 
       {/* ── TAB 4: AI & SYSTEM CONFIG ── */}

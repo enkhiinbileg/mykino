@@ -5644,6 +5644,26 @@ html[data-player-fullscreen="1"] body {
     bottom: 44px;
 }
 
+.mn-sub-top-container {
+    position: absolute;
+    left: 6%;
+    right: 6%;
+    top: 28px;
+    bottom: auto;
+    z-index: 22;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+    transition: top 0.22s ease;
+}
+
+.mn-sub-top-container.mn-sub-top-container--controls-hidden {
+    top: 20px;
+}
+
 .mn-sub-pill {
     background: rgba(0, 0, 0, 0.78);
     color: #ffffff;
@@ -5664,8 +5684,12 @@ html[data-player-fullscreen="1"] body {
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.52);
 }
 
-.mn-sub-pill--speaker-2 {
+.mn-sub-pill--top {
     border-color: rgba(255, 255, 255, 0.16);
+}
+
+.mn-sub-pill--speaker-2 {
+    border-color: rgba(255, 255, 255, 0.14);
 }
 
 .kat-vip-pay-tabs {
@@ -6336,6 +6360,17 @@ html[data-player-fullscreen="1"] body {
         bottom: 10%;
     }
 
+    .mn-sub-top-container {
+        left: 4%;
+        right: 4%;
+        top: 10px;
+        gap: 4px;
+    }
+
+    .mn-sub-top-container.mn-sub-top-container--controls-hidden {
+        top: 8px;
+    }
+
     .mn-sub-pill {
         font-size: clamp(12px, 3.2vw, 15px);
         line-height: 1.32;
@@ -6385,6 +6420,21 @@ html[data-player-fullscreen="1"] body {
     .player-wrap:fullscreen .mn-sub-container.mn-sub-container--controls-hidden,
     .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--controls-hidden {
         bottom: calc(env(safe-area-inset-bottom, 0px) + 36px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-top-container,
+    .player-wrap:fullscreen .mn-sub-top-container,
+    .player-wrap:-webkit-full-screen .mn-sub-top-container {
+        top: calc(env(safe-area-inset-top, 0px) + 22px);
+        left: 6%;
+        right: 6%;
+        gap: 6px;
+    }
+
+    .player-wrap--fullscreen .mn-sub-top-container.mn-sub-top-container--controls-hidden,
+    .player-wrap:fullscreen .mn-sub-top-container.mn-sub-top-container--controls-hidden,
+    .player-wrap:-webkit-full-screen .mn-sub-top-container.mn-sub-top-container--controls-hidden {
+        top: calc(env(safe-area-inset-top, 0px) + 16px);
     }
 
     .player-wrap--fullscreen .mn-sub-pill,
@@ -7073,6 +7123,7 @@ html[data-player-fullscreen="1"] body {
 
 .mn-sub-bg--dark { background: rgba(0, 0, 0, 0.78); }
 .mn-sub-bg--solid { background: rgba(0, 0, 0, 0.96); }
+.mn-sub-pill.mn-sub-bg--transparent,
 .mn-sub-bg--transparent {
     background: transparent;
     border-color: transparent;
@@ -8169,51 +8220,12 @@ html[data-player-fullscreen="1"] body {
         display: none;
     }
 
-    .kat-mobile-catbar-rail.fade-right {
-        -webkit-mask-image: linear-gradient(
-            90deg,
-            #000 0%,
-            #000 calc(100% - 26px),
-            transparent 100%
-        );
-        mask-image: linear-gradient(
-            90deg,
-            #000 0%,
-            #000 calc(100% - 26px),
-            transparent 100%
-        );
-    }
-
-    .kat-mobile-catbar-rail.fade-left {
-        -webkit-mask-image: linear-gradient(
-            90deg,
-            transparent 0%,
-            #000 18px,
-            #000 100%
-        );
-        mask-image: linear-gradient(
-            90deg,
-            transparent 0%,
-            #000 18px,
-            #000 100%
-        );
-    }
-
+    /* Avoid mask-image directly on overflow-x: auto scrollers — triggers Chromium GPU tile clipping */
+    .kat-mobile-catbar-rail.fade-right,
+    .kat-mobile-catbar-rail.fade-left,
     .kat-mobile-catbar-rail.fade-both {
-        -webkit-mask-image: linear-gradient(
-            90deg,
-            transparent 0%,
-            #000 16px,
-            #000 calc(100% - 26px),
-            transparent 100%
-        );
-        mask-image: linear-gradient(
-            90deg,
-            transparent 0%,
-            #000 16px,
-            #000 calc(100% - 26px),
-            transparent 100%
-        );
+        -webkit-mask-image: none;
+        mask-image: none;
     }
 
     .kat-mobile-chip {
@@ -10341,6 +10353,10 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
     html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-container.mn-sub-container--controls-hidden {
         bottom: 16px;
     }
+
+    html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-top-container {
+        top: 16px;
+    }
 }
 
 /* ── Hentai-Only Mode: 18+ Brand Badge, Genre Strip & First-Visit Age Gate ── */
@@ -10375,9 +10391,80 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 18px 36px 4px;
+    gap: 16px;
+    flex-wrap: nowrap;
+    padding: 18px 36px 6px;
+}
+
+.kat-genre-rail-shell {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+}
+
+.kat-genre-rail-shell::before,
+.kat-genre-rail-shell::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+
+.kat-genre-rail-shell::before {
+    left: 0;
+    width: 54px;
+    background: linear-gradient(90deg, var(--bg) 42%, transparent 100%);
+}
+
+.kat-genre-rail-shell::after {
+    right: 0;
+    width: 58px;
+    background: linear-gradient(270deg, var(--bg) 46%, transparent 100%);
+}
+
+.kat-genre-rail-shell.has-left::before,
+.kat-genre-rail-shell.has-right::after {
+    opacity: 1;
+}
+
+.kat-genre-rail-arrow {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 3;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(17, 17, 23, 0.94);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.kat-genre-rail-arrow:hover {
+    background: rgba(244, 63, 94, 0.24);
+    border-color: rgba(244, 63, 94, 0.65);
+    color: #fff;
+    transform: translateY(-50%) scale(1.06);
+}
+
+.kat-genre-rail-arrow--left {
+    left: 0;
+}
+
+.kat-genre-rail-arrow--right {
+    right: 0;
 }
 
 .kat-genre-bar-rail {
@@ -10386,9 +10473,12 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
     gap: 8px;
     overflow-x: auto;
     scrollbar-width: none;
-    padding-bottom: 4px;
+    padding: 2px 4px 2px 2px;
     max-width: 100%;
-    flex: 1 1 520px;
+    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+    overscroll-behavior-x: contain;
 }
 
 .kat-genre-bar-rail::-webkit-scrollbar {
@@ -10440,7 +10530,10 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    padding-left: 16px;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .kat-genre-filter-chip {
@@ -10922,10 +11015,9 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
 }
 
 .kat-visual-cat-en {
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 800;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
+    letter-spacing: -0.01em;
     color: #fff;
     line-height: 1.25;
 }
@@ -11811,7 +11903,8 @@ a:focus-visible,
         opacity: 0;
     }
 
-    .kat-row-arrow {
+    .kat-row-arrow,
+    .kat-genre-rail-arrow {
         display: none !important;
     }
 }
@@ -11831,6 +11924,21 @@ a:focus-visible,
 
     .kat-genre-bar-wrap {
         padding: 16px 24px 4px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+
+    .kat-genre-rail-shell {
+        flex: none;
+        width: 100%;
+    }
+
+    .kat-genre-filters {
+        width: 100%;
+        padding-left: 0;
+        border-left: none;
+        flex-wrap: wrap;
     }
 
     .kat-genre-page-header {
@@ -12025,20 +12133,36 @@ a:focus-visible,
 
     /* Single-row swipeable genre rail & single-row swipeable filter strip */
     .kat-genre-bar-wrap {
+        position: relative;
         padding: 10px 14px 2px;
         gap: 8px;
         flex-direction: column;
         align-items: stretch;
     }
 
+    .kat-genre-rail-shell {
+        flex: none;
+        width: 100%;
+    }
+
+    .kat-genre-rail-shell::before,
+    .kat-genre-rail-shell::after {
+        width: 22px;
+    }
+
+    .kat-genre-rail-arrow {
+        display: none !important;
+    }
+
     .kat-genre-bar-rail {
         flex: none;
         width: 100%;
         gap: 6px;
-        padding-bottom: 2px;
-        padding-right: 18px;
-        -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
-        mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+        padding: 0 18px 2px 0;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-x: contain;
+        -webkit-mask-image: none;
+        mask-image: none;
     }
 
     .kat-genre-pill {
@@ -12053,6 +12177,8 @@ a:focus-visible,
 
     .kat-genre-filters {
         width: 100%;
+        padding-left: 0;
+        border-left: none;
         flex-wrap: nowrap;
         overflow-x: auto;
         scrollbar-width: none;
@@ -12060,8 +12186,9 @@ a:focus-visible,
         padding-bottom: 2px;
         padding-right: 18px;
         -webkit-overflow-scrolling: touch;
-        -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
-        mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+        overscroll-behavior-x: contain;
+        -webkit-mask-image: none;
+        mask-image: none;
     }
 
     .kat-genre-filters::-webkit-scrollbar {
@@ -12152,8 +12279,35 @@ a:focus-visible,
     }
 
     .cards-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px 10px;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px 8px;
+    }
+
+    .cards-grid .card-poster {
+        border-radius: 9px;
+    }
+
+    .cards-grid .card-title {
+        font-size: 11.5px;
+        line-height: 1.28;
+    }
+
+    .cards-grid .card-meta-row {
+        font-size: 10px;
+    }
+
+    .cards-grid .kat-rating-badge {
+        font-size: 9.5px;
+        padding: 2px 5px;
+        top: 5px;
+        right: 5px;
+    }
+
+    .cards-grid .card-sub-badge {
+        font-size: 8px;
+        padding: 1.5px 5px;
+        bottom: 5px;
+        left: 5px;
     }
 
     .card-poster {

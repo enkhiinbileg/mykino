@@ -1,8 +1,12 @@
 import { tmdbFetch } from "./api";
+import { getSupabase } from "./supabase";
 
 const ANILIST_API = "https://graphql.anilist.co";
 const ANILIST_TAGS_CACHE_KEY = "streambert_anilistAdultTagsCache_v1";
 const ANILIST_TAGS_CACHE_TTL = 1000 * 60 * 60 * 24 * 14; // 14 days
+export const HENTAI_CATEGORY_LABELS_STORAGE_KEY =
+  "streambert_hentaiCategoryLabels_v1";
+const SUPABASE_CATEGORY_LABELS_CONFIG_KEY = "hentai_category_labels";
 
 const ANILIST_ADULT_TAGS_QUERY = `
 query ($search: String, $isAdult: Boolean) {
@@ -33,7 +37,7 @@ export const HENTAI_CATEGORIES_CATALOG = [
     shortLabel: "Цензургүй",
     emoji: "🔞",
     subtitle: "Цензургүй, бүрэн хувилбар",
-    monogram: "UNC",
+    monogram: "18+",
     accent: "#f43f5e",
     accentBg: "rgba(244, 63, 94, 0.16)",
     featuredInNav: true,
@@ -51,11 +55,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_vanilla",
     enLabel: "VANILLA",
-    label: "Ванилла · Романтик",
-    shortLabel: "Ванилла",
+    label: "Романтик · Зөөлөн",
+    shortLabel: "Романтик",
     emoji: "💘",
-    subtitle: "Зөөлөн, романтик & дотно харилцаа",
-    monogram: "VAN",
+    subtitle: "Зөөлөн, хайр дурлал & дотно харилцаа",
+    monogram: "РОМ",
     accent: "#fb7185",
     accentBg: "rgba(251, 113, 133, 0.16)",
     featuredInNav: true,
@@ -80,7 +84,7 @@ export const HENTAI_CATEGORIES_CATALOG = [
     shortLabel: "Уран зөгнөл",
     emoji: "✨",
     subtitle: "Исекай, ид шид & домгийн ертөнц",
-    monogram: "FAN",
+    monogram: "ЗӨГ",
     accent: "#a78bfa",
     accentBg: "rgba(167, 139, 250, 0.16)",
     featuredInNav: true,
@@ -112,26 +116,26 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_harem",
     enLabel: "HAREM",
-    label: "Гарем",
+    label: "Гарем · Олон бүсгүй",
     shortLabel: "Гарем",
     emoji: "👑",
-    subtitle: "Олон охинтой цувралууд",
-    monogram: "HRM",
+    subtitle: "Олон бүсгүйтэй цувралууд",
+    monogram: "ГАР",
     accent: "#e879f9",
     accentBg: "rgba(232, 121, 249, 0.16)",
     featuredInNav: true,
     anilistTags: ["Female Harem", "Male Harem", "Mixed Gender Harem", "Harem"],
     tmdbGenreIds: [],
-    keywords: ["harem", "гарем", "олон охин"],
+    keywords: ["harem", "гарем", "олон охин", "олон бүсгүй"],
   },
   {
     id: "hentai_milf",
     enLabel: "MILF",
-    label: "Эгчмэд / MILF",
-    shortLabel: "MILF",
+    label: "Эгчмэд бүсгүй",
+    shortLabel: "Эгчмэд",
     emoji: "💋",
     subtitle: "Нас бие гүйцсэн бүсгүйчүүд",
-    monogram: "MLF",
+    monogram: "ЭГЧ",
     accent: "#fbbf24",
     accentBg: "rgba(245, 158, 11, 0.16)",
     featuredInNav: true,
@@ -150,25 +154,25 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_ntr",
     enLabel: "NTR",
-    label: "NTR",
-    shortLabel: "NTR",
+    label: "Урвалт · Хориотой",
+    shortLabel: "Урвалт",
     emoji: "🔥",
     subtitle: "Ээдрээтэй & хориотой харилцаа",
-    monogram: "NTR",
+    monogram: "УРВ",
     accent: "#ef4444",
     accentBg: "rgba(239, 68, 68, 0.16)",
     featuredInNav: true,
     anilistTags: ["Netorare", "Netorase", "Netori"],
     tmdbGenreIds: [],
-    keywords: ["ntr", "netorare", "netorase", "netori", "cuckold", "урвалт"],
+    keywords: ["ntr", "netorare", "netorase", "netori", "cuckold", "урвалт", "хориотой"],
   },
   {
     id: "hentai_3d",
     enLabel: "3D",
-    label: "3D / CG",
+    label: "3D анимэйшн",
     shortLabel: "3D",
     emoji: "🧊",
-    subtitle: "3D компьютер анимэйшн & CG",
+    subtitle: "3D компьютер график & анимэйшн",
     monogram: "3D",
     accent: "#2dd4bf",
     accentBg: "rgba(45, 212, 191, 0.15)",
@@ -180,11 +184,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_yuri",
     enLabel: "YURI",
-    label: "Юри",
+    label: "Юри · Бүсгүйчүүд",
     shortLabel: "Юри",
     emoji: "🌸",
-    subtitle: "Охид хоорондын романтик харилцаа",
-    monogram: "YUR",
+    subtitle: "Бүсгүйчүүд хоорондын романтик харилцаа",
+    monogram: "ЮРИ",
     accent: "#f472b6",
     accentBg: "rgba(244, 114, 182, 0.16)",
     featuredInNav: true,
@@ -197,11 +201,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_big_boobs",
     enLabel: "BIG BOOBS",
-    label: "Том хөхтэй (Oppai)",
-    shortLabel: "Big Boobs",
+    label: "Том цээжтэй",
+    shortLabel: "Том цээжтэй",
     emoji: "🍒",
-    subtitle: "Oppai & муруй галбиртай дүрүүд",
-    monogram: "BB",
+    subtitle: "Муруй галбиртай бүсгүйчүүд",
+    monogram: "ТОМ",
     accent: "#fb923c",
     accentBg: "rgba(251, 146, 60, 0.16)",
     anilistTags: ["Large Breasts"],
@@ -215,147 +219,148 @@ export const HENTAI_CATEGORIES_CATALOG = [
       "bakunyuu",
       "busty",
       "том хөх",
+      "том цээж",
     ],
   },
   {
     id: "hentai_creampie",
     enLabel: "CREAMPIE",
-    label: "Creampie",
-    shortLabel: "Creampie",
+    label: "Дотоод төгсгөл",
+    shortLabel: "Дотоод төгсгөл",
     emoji: "💦",
-    subtitle: "Nakadashi / Creampie сэдэвт",
-    monogram: "CRM",
+    subtitle: "Дотно харилцааны дотоод төгсгөл сэдэвт",
+    monogram: "ДОТ",
     accent: "#f43f5e",
     accentBg: "rgba(244, 63, 94, 0.15)",
     anilistTags: ["Nakadashi"],
     tmdbGenreIds: [],
-    keywords: ["creampie", "nakadashi"],
+    keywords: ["creampie", "nakadashi", "дотоод төгсгөл"],
   },
   {
     id: "hentai_blowjob",
     enLabel: "BLOW JOB",
-    label: "Blow Job",
-    shortLabel: "Blow Job",
+    label: "Амны таашаал",
+    shortLabel: "Амны",
     emoji: "👄",
-    subtitle: "Орал / Fellatio хэсгүүдтэй",
-    monogram: "BJ",
+    subtitle: "Амны харилцаа түлхүү орсон бүтээлүүд",
+    monogram: "АМН",
     accent: "#ec4899",
     accentBg: "rgba(236, 72, 153, 0.15)",
     anilistTags: ["Fellatio", "Deepthroat", "Irrumatio", "Sixty-nine"],
     tmdbGenreIds: [],
-    keywords: ["blowjob", "blow job", "fellatio", "deepthroat", "oral"],
+    keywords: ["blowjob", "blow job", "fellatio", "deepthroat", "oral", "амны"],
   },
   {
     id: "hentai_boobjob",
     enLabel: "BOOB JOB",
-    label: "Boob Job (Paizuri)",
-    shortLabel: "Boob Job",
+    label: "Цээжний таашаал",
+    shortLabel: "Цээжний",
     emoji: "🎀",
-    subtitle: "Paizuri / Boob Job сэдэвт",
-    monogram: "PZ",
+    subtitle: "Цээжний харилцаа түлхүү орсон сэдэвт",
+    monogram: "ЦЭЭ",
     accent: "#f472b6",
     accentBg: "rgba(244, 114, 182, 0.15)",
     anilistTags: ["Boobjob"],
     tmdbGenreIds: [],
-    keywords: ["boobjob", "boob job", "paizuri", "titjob"],
+    keywords: ["boobjob", "boob job", "paizuri", "titjob", "цээжний"],
   },
   {
     id: "hentai_handjob",
     enLabel: "HAND JOB",
-    label: "Hand Job",
-    shortLabel: "Hand Job",
+    label: "Гарын таашаал",
+    shortLabel: "Гарын",
     emoji: "✋",
-    subtitle: "Hand Job хэсгүүдтэй",
-    monogram: "HJ",
+    subtitle: "Гарын харилцаа түлхүү орсон хэсэгтэй",
+    monogram: "ГАР",
     accent: "#fb7185",
     accentBg: "rgba(251, 113, 133, 0.15)",
     anilistTags: ["Handjob"],
     tmdbGenreIds: [],
-    keywords: ["handjob", "hand job", "tekoki"],
+    keywords: ["handjob", "hand job", "tekoki", "гарын"],
   },
   {
     id: "hentai_footjob",
     enLabel: "FOOT JOB",
-    label: "Foot Job",
-    shortLabel: "Foot Job",
+    label: "Хөлийн таашаал",
+    shortLabel: "Хөлийн",
     emoji: "🦶",
-    subtitle: "Ashikoki / Foot Job сэдэвт",
-    monogram: "FJ",
+    subtitle: "Хөлийн харилцаа түлхүү орсон сэдэвт",
+    monogram: "ХӨЛ",
     accent: "#f59e0b",
     accentBg: "rgba(245, 158, 11, 0.15)",
     anilistTags: ["Ashikoki", "Feet"],
     tmdbGenreIds: [],
-    keywords: ["footjob", "foot job", "ashikoki"],
+    keywords: ["footjob", "foot job", "ashikoki", "хөлийн"],
   },
   {
     id: "hentai_facial",
     enLabel: "FACIAL",
-    label: "Facial",
-    shortLabel: "Facial",
+    label: "Нүүрний төгсгөл",
+    shortLabel: "Нүүрний",
     emoji: "✨",
-    subtitle: "Facial хэсгүүдтэй",
-    monogram: "FAC",
+    subtitle: "Нүүрний төгсгөл бүхий хэсгүүдтэй",
+    monogram: "НҮҮ",
     accent: "#f43f5e",
     accentBg: "rgba(244, 63, 94, 0.15)",
     anilistTags: ["Facial"],
     tmdbGenreIds: [],
-    keywords: ["facial", "bukkake", "gokkun"],
+    keywords: ["facial", "bukkake", "gokkun", "нүүрний"],
   },
   {
     id: "hentai_anal",
     enLabel: "ANAL",
-    label: "Anal",
-    shortLabel: "Anal",
+    label: "Арын харилцаа",
+    shortLabel: "Арын",
     emoji: "🍑",
-    subtitle: "Анал сэдэвт бүтээлүүд",
-    monogram: "ANL",
+    subtitle: "Арын харилцаа сэдэвт бүтээлүүд",
+    monogram: "АРЫ",
     accent: "#e11d48",
     accentBg: "rgba(225, 29, 72, 0.15)",
     anilistTags: ["Anal Sex", "Double Penetration"],
     tmdbGenreIds: [],
-    keywords: ["anal", "anal sex", "анал"],
+    keywords: ["anal", "anal sex", "анал", "арын"],
   },
   {
     id: "hentai_ahegao",
     enLabel: "AHEGAO",
-    label: "Ahegao",
-    shortLabel: "Ahegao",
+    label: "Мансуурал · Илэрхийлэл",
+    shortLabel: "Мансуурал",
     emoji: "😵",
-    subtitle: "Ahegao илэрхийлэлтэй хэв маяг",
-    monogram: "AHE",
+    subtitle: "Хүчтэй сэтгэл хөдлөл, царайны илэрхийлэлтэй",
+    monogram: "МАН",
     accent: "#d946ef",
     accentBg: "rgba(217, 70, 239, 0.16)",
     anilistTags: ["Ahegao"],
     tmdbGenreIds: [],
-    keywords: ["ahegao", "ахегао"],
+    keywords: ["ahegao", "ахегао", "мансуурал"],
   },
   {
     id: "hentai_bdsm",
     enLabel: "BDSM",
-    label: "BDSM",
-    shortLabel: "BDSM",
+    label: "Ноёрхол · Захиргаа",
+    shortLabel: "Ноёрхол",
     emoji: "⛓️",
-    subtitle: "BDSM & ноёрхол сэдэвт",
-    monogram: "BDS",
+    subtitle: "Ноёрхол & захирагдах сэдэвт бүтээлүүд",
+    monogram: "НОЁ",
     accent: "#dc2626",
     accentBg: "rgba(220, 38, 38, 0.16)",
     anilistTags: ["Sadism", "Masochism", "Femdom", "Pet Play", "Human Pet"],
     tmdbGenreIds: [],
-    keywords: ["bdsm", "femdom", "dominatrix", "sadism", "masochism"],
+    keywords: ["bdsm", "femdom", "dominatrix", "sadism", "masochism", "ноёрхол"],
   },
   {
     id: "hentai_bondage",
     enLabel: "BONDAGE",
-    label: "Бондаж (Bondage)",
-    shortLabel: "Bondage",
+    label: "Хүлээс · Уяа",
+    shortLabel: "Хүлээс",
     emoji: "🪢",
-    subtitle: "Уяа, хүлээс & Bondage хэв маяг",
-    monogram: "BND",
+    subtitle: "Уяа, хүлээстэй сэдэвт хэв маяг",
+    monogram: "ХҮЛ",
     accent: "#b91c1c",
     accentBg: "rgba(185, 28, 28, 0.16)",
     anilistTags: ["Bondage"],
     tmdbGenreIds: [],
-    keywords: ["bondage", "shibari", "бондаж"],
+    keywords: ["bondage", "shibari", "бондаж", "хүлээс"],
   },
   {
     id: "hentai_censored",
@@ -364,7 +369,7 @@ export const HENTAI_CATEGORIES_CATALOG = [
     shortLabel: "Цензуртэй",
     emoji: "🎞️",
     subtitle: "Япон эх цензуртэй хувилбар",
-    monogram: "CEN",
+    monogram: "ЦЕН",
     accent: "#94a3b8",
     accentBg: "rgba(148, 163, 184, 0.15)",
     anilistTags: ["Censored"],
@@ -374,8 +379,8 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_hd",
     enLabel: "HD",
-    label: "HD / Blu-ray",
-    shortLabel: "HD",
+    label: "Өндөр чанар",
+    shortLabel: "Өндөр чанар",
     emoji: "💎",
     subtitle: "Өндөр нягтралтай 1080p / Blu-ray",
     monogram: "HD",
@@ -383,16 +388,16 @@ export const HENTAI_CATEGORIES_CATALOG = [
     accentBg: "rgba(56, 189, 248, 0.16)",
     anilistTags: [],
     tmdbGenreIds: [],
-    keywords: ["1080p", "2160p", "4k", "blu-ray", "bluray", "bdrip", "full hd"],
+    keywords: ["1080p", "2160p", "4k", "blu-ray", "bluray", "bdrip", "full hd", "өндөр чанар"],
   },
   {
     id: "hentai_comedy",
     enLabel: "COMEDY",
-    label: "Инээдэм (Comedy)",
+    label: "Инээдэм",
     shortLabel: "Инээдэм",
     emoji: "😂",
     subtitle: "Хөгжилтэй & хошин аястай",
-    monogram: "COM",
+    monogram: "ИНЭ",
     accent: "#facc15",
     accentBg: "rgba(250, 204, 21, 0.15)",
     anilistTags: ["Comedy", "Surreal Comedy"],
@@ -402,11 +407,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_plot",
     enLabel: "PLOT",
-    label: "Зохиолтой (Plot)",
-    shortLabel: "Plot",
+    label: "Зохиолтой",
+    shortLabel: "Зохиолтой",
     emoji: "📖",
     subtitle: "Хүчтэй үйл явдал, өрнөлтэй зохиол",
-    monogram: "PLT",
+    monogram: "ЗОХ",
     accent: "#60a5fa",
     accentBg: "rgba(96, 165, 250, 0.16)",
     anilistTags: ["Drama", "Mystery", "Psychological", "Thriller"],
@@ -416,11 +421,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_horror",
     enLabel: "HORROR",
-    label: "Аймшгийн (Horror)",
+    label: "Аймшгийн",
     shortLabel: "Аймшгийн",
     emoji: "👻",
     subtitle: "Харанхуй & аймшгийн уур амьсгал",
-    monogram: "HOR",
+    monogram: "АЙМ",
     accent: "#991b1b",
     accentBg: "rgba(153, 27, 27, 0.18)",
     anilistTags: ["Horror", "Body Horror", "Cosmic Horror", "Eco-Horror"],
@@ -430,39 +435,39 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_softcore",
     enLabel: "SOFTCORE",
-    label: "Зөөлөн / Ecchi",
-    shortLabel: "Softcore",
+    label: "Зөөлөн · Хөнгөн",
+    shortLabel: "Зөөлөн",
     emoji: "🫧",
-    subtitle: "Хөнгөн эротик & Ecchi хэв маяг",
-    monogram: "SFT",
+    subtitle: "Хөнгөн эротик & романтик хэв маяг",
+    monogram: "ЗӨӨ",
     accent: "#34d399",
     accentBg: "rgba(52, 211, 153, 0.15)",
     anilistTags: ["Ecchi"],
     tmdbGenreIds: [],
-    keywords: ["softcore", "ecchi", "borderline", "fanservice", "зөөлөн"],
+    keywords: ["softcore", "ecchi", "borderline", "fanservice", "зөөлөн", "хөнгөн"],
   },
   {
     id: "hentai_cosplay",
     enLabel: "COSPLAY",
-    label: "Косплей (Cosplay)",
-    shortLabel: "Косплей",
+    label: "Хувиргалт · Дүр",
+    shortLabel: "Хувиргалт",
     emoji: "🎭",
-    subtitle: "Дүрийн хувцас & косплей сэдэвт",
-    monogram: "COS",
+    subtitle: "Дүрийн хувцас & хувиргалттай сэдэв",
+    monogram: "ХУВ",
     accent: "#c084fc",
     accentBg: "rgba(192, 132, 252, 0.16)",
     anilistTags: ["Cosplay", "Shrine Maiden"],
     tmdbGenreIds: [],
-    keywords: ["cosplay", "bunny girl", "miko", "косплей"],
+    keywords: ["cosplay", "bunny girl", "miko", "косплей", "хувиргалт"],
   },
   {
     id: "hentai_maid",
     enLabel: "MAID",
-    label: "Үйлчлэгч (Maid)",
-    shortLabel: "Maid",
+    label: "Гэрийн үйлчлэгч",
+    shortLabel: "Үйлчлэгч",
     emoji: "🪶",
-    subtitle: "Гэрийн үйлчлэгч & Maid дүрүүд",
-    monogram: "MD",
+    subtitle: "Гэрийн үйлчлэгчийн дүрүүдтэй",
+    monogram: "ҮЙЛ",
     accent: "#818cf8",
     accentBg: "rgba(129, 140, 248, 0.16)",
     anilistTags: ["Maids"],
@@ -472,11 +477,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_nurse",
     enLabel: "NURSE",
-    label: "Сувилагч (Nurse)",
-    shortLabel: "Nurse",
+    label: "Сувилагч",
+    shortLabel: "Сувилагч",
     emoji: "🩺",
     subtitle: "Эмнэлэг & сувилагчийн дүрүүд",
-    monogram: "NRS",
+    monogram: "СУВ",
     accent: "#22d3ee",
     accentBg: "rgba(34, 211, 238, 0.15)",
     anilistTags: ["Nurse"],
@@ -486,11 +491,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_teacher",
     enLabel: "TEACHER",
-    label: "Багш (Teacher)",
+    label: "Багш",
     shortLabel: "Багш",
     emoji: "📚",
     subtitle: "Багш & насанд хүрэгчдийн дүрүүд",
-    monogram: "TCH",
+    monogram: "БАГ",
     accent: "#38bdf8",
     accentBg: "rgba(56, 189, 248, 0.15)",
     anilistTags: ["Teacher"],
@@ -501,10 +506,10 @@ export const HENTAI_CATEGORIES_CATALOG = [
     id: "hentai_swimsuit",
     enLabel: "SWIMSUIT",
     label: "Усны хувцас",
-    shortLabel: "Swimsuit",
+    shortLabel: "Усны хувцас",
     emoji: "👙",
-    subtitle: "Далайн эрэг, усан сан & бикини",
-    monogram: "SWM",
+    subtitle: "Далайн эрэг, усан сан & усны хувцастай",
+    monogram: "УСН",
     accent: "#0ea5e9",
     accentBg: "rgba(14, 165, 233, 0.16)",
     anilistTags: ["Swimming"],
@@ -523,24 +528,24 @@ export const HENTAI_CATEGORIES_CATALOG = [
     id: "hentai_glasses",
     enLabel: "GLASSES",
     label: "Нүдний шилтэй",
-    shortLabel: "Glasses",
+    shortLabel: "Шилтэй",
     emoji: "👓",
-    subtitle: "Нүдний шилтэй дүрүүд (Megane)",
-    monogram: "GLS",
+    subtitle: "Нүдний шилтэй дүрүүд",
+    monogram: "ШИЛ",
     accent: "#94a3b8",
     accentBg: "rgba(148, 163, 184, 0.16)",
     anilistTags: ["Glasses"],
     tmdbGenreIds: [],
-    keywords: ["glasses", "megane", "librarian", "нүдний шил"],
+    keywords: ["glasses", "megane", "librarian", "нүдний шил", "шилтэй"],
   },
   {
     id: "hentai_dark_skin",
     enLabel: "DARK SKIN",
-    label: "Бор арьст (Gyaru)",
-    shortLabel: "Dark Skin",
+    label: "Бор арьст",
+    shortLabel: "Бор арьст",
     emoji: "☀️",
-    subtitle: "Бор арьст & Gyaru дүрүүд",
-    monogram: "DRK",
+    subtitle: "Бор арьст & наранд борлосон дүрүүд",
+    monogram: "БОР",
     accent: "#d97706",
     accentBg: "rgba(217, 119, 6, 0.16)",
     anilistTags: ["Tanned Skin", "Gyaru"],
@@ -550,11 +555,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_nekomimi",
     enLabel: "NEKOMIMI",
-    label: "Мууран чихт (Nekomimi)",
-    shortLabel: "Nekomimi",
+    label: "Мууран чихт",
+    shortLabel: "Мууран чихт",
     emoji: "🐱",
-    subtitle: "Мууран чихт & Kemonomimi дүрүүд",
-    monogram: "NEK",
+    subtitle: "Мууран чихт & амьтны чихтэй дүрүүд",
+    monogram: "МУУ",
     accent: "#f472b6",
     accentBg: "rgba(244, 114, 182, 0.16)",
     anilistTags: ["Nekomimi", "Kemonomimi"],
@@ -564,11 +569,11 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_monster",
     enLabel: "MONSTER",
-    label: "Мангас (Monster)",
-    shortLabel: "Monster",
+    label: "Мангас · Чөтгөр",
+    shortLabel: "Мангас",
     emoji: "👹",
-    subtitle: "Чөтгөр, вампир & мангас дүрүүд",
-    monogram: "MNS",
+    subtitle: "Чөтгөр, вампир & домгийн мангас дүрүүд",
+    monogram: "МАН",
     accent: "#7c3aed",
     accentBg: "rgba(124, 58, 237, 0.16)",
     anilistTags: [
@@ -590,85 +595,86 @@ export const HENTAI_CATEGORIES_CATALOG = [
       "orc",
       "oni",
       "мангас",
+      "чөтгөр",
     ],
   },
   {
     id: "hentai_tentacle",
     enLabel: "TENTACLE",
-    label: "Тентакл (Tentacle)",
-    shortLabel: "Tentacle",
+    label: "Тэмтрүүл",
+    shortLabel: "Тэмтрүүл",
     emoji: "🐙",
-    subtitle: "Тентакл & уран зөгнөлт мангас",
-    monogram: "TNT",
+    subtitle: "Тэмтрүүлт мангас & уран зөгнөлт сэдэв",
+    monogram: "ТЭМ",
     accent: "#9333ea",
     accentBg: "rgba(147, 51, 234, 0.16)",
     anilistTags: ["Tentacles"],
     tmdbGenreIds: [],
-    keywords: ["tentacle", "tentacles", "shokushu", "тентакл"],
+    keywords: ["tentacle", "tentacles", "shokushu", "тентакл", "тэмтрүүл"],
   },
   {
     id: "hentai_tsundere",
     enLabel: "TSUNDERE",
-    label: "Цүндэрэ (Tsundere)",
-    shortLabel: "Tsundere",
+    label: "Хүйтэн аашт",
+    shortLabel: "Хүйтэн аашт",
     emoji: "😤",
     subtitle: "Гаднаа ширүүн, дотроо зөөлөн дүрүүд",
-    monogram: "TSN",
+    monogram: "ААШ",
     accent: "#fb7185",
     accentBg: "rgba(251, 113, 133, 0.16)",
     anilistTags: ["Tsundere"],
     tmdbGenreIds: [],
-    keywords: ["tsundere", "цүндэрэ"],
+    keywords: ["tsundere", "цүндэрэ", "хүйтэн аашт"],
   },
   {
     id: "hentai_futanari",
     enLabel: "FUTANARI",
-    label: "Футанари (Futanari)",
-    shortLabel: "Futanari",
+    label: "Хос хүйст",
+    shortLabel: "Хос хүйст",
     emoji: "⚧️",
-    subtitle: "Футанари төрлийн бүтээлүүд",
-    monogram: "FUT",
+    subtitle: "Хос хүйсийн шинжтэй уран зөгнөлт дүрүүд",
+    monogram: "ХОС",
     accent: "#a855f7",
     accentBg: "rgba(168, 85, 247, 0.16)",
     anilistTags: ["Futanari"],
     tmdbGenreIds: [],
-    keywords: ["futanari", "futa", "футанари"],
+    keywords: ["futanari", "futa", "футанари", "хос хүйст"],
   },
   {
     id: "hentai_trap",
     enLabel: "TRAP",
-    label: "Trap / Crossdress",
-    shortLabel: "Trap",
+    label: "Хувцас солилт",
+    shortLabel: "Хувцас солилт",
     emoji: "🎀",
-    subtitle: "Crossdressing & Otokonoko дүрүүд",
-    monogram: "TRP",
+    subtitle: "Эмэгтэйлэг хувцасласан эрэгтэй дүрүүд",
+    monogram: "СОЛ",
     accent: "#ec4899",
     accentBg: "rgba(236, 72, 153, 0.15)",
     anilistTags: ["Crossdressing", "Femboy"],
     tmdbGenreIds: [],
-    keywords: ["trap", "crossdress", "crossdressing", "femboy", "otokonoko"],
+    keywords: ["trap", "crossdress", "crossdressing", "femboy", "otokonoko", "хувцас солилт"],
   },
   {
     id: "hentai_yaoi",
     enLabel: "YAOI",
-    label: "Яой (Yaoi)",
-    shortLabel: "Яой",
+    label: "Эрэгтэй хосын",
+    shortLabel: "Эрэгтэй хосын",
     emoji: "💙",
-    subtitle: "Boys' Love / Yaoi бүтээлүүд",
-    monogram: "YAO",
+    subtitle: "Эрэгтэй хосуудын харилцаа",
+    monogram: "ЭРХ",
     accent: "#3b82f6",
     accentBg: "rgba(59, 130, 246, 0.16)",
     anilistTags: ["Boys' Love"],
     tmdbGenreIds: [],
-    keywords: ["yaoi", "boys love", "bara", "яой"],
+    keywords: ["yaoi", "boys love", "bara", "яой", "эрэгтэй хосын"],
   },
   {
     id: "hentai_threesome",
     enLabel: "THREESOME",
-    label: "Гурвалсан (Threesome)",
-    shortLabel: "Threesome",
+    label: "Гурвалсан",
+    shortLabel: "Гурвалсан",
     emoji: "🔺",
-    subtitle: "Гурвалсан харилцаа (3P)",
+    subtitle: "Гурван оролцогчтой харилцаа",
     monogram: "3P",
     accent: "#f43f5e",
     accentBg: "rgba(244, 63, 94, 0.15)",
@@ -679,123 +685,123 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_orgy",
     enLabel: "ORGY",
-    label: "Олуулаа (Orgy)",
-    shortLabel: "Orgy",
+    label: "Бүлэг · Олуулаа",
+    shortLabel: "Олуулаа",
     emoji: "🎉",
     subtitle: "Олон оролцогчтой бүлэг хэсэг",
-    monogram: "ORG",
+    monogram: "ОЛУ",
     accent: "#e11d48",
     accentBg: "rgba(225, 29, 72, 0.15)",
     anilistTags: ["Group Sex", "Swapping"],
     tmdbGenreIds: [],
-    keywords: ["orgy", "group sex", "swapping", "rankou"],
+    keywords: ["orgy", "group sex", "swapping", "rankou", "олуулаа", "бүлэг"],
   },
   {
     id: "hentai_gangbang",
     enLabel: "GANGBANG",
-    label: "Gangbang",
-    shortLabel: "Gangbang",
+    label: "Олон эрийн",
+    shortLabel: "Олон эрийн",
     emoji: "🔥",
-    subtitle: "Олон оролцогчтой сэдэв",
-    monogram: "GB",
+    subtitle: "Олон эрэгтэй оролцсон сэдэв",
+    monogram: "ОЛЭ",
     accent: "#be123c",
     accentBg: "rgba(190, 18, 60, 0.16)",
     anilistTags: ["Gangbang"],
     tmdbGenreIds: [],
-    keywords: ["gangbang", "gang bang"],
+    keywords: ["gangbang", "gang bang", "олон эрийн"],
   },
   {
     id: "hentai_pov",
     enLabel: "POV",
-    label: "POV",
-    shortLabel: "POV",
+    label: "Нэгдүгээр бие",
+    shortLabel: "Нэгдүгээр бие",
     emoji: "👁️",
-    subtitle: "Нэгдүгээр биеийн өнцгөөс",
-    monogram: "POV",
+    subtitle: "Өөрийн нүдээр харж буй мэт өнцөг",
+    monogram: "1Б",
     accent: "#14b8a6",
     accentBg: "rgba(20, 184, 166, 0.15)",
     anilistTags: ["POV"],
     tmdbGenreIds: [],
-    keywords: ["pov", "first person", "point of view"],
+    keywords: ["pov", "first person", "point of view", "нэгдүгээр бие"],
   },
   {
     id: "hentai_filmed",
     enLabel: "FILMED",
-    label: "Бичлэгтэй (Filmed)",
-    shortLabel: "Filmed",
+    label: "Камерт бичигдсэн",
+    shortLabel: "Бичлэгтэй",
     emoji: "📹",
     subtitle: "Камер & бичлэг хийгдсэн сэдэвт",
-    monogram: "REC",
+    monogram: "БИЧ",
     accent: "#ef4444",
     accentBg: "rgba(239, 68, 68, 0.15)",
     anilistTags: ["Voyeur"],
     tmdbGenreIds: [],
-    keywords: ["filmed", "voyeur", "camera", "recording", "livestream"],
+    keywords: ["filmed", "voyeur", "camera", "recording", "livestream", "бичлэгтэй"],
   },
   {
     id: "hentai_public",
     enLabel: "PUBLIC SEX",
     label: "Олон нийтийн газар",
-    shortLabel: "Public",
+    shortLabel: "Гадаа орчин",
     emoji: "🌆",
     subtitle: "Гадаа болон олон нийтийн орчинд",
-    monogram: "PUB",
+    monogram: "ГАД",
     accent: "#f97316",
     accentBg: "rgba(249, 115, 22, 0.15)",
     anilistTags: ["Public Sex", "Exhibitionism"],
     tmdbGenreIds: [],
-    keywords: ["public sex", "exhibitionism", "outdoor", "train", "roshutsu"],
+    keywords: ["public sex", "exhibitionism", "outdoor", "train", "roshutsu", "гадаа", "олон нийтийн"],
   },
   {
     id: "hentai_masturbation",
     enLabel: "MASTURBATION",
-    label: "Соло (Masturbation)",
-    shortLabel: "Masturbation",
+    label: "Ганцаарчилсан",
+    shortLabel: "Ганцаарчилсан",
     emoji: "💫",
     subtitle: "Соло & өөрийгөө таашаах хэсэгтэй",
-    monogram: "SOL",
+    monogram: "ГАН",
     accent: "#ec4899",
     accentBg: "rgba(236, 72, 153, 0.15)",
     anilistTags: ["Masturbation", "Fingering", "Squirting"],
     tmdbGenreIds: [],
-    keywords: ["masturbation", "solo", "fingering", "onani"],
+    keywords: ["masturbation", "solo", "fingering", "onani", "ганцаарчилсан"],
   },
   {
     id: "hentai_toys",
     enLabel: "TOYS",
-    label: "Тоглоом (Toys)",
-    shortLabel: "Toys",
+    label: "Хэрэгсэлтэй",
+    shortLabel: "Хэрэгсэлтэй",
     emoji: "🎀",
-    subtitle: "Насанд хүрэгчдийн хэрэгсэлтэй",
-    monogram: "TOY",
+    subtitle: "Насанд хүрэгчдийн хэрэгсэлтэй сэдэв",
+    monogram: "ХЭР",
     accent: "#d946ef",
     accentBg: "rgba(217, 70, 239, 0.15)",
     anilistTags: ["Sex Toys", "Strap-on"],
     tmdbGenreIds: [],
-    keywords: ["sex toys", "vibrator", "dildo", "strap-on", "toys"],
+    keywords: ["sex toys", "vibrator", "dildo", "strap-on", "toys", "хэрэгсэлтэй"],
   },
   {
     id: "hentai_lactation",
     enLabel: "LACTATION",
-    label: "Lactation",
-    shortLabel: "Lactation",
+    label: "Хөхний сүүт",
+    shortLabel: "Сүүт",
     emoji: "🥛",
-    subtitle: "Lactation сэдэвт бүтээлүүд",
-    monogram: "LAC",
+    subtitle: "Хөхний сүүний сэдэвт бүтээлүүд",
+    monogram: "СҮҮ",
     accent: "#e2e8f0",
     accentBg: "rgba(226, 232, 240, 0.15)",
     anilistTags: ["Lactation"],
     tmdbGenreIds: [],
-    keywords: ["lactation", "breast milk", "bonyuu"],
+    keywords: ["lactation", "breast milk", "bonyuu", "сүүт"],
   },
   {
     id: "hentai_pregnant",
     enLabel: "PREGNANT",
-    label: "Жирэмсэн (Pregnant)",
-    shortLabel: "Pregnant",
+    label: "Жирэмсэн",
+    shortLabel: "Жирэмсэн",
     emoji: "🤰",
     subtitle: "Жирэмсэн дүртэй сэдэв",
-    monogram: "PRG",
+    monogram: "ЖИР",
     accent: "#f59e0b",
     accentBg: "rgba(245, 158, 11, 0.15)",
     anilistTags: ["Pregnant", "Male Pregnancy"],
@@ -805,39 +811,39 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_inflation",
     enLabel: "INFLATION",
-    label: "Inflation",
-    shortLabel: "Inflation",
+    label: "Томролт · Хэтрүүлэг",
+    shortLabel: "Томролт",
     emoji: "🎈",
-    subtitle: "Inflation / Hyper сэдэвт",
-    monogram: "INF",
+    subtitle: "Уран зөгнөлт томролтын хэв маяг",
+    monogram: "ТОМ",
     accent: "#a78bfa",
     accentBg: "rgba(167, 139, 250, 0.15)",
     anilistTags: ["Cumflation"],
     tmdbGenreIds: [],
-    keywords: ["inflation", "cumflation", "stomach bulge"],
+    keywords: ["inflation", "cumflation", "stomach bulge", "томролт"],
   },
   {
     id: "hentai_rimjob",
     enLabel: "RIMJOB",
-    label: "Rimjob",
-    shortLabel: "Rimjob",
+    label: "Арын энхрийлэл",
+    shortLabel: "Арын энхрийлэл",
     emoji: "👅",
-    subtitle: "Rimjob хэсгүүдтэй",
-    monogram: "RIM",
+    subtitle: "Арын амны энхрийлэл бүхий хэсэгтэй",
+    monogram: "ЭНХ",
     accent: "#f43f5e",
     accentBg: "rgba(244, 63, 94, 0.15)",
     anilistTags: ["Rimjob"],
     tmdbGenreIds: [],
-    keywords: ["rimjob", "rim job", "anilingus"],
+    keywords: ["rimjob", "rim job", "anilingus", "арын энхрийлэл"],
   },
   {
     id: "hentai_virgin",
     enLabel: "VIRGIN",
-    label: "Анхны (Virgin)",
-    shortLabel: "Virgin",
+    label: "Анхны туршлага",
+    shortLabel: "Анхны",
     emoji: "🌷",
-    subtitle: "Анхны туршлага сэдэвт",
-    monogram: "VRG",
+    subtitle: "Анхны туршлага сэдэвт бүтээлүүд",
+    monogram: "АНХ",
     accent: "#fb7185",
     accentBg: "rgba(251, 113, 133, 0.15)",
     anilistTags: ["Virginity", "Defloration"],
@@ -847,18 +853,179 @@ export const HENTAI_CATEGORIES_CATALOG = [
   {
     id: "hentai_xray",
     enLabel: "X-RAY",
-    label: "X-Ray",
-    shortLabel: "X-Ray",
+    label: "Дотоод харагдац",
+    shortLabel: "Дотоод зураглал",
     emoji: "🩻",
-    subtitle: "X-Ray харагдацтай хэв маяг",
-    monogram: "XR",
+    subtitle: "Дотоод харагдацтай дүрслэл",
+    monogram: "ЗУР",
     accent: "#38bdf8",
     accentBg: "rgba(56, 189, 248, 0.15)",
     anilistTags: ["Cervix Penetration"],
     tmdbGenreIds: [],
-    keywords: ["x-ray", "xray", "cross-section", "internal view"],
+    keywords: ["x-ray", "xray", "cross-section", "internal view", "дотоод харагдац"],
   },
 ];
+
+// Immutable snapshot of built-in default Mongolian translations for every category
+export const DEFAULT_HENTAI_CATEGORY_LABELS = Object.freeze(
+  Object.fromEntries(
+    HENTAI_CATEGORIES_CATALOG.map((cat) => [
+      cat.id,
+      Object.freeze({
+        label: cat.label,
+        shortLabel: cat.shortLabel,
+        subtitle: cat.subtitle,
+      }),
+    ]),
+  ),
+);
+
+let _customCategoryLabelOverrides = {};
+
+function sanitizeCategoryLabelOverrides(raw) {
+  const clean = {};
+  if (!raw || typeof raw !== "object") return clean;
+  for (const [catId, entry] of Object.entries(raw)) {
+    const def = DEFAULT_HENTAI_CATEGORY_LABELS[catId];
+    if (!def || !entry || typeof entry !== "object") continue;
+    const label =
+      typeof entry.label === "string" ? entry.label.trim() : "";
+    const shortLabel =
+      typeof entry.shortLabel === "string" ? entry.shortLabel.trim() : "";
+    const subtitle =
+      typeof entry.subtitle === "string" ? entry.subtitle.trim() : "";
+    const patch = {};
+    if (label && label !== def.label) patch.label = label;
+    if (shortLabel && shortLabel !== def.shortLabel) patch.shortLabel = shortLabel;
+    if (subtitle && subtitle !== def.subtitle) patch.subtitle = subtitle;
+    if (Object.keys(patch).length > 0) {
+      clean[catId] = patch;
+    }
+  }
+  return clean;
+}
+
+export function getDefaultHentaiCategoryLabels() {
+  return DEFAULT_HENTAI_CATEGORY_LABELS;
+}
+
+export function getHentaiCategoryLabelOverrides() {
+  return { ..._customCategoryLabelOverrides };
+}
+
+export function applyHentaiCategoryLabelOverrides(
+  overrides = {},
+  { persistLocal = true, emit = true } = {},
+) {
+  const clean = sanitizeCategoryLabelOverrides(overrides);
+  _customCategoryLabelOverrides = clean;
+
+  for (const cat of HENTAI_CATEGORIES_CATALOG) {
+    const def = DEFAULT_HENTAI_CATEGORY_LABELS[cat.id];
+    const custom = clean[cat.id];
+    cat.label = custom?.label || def.label;
+    cat.shortLabel = custom?.shortLabel || custom?.label || def.shortLabel;
+    cat.subtitle = custom?.subtitle || def.subtitle;
+  }
+
+  if (persistLocal) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        if (Object.keys(clean).length > 0) {
+          localStorage.setItem(
+            HENTAI_CATEGORY_LABELS_STORAGE_KEY,
+            JSON.stringify(clean),
+          );
+        } else {
+          localStorage.removeItem(HENTAI_CATEGORY_LABELS_STORAGE_KEY);
+        }
+      }
+    } catch {}
+  }
+
+  if (emit && typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("streambert:hentai-categories-changed", {
+        detail: clean,
+      }),
+    );
+  }
+
+  return clean;
+}
+
+export async function saveHentaiCategoryLabelOverrides(overrides = {}) {
+  const clean = applyHentaiCategoryLabelOverrides(overrides, {
+    persistLocal: true,
+    emit: true,
+  });
+
+  let synced = false;
+  let errorMsg = null;
+  try {
+    const sb = getSupabase();
+    if (sb) {
+      const { error } = await sb.from("streambert_app_config").upsert(
+        {
+          config_key: SUPABASE_CATEGORY_LABELS_CONFIG_KEY,
+          config_value: clean,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "config_key" },
+      );
+      if (error) {
+        errorMsg = error.message || String(error);
+      } else {
+        synced = true;
+      }
+    }
+  } catch (err) {
+    errorMsg = err?.message || String(err);
+  }
+
+  return { ok: true, overrides: clean, synced, error: errorMsg };
+}
+
+export async function syncHentaiCategoryLabelsFromSupabase() {
+  try {
+    const sb = getSupabase();
+    if (!sb) return getHentaiCategoryLabelOverrides();
+    const { data, error } = await sb
+      .from("streambert_app_config")
+      .select("config_value")
+      .eq("config_key", SUPABASE_CATEGORY_LABELS_CONFIG_KEY)
+      .maybeSingle();
+    if (!error && data?.config_value && typeof data.config_value === "object") {
+      return applyHentaiCategoryLabelOverrides(data.config_value, {
+        persistLocal: true,
+        emit: true,
+      });
+    }
+  } catch {}
+  return getHentaiCategoryLabelOverrides();
+}
+
+export async function resetHentaiCategoryLabelOverrides(catId = null) {
+  if (!catId) {
+    return saveHentaiCategoryLabelOverrides({});
+  }
+  const next = { ..._customCategoryLabelOverrides };
+  delete next[catId];
+  return saveHentaiCategoryLabelOverrides(next);
+}
+
+// Hydrate any locally saved admin overrides immediately on startup
+try {
+  if (typeof localStorage !== "undefined") {
+    const rawSaved = localStorage.getItem(HENTAI_CATEGORY_LABELS_STORAGE_KEY);
+    if (rawSaved) {
+      applyHentaiCategoryLabelOverrides(JSON.parse(rawSaved), {
+        persistLocal: false,
+        emit: false,
+      });
+    }
+  }
+} catch {}
 
 // Fast lookup maps built once
 const _anilistTagToCatIds = new Map();

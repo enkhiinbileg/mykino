@@ -31,6 +31,10 @@ import {
   getAdminItem,
   getHentaiGenreById,
   classifyHentaiCategoriesFromSignals,
+  applyHentaiCategoryLabelOverrides,
+  resetHentaiCategoryLabelOverrides,
+  getDefaultHentaiCategoryLabels,
+  getHentaiCategoryLabelOverrides,
   buildAdminCatalogMap,
   isCatalogItemHidden,
   isItemInAdminCatalog,
@@ -1150,6 +1154,7 @@ describe("release year filtering helpers", () => {
     expect(ADMIN_CATEGORIES.some((c) => c.id === "hentai_creampie")).toBe(true);
     expect(normalizeSiteCategory("hentai_maid")).toBe("hentai_maid");
     expect(normalizeSiteCategory("categories")).toBe("categories");
+    expect(normalizeSiteCategory("catalog")).toBe("catalog");
     expect(normalizeSiteCategory("hentai_romance")).toBe("hentai_vanilla");
     expect(getHentaiGenreById("hentai_romance")?.id).toBe("hentai_vanilla");
     expect(normalizeSiteCategory("hentai_school")).toBe("all");
@@ -2668,5 +2673,45 @@ describe("classifyHentaiCategoriesFromSignals — automatic Hentai category sort
         "hentai_swimsuit",
       ]),
     );
+  });
+
+  it("applies, persists, syncs derived admin lists, and resets custom Mongolian category translations", async () => {
+    const defaults = getDefaultHentaiCategoryLabels();
+    const defaultCreampie = defaults.hentai_creampie;
+
+    applyHentaiCategoryLabelOverrides({
+      hentai_creampie: {
+        shortLabel: "Миний орчуулга",
+        label: "Миний бүтэн орчуулга",
+        subtitle: "Шинэ тайлбар",
+      },
+    });
+
+    expect(getHentaiGenreById("hentai_creampie")?.shortLabel).toBe(
+      "Миний орчуулга",
+    );
+    expect(getHentaiGenreById("hentai_creampie")?.label).toBe(
+      "Миний бүтэн орчуулга",
+    );
+    expect(getHentaiGenreById("hentai_creampie")?.subtitle).toBe(
+      "Шинэ тайлбар",
+    );
+    expect(
+      ADMIN_CATEGORIES.find((c) => c.id === "hentai_creampie")?.label,
+    ).toContain("Миний бүтэн орчуулга");
+    expect(getHentaiCategoryLabelOverrides().hentai_creampie).toEqual({
+      shortLabel: "Миний орчуулга",
+      label: "Миний бүтэн орчуулга",
+      subtitle: "Шинэ тайлбар",
+    });
+
+    await resetHentaiCategoryLabelOverrides("hentai_creampie");
+    expect(getHentaiGenreById("hentai_creampie")?.shortLabel).toBe(
+      defaultCreampie.shortLabel,
+    );
+    expect(getHentaiGenreById("hentai_creampie")?.label).toBe(
+      defaultCreampie.label,
+    );
+    expect(getHentaiCategoryLabelOverrides().hentai_creampie).toBeUndefined();
   });
 });

@@ -194,6 +194,33 @@ const CATEGORY_META = {
   },
 };
 
+function syncSheetDerivedCategoryLabels() {
+  const byId = new Map(HENTAI_GENRES.map((g) => [g.id, g]));
+  for (const item of HENTAI_NAV_CATEGORIES) {
+    const g = byId.get(item.id);
+    if (g) item.label = g.shortLabel;
+  }
+  for (const item of ALL_HENTAI_SHEET_CATEGORIES) {
+    const g = byId.get(item.id);
+    if (g) {
+      item.label = g.label;
+      item.shortLabel = g.shortLabel;
+    }
+  }
+  for (const g of HENTAI_GENRES) {
+    if (CATEGORY_META[g.id]) {
+      CATEGORY_META[g.id].subtitle = g.subtitle;
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "streambert:hentai-categories-changed",
+    syncSheetDerivedCategoryLabels,
+  );
+}
+
 function scrollMainToTop() {
   if (typeof document === "undefined") return;
   const mainEl = document.querySelector(".main");
@@ -339,6 +366,36 @@ export function CategoryBottomSheet({
     categoryCounts ? categoryCounts : computeCatalogCategoryCounts(),
   );
   const [sheetQuery, setSheetQuery] = useState("");
+  const [, setLabelsTick] = useState(0);
+
+  useEffect(() => {
+    const syncLabels = () => {
+      const byId = new Map(HENTAI_GENRES.map((g) => [g.id, g]));
+      for (const item of HENTAI_NAV_CATEGORIES) {
+        const g = byId.get(item.id);
+        if (g) item.label = g.shortLabel;
+      }
+      for (const item of ALL_HENTAI_SHEET_CATEGORIES) {
+        const g = byId.get(item.id);
+        if (g) {
+          item.label = g.label;
+          item.shortLabel = g.shortLabel;
+        }
+      }
+      for (const g of HENTAI_GENRES) {
+        if (CATEGORY_META[g.id]) {
+          CATEGORY_META[g.id].subtitle = g.subtitle;
+        }
+      }
+      setLabelsTick((t) => t + 1);
+    };
+    window.addEventListener("streambert:hentai-categories-changed", syncLabels);
+    return () =>
+      window.removeEventListener(
+        "streambert:hentai-categories-changed",
+        syncLabels,
+      );
+  }, []);
 
   useEffect(() => {
     if (!open) setSheetQuery("");
@@ -412,7 +469,7 @@ export function CategoryBottomSheet({
           <input
             type="search"
             className="kat-cat-sheet-search"
-            placeholder="Ангилал хайх (Maid, NTR, 3D...)"
+            placeholder="Ангилал хайх (Цензургүй, Үйлчлэгч, Урвалт...)"
             value={sheetQuery}
             onChange={(e) => setSheetQuery(e.target.value)}
             aria-label="Хентай ангилал хайх"

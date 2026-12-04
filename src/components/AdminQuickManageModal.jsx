@@ -556,8 +556,8 @@ export default function AdminQuickManageModal({
           .slice(0, 5)
           .map(
             (id) =>
-              getHentaiGenreById(id)?.enLabel ||
               getHentaiGenreById(id)?.shortLabel ||
+              getHentaiGenreById(id)?.label ||
               id,
           )
           .join(", ");

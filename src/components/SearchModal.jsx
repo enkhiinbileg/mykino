@@ -160,8 +160,11 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
   useEffect(() => {
     const sync = () => setCatalogTick((t) => t + 1);
     window.addEventListener("streambert:admin-catalog-changed", sync);
-    return () =>
+    window.addEventListener("streambert:hentai-categories-changed", sync);
+    return () => {
       window.removeEventListener("streambert:admin-catalog-changed", sync);
+      window.removeEventListener("streambert:hentai-categories-changed", sync);
+    };
   }, []);
 
   useEffect(() => {
@@ -321,7 +324,7 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
               className="search-input"
               placeholder={
                 hentaiOnly
-                  ? "Хентай нэр эсвэл төрөл (Uncensored, Maid, NTR, 3D...) хайх..."
+                  ? "Хентай нэр эсвэл төрөл (Цензургүй, Үйлчлэгч, Урвалт...) хайх..."
                   : "Кино, цуврал, драма, анимэ хайх..."
               }
               value={query}
@@ -542,7 +545,7 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                     type="button"
                     className="search-discovery-chip"
                     onClick={() => {
-                      setQuery(g.enLabel || g.shortLabel);
+                      setQuery(g.shortLabel || g.label);
                       inputRef.current?.focus();
                     }}
                   >

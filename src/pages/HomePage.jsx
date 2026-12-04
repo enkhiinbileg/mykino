@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import MediaCard from "../components/MediaCard";
 import TrendingCarousel from "../components/TrendingCarousel";
 import {
@@ -68,12 +68,7 @@ function getRecentHistoryItems(history, count = 5) {
 
 function formatHentaiGenreHeading(genre) {
   if (!genre) return "";
-  const en = String(genre.enLabel || "").trim();
-  const mn = String(genre.label || "").trim();
-  if (!en) return mn;
-  if (!mn || en.toLowerCase() === mn.toLowerCase()) return en;
-  if (mn.toLowerCase().includes(`(${en.toLowerCase()})`)) return mn;
-  return `${en} · ${mn}`;
+  return String(genre.label || genre.shortLabel || "").trim();
 }
 
 export default function HomePage({
@@ -134,13 +129,43 @@ export default function HomePage({
       window.removeEventListener("streambert:mongol-subs-changed", syncSubs);
   }, []);
 
-  const [, setMetaTick] = useState(0);
+  const [metaTick, setMetaTick] = useState(0);
+  const genreRailRef = useRef(null);
+  const [genreRailEdges, setGenreRailEdges] = useState({
+    left: false,
+    right: false,
+  });
+
+  const syncGenreRailEdges = useCallback(() => {
+    const el = genreRailRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextLeft = el.scrollLeft > 4;
+    const nextRight = maxScroll > 4 && el.scrollLeft < maxScroll - 4;
+    setGenreRailEdges((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
+
+  const scrollGenreRailBy = useCallback((dir) => {
+    const el = genreRailRef.current;
+    if (!el) return;
+    const step = Math.max(240, Math.round((el.clientWidth || 360) * 0.65));
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: dir * step, behavior: "smooth" });
+    } else {
+      el.scrollLeft += dir * step;
+    }
+  }, []);
 
   useEffect(() => {
     const syncAdmin = () => setAdminItems(getPublicAdminCatalog());
     const syncMeta = () => setMetaTick((n) => n + 1);
     window.addEventListener("streambert:admin-catalog-changed", syncAdmin);
     window.addEventListener("streambert:media-meta-changed", syncMeta);
+    window.addEventListener("streambert:hentai-categories-changed", syncMeta);
     if (!hasCompletedInitialCatalogSync() && isSupabaseReady()) {
       ensureAdminCatalogSynced().finally(() => {
         setAdminItems(getPublicAdminCatalog());
@@ -152,6 +177,10 @@ export default function HomePage({
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", syncAdmin);
       window.removeEventListener("streambert:media-meta-changed", syncMeta);
+      window.removeEventListener(
+        "streambert:hentai-categories-changed",
+        syncMeta,
+      );
     };
   }, []);
 
@@ -418,6 +447,7 @@ export default function HomePage({
   }, [adminHentaiItems]);
 
   const isCategoriesView = hentaiOnly && activeCategory === "categories";
+  const isCatalogAllView = hentaiOnly && activeCategory === "catalog";
 
   const orderedRailGenres = useMemo(() => {
     const populated = HENTAI_GENRES.filter(
@@ -438,6 +468,48 @@ export default function HomePage({
     populated.forEach(push);
     return out.slice(0, 14);
   }, [hentaiGenreItemsMap, activeHentaiGenre]);
+
+  useEffect(() => {
+    const el = genreRailRef.current;
+    if (!el) return undefined;
+    syncGenreRailEdges();
+    const rafId =
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(syncGenreRailEdges)
+        : null;
+    const handleWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const atStart = el.scrollLeft <= 0 && e.deltaY < 0;
+      const atEnd =
+        el.scrollLeft >= el.scrollWidth - el.clientWidth - 1 && e.deltaY > 0;
+      if (atStart || atEnd) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("resize", syncGenreRailEdges, { passive: true });
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncGenreRailEdges);
+      ro.observe(el);
+    }
+    return () => {
+      if (rafId != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      el.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("resize", syncGenreRailEdges);
+      ro?.disconnect();
+    };
+  }, [
+    syncGenreRailEdges,
+    orderedRailGenres.length,
+    activeCategory,
+    metaTick,
+    isLoading,
+    isCategoriesView,
+  ]);
 
   const orderedHomeRowGenres = useMemo(() => {
     return HENTAI_GENRES.filter(
@@ -482,7 +554,7 @@ export default function HomePage({
         (hentaiGenreItemsMap.get(a.id) || []).length,
     );
     empty.sort((a, b) =>
-      (a.enLabel || a.label).localeCompare(b.enLabel || b.label),
+      (a.label || a.shortLabel).localeCompare(b.label || b.shortLabel, "mn"),
     );
     return { populatedVisualGenres: populated, emptyVisualGenres: empty };
   }, [hentaiGenreItemsMap, catGridQuery]);
@@ -551,7 +623,7 @@ export default function HomePage({
     if (adminItems.length === 0) return [];
 
     if (hentaiOnly) {
-      if (isCategoriesView || activeHentaiGenre) return [];
+      if (isCategoriesView || isCatalogAllView || activeHentaiGenre) return [];
       const seen = new Set();
       const slides = [];
       const pushSlide = (item) => {
@@ -612,6 +684,7 @@ export default function HomePage({
     showHentaiGate,
     hentaiOnly,
     isCategoriesView,
+    isCatalogAllView,
     activeHentaiGenre,
     hentaiFeaturedItems,
     adminItems,
@@ -886,7 +959,7 @@ export default function HomePage({
       )}
 
       {/* ── Hero Banner (Only Site-Added Titles) ── */}
-      {!isLoading && !isCategoriesView && hero && (() => {
+      {!isLoading && !isCategoriesView && !isCatalogAllView && hero && (() => {
         const heroMt =
           hero.media_type === "tv" || (!hero.media_type && hero.first_air_date)
             ? "tv"
@@ -929,7 +1002,9 @@ export default function HomePage({
             <div className="hero-gradient" />
             <div className="hero-content-wrap">
               <div className="hero-content">
-                <div className="hero-type">{heroTypeLabel}</div>
+                {!hentaiOnly && heroTypeLabel && (
+                  <div className="hero-type">{heroTypeLabel}</div>
+                )}
                 <h1 className="hero-title">{heroDisplayTitle}</h1>
                 <div className="hero-meta">
                   {hero.vote_average > 0 && (
@@ -1092,14 +1167,26 @@ export default function HomePage({
               </div>
             </div>
 
-            <input
-              type="search"
-              className="kat-visual-cat-search"
-              placeholder="Ангилал хайх (Maid, NTR, 3D, Creampie...)"
-              value={catGridQuery}
-              onChange={(e) => setCatGridQuery(e.target.value)}
-              aria-label="Ангилал хайх"
-            />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() => onOpenAdmin({ initialTab: "categories" })}
+                  title="Ангиллын Монгол нэр & орчуулга засах"
+                >
+                  ✏️ Нэр засах
+                </button>
+              )}
+              <input
+                type="search"
+                className="kat-visual-cat-search"
+                placeholder="Ангилал хайх (Цензургүй, Үйлчлэгч, Урвалт...)"
+                value={catGridQuery}
+                onChange={(e) => setCatGridQuery(e.target.value)}
+                aria-label="Ангилал хайх"
+              />
+            </div>
           </div>
 
           {onOpenAdmin && hentaiUncategorizedItems.length > 0 && (
@@ -1168,7 +1255,7 @@ export default function HomePage({
                       {coverSrc ? (
                         <img
                           src={coverSrc}
-                          alt={genre.enLabel || genre.label}
+                          alt={genre.label}
                           loading="lazy"
                         />
                       ) : (
@@ -1199,9 +1286,11 @@ export default function HomePage({
                       </div>
 
                       <div className="kat-visual-cat-en">
-                        {genre.enLabel || genre.shortLabel}
+                        {genre.shortLabel || genre.label}
                       </div>
-                      <div className="kat-visual-cat-mn">{genre.label}</div>
+                      {genre.label !== genre.shortLabel && (
+                        <div className="kat-visual-cat-mn">{genre.label}</div>
+                      )}
                       <div className="kat-visual-cat-sub">{genre.subtitle}</div>
 
                       <div className="kat-visual-cat-footer">
@@ -1241,9 +1330,8 @@ export default function HomePage({
                     title={genre.subtitle}
                   >
                     <span className="kat-empty-cat-pill-en">
-                      {genre.enLabel || genre.shortLabel}
+                      {genre.label}
                     </span>
-                    <span className="kat-empty-cat-pill-mn">{genre.label}</span>
                   </button>
                 ))}
               </div>
@@ -1298,7 +1386,7 @@ export default function HomePage({
                       background: activeHentaiGenre.accentBg,
                     }}
                   >
-                    {activeHentaiGenre.enLabel || activeHentaiGenre.shortLabel}
+                    {activeHentaiGenre.emoji} 18+
                   </span>
                   <span>{activeHentaiGenre.label}</span>
                 </h1>
@@ -1318,56 +1406,90 @@ export default function HomePage({
           )}
 
           <div className="kat-genre-bar-wrap" role="region" aria-label="Хентай төрлүүд">
-            <div className="kat-genre-bar-rail" role="tablist" aria-label="Хентай жанр">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === "all"}
-                className={`kat-genre-pill${activeCategory === "all" ? " active" : ""}`}
-                onClick={() => onSelectCategory?.("all")}
+            <div
+              className={`kat-genre-rail-shell${genreRailEdges.left ? " has-left" : ""}${genreRailEdges.right ? " has-right" : ""}`}
+            >
+              {genreRailEdges.left && (
+                <button
+                  type="button"
+                  className="kat-genre-rail-arrow kat-genre-rail-arrow--left"
+                  onClick={() => scrollGenreRailBy(-1)}
+                  aria-label="Зүүн тийш гүйлгэх"
+                  title="Өмнөх ангиллууд"
+                >
+                  <ChevronLeftIcon size={15} />
+                </button>
+              )}
+              <div
+                ref={genreRailRef}
+                className="kat-genre-bar-rail"
+                role="tablist"
+                aria-label="Хентай жанр"
+                onScroll={syncGenreRailEdges}
               >
-                <span>Бүгд</span>
-                {adminHentaiItems.length > 0 && (
-                  <span className="kat-genre-pill-count">
-                    {adminHentaiItems.length}
-                  </span>
-                )}
-              </button>
-              {orderedRailGenres.map((genre) => {
-                const count = (hentaiGenreItemsMap.get(genre.id) || []).length;
-                const isActive = activeCategory === genre.id;
-                return (
-                  <button
-                    key={genre.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    className={`kat-genre-pill${isActive ? " active" : ""}`}
-                    style={
-                      isActive
-                        ? {
-                            borderColor: genre.accent,
-                            background: genre.accentBg,
-                            color: "#fff",
-                          }
-                        : undefined
-                    }
-                    onClick={() => onSelectCategory?.(genre.id)}
-                  >
-                    <span>{genre.shortLabel || genre.label}</span>
-                    {count > 0 && (
-                      <span className="kat-genre-pill-count">{count}</span>
-                    )}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="kat-genre-pill kat-genre-pill--all-jump"
-                onClick={() => onSelectCategory?.("categories")}
-              >
-                Бүх ангилал →
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCategory === "all" || isCatalogAllView}
+                  className={`kat-genre-pill${activeCategory === "all" || isCatalogAllView ? " active" : ""}`}
+                  onClick={() =>
+                    onSelectCategory?.(isCatalogAllView ? "catalog" : "all")
+                  }
+                >
+                  <span>Бүгд</span>
+                  {adminHentaiItems.length > 0 && (
+                    <span className="kat-genre-pill-count">
+                      {adminHentaiItems.length}
+                    </span>
+                  )}
+                </button>
+                {orderedRailGenres.map((genre) => {
+                  const count = (hentaiGenreItemsMap.get(genre.id) || []).length;
+                  const isActive = activeCategory === genre.id;
+                  return (
+                    <button
+                      key={genre.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`kat-genre-pill${isActive ? " active" : ""}`}
+                      style={
+                        isActive
+                          ? {
+                              borderColor: genre.accent,
+                              background: genre.accentBg,
+                              color: "#fff",
+                            }
+                          : undefined
+                      }
+                      onClick={() => onSelectCategory?.(genre.id)}
+                    >
+                      <span>{genre.shortLabel || genre.label}</span>
+                      {count > 0 && (
+                        <span className="kat-genre-pill-count">{count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="kat-genre-pill kat-genre-pill--all-jump"
+                  onClick={() => onSelectCategory?.("categories")}
+                >
+                  Бүх ангилал →
+                </button>
+              </div>
+              {genreRailEdges.right && (
+                <button
+                  type="button"
+                  className="kat-genre-rail-arrow kat-genre-rail-arrow--right"
+                  onClick={() => scrollGenreRailBy(1)}
+                  aria-label="Баруун тийш гүйлгэх"
+                  title="Бусад ангиллууд"
+                >
+                  <ChevronRightIcon size={15} />
+                </button>
+              )}
             </div>
 
             {adminHentaiItems.length > 0 && (
@@ -1389,14 +1511,6 @@ export default function HomePage({
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  className={`kat-genre-filter-chip${onlyMongolSubs ? " active" : ""}`}
-                  onClick={() => setOnlyMongolSubs((v) => !v)}
-                  title="Зөвхөн Монгол хадмалтай хентай шүүх"
-                >
-                  MN Хадмал
-                </button>
                 {yearBuckets.years.length > 0 && (
                   <select
                     aria-label="Оноор шүүх"
@@ -1450,14 +1564,28 @@ export default function HomePage({
             )}
           </div>
 
-          {activeHentaiGenre ? (
+          {isCatalogAllView ? (
+            <TrendingCarousel
+              items={sortDisplayItems(filterSubItems(adminHentaiItems))}
+              title="Бүх Хентай"
+              onSelect={onSelect}
+              ratingsMap={enrichedRatingsMap}
+              watched={watched}
+              onMarkWatched={onMarkWatched}
+              onMarkUnwatched={onMarkUnwatched}
+              isSaved={isSaved}
+              onToggleSave={onToggleSave}
+              defaultExpanded={true}
+              hideHeader={true}
+            />
+          ) : activeHentaiGenre ? (
             <TrendingCarousel
               items={sortDisplayItems(
                 filterSubItems(
                   hentaiGenreItemsMap.get(activeHentaiGenre.id) || [],
                 ),
               )}
-              title={`${activeHentaiGenre.enLabel ? `${activeHentaiGenre.enLabel} · ` : ""}${activeHentaiGenre.label}`}
+              title={formatHentaiGenreHeading(activeHentaiGenre)}
               onSelect={onSelect}
               ratingsMap={enrichedRatingsMap}
               watched={watched}
@@ -1511,6 +1639,7 @@ export default function HomePage({
                   onMarkUnwatched={onMarkUnwatched}
                   isSaved={isSaved}
                   onToggleSave={onToggleSave}
+                  onExploreAll={() => onSelectCategory?.("catalog")}
                 />
               )}
 

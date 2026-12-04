@@ -23,6 +23,7 @@ import {
   splitCueToSpeakerTurns,
   getActiveSubtitleCues,
   buildSubtitleDisplayItems,
+  splitSubtitleSlots,
   parseIframePlayerMessage,
   parseClockInput,
   evaluateVidriftSubtitleState,
@@ -1443,40 +1444,62 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
     };
 
     try {
-      // 1. Inline "- A / - B" splits into 2 separate stacked pills
+      // 1. Inline "- A / - B" splits across TOP and BOTTOM of screen
       await renderAt(2.0);
-      let subBox = container.querySelector(".mn-sub-container");
-      let pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
-      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(pills).toHaveLength(2);
-      expect(pills[0].textContent).toBe("- Түр азнаарай.");
-      expect(pills[1].textContent).toBe("- Юу болов?");
+      let topBox = container.querySelector(".mn-sub-top-container");
+      let bottomBox = container.querySelector(".mn-sub-container");
+      expect(topBox).toBeTruthy();
+      expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "- Түр азнаарай.",
+      ]);
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "- Юу болов?",
+      ]);
 
-      // 2. Single speaker 2-line wrap renders as 1 pill (no --multi)
+      // 2. Single speaker 2-line wrap renders at BOTTOM only (no top slot)
       await renderAt(7.0);
-      subBox = container.querySelector(".mn-sub-container");
-      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
-      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(false);
-      expect(pills).toHaveLength(1);
-      expect(pills[0].textContent).toBe("Ганц хүний яриа\nхоёр дахь мөрөнд.");
+      topBox = container.querySelector(".mn-sub-top-container");
+      bottomBox = container.querySelector(".mn-sub-container");
+      expect(topBox).toBeNull();
+      expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(false);
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Ганц хүний яриа\nхоёр дахь мөрөнд.",
+      ]);
 
-      // 3. Simultaneous overlapping cues render as 2 separate stacked pills
+      // 3. Staggered simultaneous overlapping cues keep speaker 1 anchored at BOTTOM and place overlapping speaker 2 at TOP
       await renderAt(13.5);
-      subBox = container.querySelector(".mn-sub-container");
-      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
-      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(pills).toHaveLength(2);
-      expect(pills[0].textContent).toBe("Эхний хүн ярьж байна.");
-      expect(pills[1].textContent).toBe("Хоёр дахь хүн давхар ярьж байна.");
+      topBox = container.querySelector(".mn-sub-top-container");
+      bottomBox = container.querySelector(".mn-sub-container");
+      expect(topBox).toBeTruthy();
+      expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Хоёр дахь хүн давхар ярьж байна.",
+      ]);
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Эхний хүн ярьж байна.",
+      ]);
 
-      // 4. Non-dashed narrator + speaker 2-line cue renders as 2 separate stacked pills
+      // 4. Non-dashed narrator + speaker 2-line cue splits across TOP and BOTTOM of screen
       await renderAt(98.0);
-      subBox = container.querySelector(".mn-sub-container");
-      pills = Array.from(container.querySelectorAll(".mn-sub-pill"));
-      expect(subBox?.classList.contains("mn-sub-container--multi")).toBe(true);
-      expect(pills).toHaveLength(2);
-      expect(pills[0].textContent).toBe("Одоо больчих л доо!");
-      expect(pills[1].textContent).toBe("Ногами ховсны үзүүлбэр");
+      topBox = container.querySelector(".mn-sub-top-container");
+      bottomBox = container.querySelector(".mn-sub-container");
+      expect(topBox).toBeTruthy();
+      expect(bottomBox?.classList.contains("mn-sub-container--multi")).toBe(true);
+      expect(Array.from(topBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Одоо больчих л доо!",
+      ]);
+      expect(Array.from(bottomBox.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Ногами ховсны үзүүлбэр",
+      ]);
+
+      // Also check splitSubtitleSlots for simultaneous identical-start cues
+      const sameStartSlots = splitSubtitleSlots([
+        { start: 5, end: 8, text: "Дээд яриа" },
+        { start: 5, end: 7, text: "Доод яриа" },
+      ]);
+      expect(sameStartSlots.topItems.map((i) => i.text)).toEqual(["Дээд яриа"]);
+      expect(sameStartSlots.bottomItems.map((i) => i.text)).toEqual(["Доод яриа"]);
     } finally {
       await act(async () => {
         root.unmount();
@@ -1492,10 +1515,12 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
     const convertSrtToWebVtt =
       mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
     const vtt = convertSrtToWebVtt(
-      "1\n00:00:05,000 --> 00:00:08,000\n- Муу новш чинь! - Дуугаа тат.\n\n2\n00:00:09,000 --> 00:00:11,000\nЯРИЛЦЛАГА — 2015\n",
+      "1\n00:00:05,000 --> 00:00:08,000\n- Муу новш чинь! - Дуугаа тат.\n\n2\n00:00:09,000 --> 00:00:11,000\nЯРИЛЦЛАГА — 2015\n\n3\n00:00:12,000 --> 00:00:16,000\nЭхний хүн.\n\n4\n00:00:12,500 --> 00:00:15,000\nДавхар хүн.\n",
     );
-    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000\n- Муу новш чинь!\n- Дуугаа тат.");
+    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000 line:8%\n- Муу новш чинь!");
+    expect(vtt).toContain("00:00:05.000 --> 00:00:08.000\n- Дуугаа тат.");
     expect(vtt).toContain("00:00:09.000 --> 00:00:11.000\nЯРИЛЦЛАГА — 2015");
+    expect(vtt).toContain("00:00:12.500 --> 00:00:15.000 line:8%\nДавхар хүн.");
 
     // Verify Gemini translation prompt includes two-speaker rule and normalizes inline output
     let capturedSystem = "";
@@ -1536,5 +1561,105 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
 
     expect(capturedSystem).toContain("ХОЁР ХҮНИЙ ХАРИЛЦАН ЯРИА");
     expect(translatedSrt).toContain("- Тийм ээ.\n- Тэгэлгүй яахав.");
+  });
+
+  it("never deletes short overlapping cues, same-word overlapping speakers, non-HTML angle text, or fast native video overlaps", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+    // 1. Short cue overlapped within 60ms must NOT be trimmed down to 60ms
+    // 2. Identical ASS shadow duplicate (same start & end) deduped, while offset same-word speakers BOTH remain
+    // 3. Non-HTML <шивнэх> kept intact while <i>HTML</i> stripped
+    const srt = [
+      "1\n00:00:01,000 --> 00:00:01,200\nХөөе!",
+      "2\n00:00:01,060 --> 00:00:03,000\nБитгий яв!",
+      "3\n00:00:05,000 --> 00:00:08,000\nХовс ба бэлгийн сургалт",
+      "4\n00:00:05,000 --> 00:00:08,000\nХовс ба бэлгийн сургалт",
+      "5\n00:00:10,000 --> 00:00:11,500\nТавилаа!",
+      "6\n00:00:10,300 --> 00:00:13,000\nТавилаа!",
+      "7\n00:00:15,000 --> 00:00:17,000\n<i><шивнэх></i> Нууц шүү.",
+    ].join("\n\n");
+
+    const cues = parseSrtToCues(srt);
+    expect(cues[0].end).toBeCloseTo(1.2, 2);
+    expect(getActiveSubtitleCues(cues, 1.1).map((c) => c.text)).toEqual([
+      "Хөөе!",
+      "Битгий яв!",
+    ]);
+
+    // Shadow duplicate at 5.0..8.0 deduped to 1
+    expect(getActiveSubtitleCues(cues, 6.0).map((c) => c.text)).toEqual([
+      "Ховс ба бэлгийн сургалт",
+    ]);
+
+    // Two distinct speakers saying "Тавилаа!" at offset overlapping times BOTH remain
+    const sameWordActive = getActiveSubtitleCues(cues, 10.6);
+    expect(sameWordActive).toHaveLength(2);
+    expect(buildSubtitleDisplayItems(sameWordActive)).toHaveLength(2);
+
+    // Non-HTML <шивнэх> preserved while <i> stripped
+    expect(cues[6].text).toBe("<шивнэх> Нууц шүү.");
+
+    // 4. NativeHlsPlayer 50ms interpolation catches short 200ms overlap between 250ms timeupdate ticks
+    const subKey = "tv_999005_s1e1";
+    localStorage.setItem(
+      `mongolSrt_${subKey}`,
+      [
+        "1\n00:00:20,000 --> 00:00:22,000\nЭхний хүн ярьж байна.",
+        "2\n00:00:20,120 --> 00:00:20,320\nБогино хариулт!",
+      ].join("\n\n"),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            webviewLoading: false,
+            nativePlayback: {
+              active: true,
+              isNativeVideo: true,
+              currentTime: 20.02,
+              duration: 600,
+              paused: false,
+              playbackRate: 1,
+              controlsVisible: false,
+            },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      expect(Array.from(container.querySelectorAll(".mn-sub-pill")).map((p) => p.textContent)).toEqual([
+        "Эхний хүн ярьж байна.",
+      ]);
+
+      // Without a new timeupdate from <video>, 160ms of 50ms interpolation catches the short overlapping cue at TOP while primary stays at BOTTOM!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(160);
+      });
+
+      expect(
+        Array.from(
+          container.querySelectorAll(".mn-sub-top-container .mn-sub-pill"),
+        ).map((p) => p.textContent),
+      ).toEqual(["Богино хариулт!"]);
+      expect(
+        Array.from(
+          container.querySelectorAll(".mn-sub-container .mn-sub-pill"),
+        ).map((p) => p.textContent),
+      ).toEqual(["Эхний хүн ярьж байна."]);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      localStorage.removeItem(`mongolSrt_${subKey}`);
+      vi.useRealTimers();
+    }
   });
 });

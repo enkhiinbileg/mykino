@@ -8,6 +8,70 @@ const VTT_DIALOGUE_DASHED_RE =
 const VTT_DIALOGUE_PLAIN_RE =
   /([.!?…»"')\]\u2014]|--)\s+([-–](?![-–—])\s*(?=[А-ЯЁӨҮA-Z«"'(\[]))/g;
 const VTT_DIALOGUE_PAD_RE = /^([-–—])(?=[А-ЯЁӨҮа-яёөүA-Za-z«"'(\[])/;
+const VTT_SENTENCE_END_PUNCT_RE = /[.!?…»"')\]\u2014]$/;
+const VTT_UPPER_START_RE = /^[«"'(\[]?[А-ЯЁӨҮA-Z]/;
+const VTT_SPEAKER_LABEL_RE =
+  /^[А-ЯЁӨҮA-Z][а-яёөүa-zА-ЯЁӨҮA-Z-]{1,18}:\s+\S/;
+const VTT_NAMEPLATE_LINE_RE =
+  /^[А-ЯЁӨҮA-Z][а-яёөүa-z-]+(?:\s+[А-ЯЁӨҮA-Z][а-яёөүa-z-]+){1,2}$/;
+const VTT_TIMECARD_LINE_RE =
+  /^[А-ЯЁӨҮ0-9][а-яёөүА-ЯЁӨҮ0-9-]*(?:\s+[а-яёөүА-ЯЁӨҮ0-9-]+){0,3}\s+(?:өмнө|дараа|хойно)$/;
+
+function parseVttTimestampSec(ts) {
+  const clean = String(ts || "").trim().replace(",", ".");
+  const parts = clean.split(":");
+  if (parts.length === 3) {
+    return (
+      (parseFloat(parts[0]) || 0) * 3600 +
+      (parseFloat(parts[1]) || 0) * 60 +
+      (parseFloat(parts[2]) || 0)
+    );
+  }
+  if (parts.length === 2) {
+    return (parseFloat(parts[0]) || 0) * 60 + (parseFloat(parts[1]) || 0);
+  }
+  return 0;
+}
+
+function isSeparateVttTurnLine(prevLine, nextLine) {
+  if (!prevLine || !nextLine) return false;
+  if (VTT_DIALOGUE_START_RE.test(nextLine)) return true;
+  if (VTT_SPEAKER_LABEL_RE.test(nextLine)) return true;
+  if (VTT_SENTENCE_END_PUNCT_RE.test(prevLine) && VTT_UPPER_START_RE.test(nextLine)) {
+    return true;
+  }
+  if (
+    (VTT_NAMEPLATE_LINE_RE.test(prevLine) || VTT_TIMECARD_LINE_RE.test(prevLine)) &&
+    VTT_UPPER_START_RE.test(nextLine)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function splitVttSpeakerTurns(rawText = "") {
+  const normalized = normalizeVttDialogueText(rawText);
+  if (!normalized) return [];
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) return lines.length ? [lines[0]] : [];
+  const turns = [lines[0]];
+  for (let i = 1; i < lines.length; i++) {
+    if (isSeparateVttTurnLine(lines[i - 1], lines[i])) {
+      turns.push(lines[i]);
+    } else {
+      turns[turns.length - 1] += `\n${lines[i]}`;
+    }
+  }
+  return turns;
+}
+
+function withVttTopPosition(timeLine) {
+  if (/\bline:/i.test(timeLine)) return timeLine;
+  return `${timeLine.trim()} line:8%`;
+}
 
 function normalizeVttDialogueText(rawText = "") {
   if (!rawText) return "";
@@ -79,17 +143,59 @@ function convertSrtToWebVtt(rawText = "") {
     // Strip ASS/SSA inline formatting tags like {\an8}
     .replace(/\{\\[^}]+\}/g, "");
 
-  const formatted = normalized
-    .split(/\n\s*\n/)
-    .map((block) => {
-      const lines = block.split("\n");
-      const timeIdx = lines.findIndex((l) => l.includes("-->"));
-      if (timeIdx === -1) return block;
-      const header = lines.slice(0, timeIdx + 1);
-      const body = normalizeVttDialogueText(lines.slice(timeIdx + 1).join("\n"));
-      return body ? `${header.join("\n")}\n${body}` : header.join("\n");
-    })
-    .join("\n\n");
+  const rawBlocks = normalized.split(/\n\s*\n/);
+  const outBlocks = [];
+  let activeBottomEnd = -1;
+
+  for (const block of rawBlocks) {
+    const lines = block.split("\n");
+    const timeIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeIdx === -1) {
+      outBlocks.push(block);
+      continue;
+    }
+
+    const prefixLines = lines.slice(0, timeIdx);
+    const timeLine = lines[timeIdx];
+    const [startRaw, endRaw] = timeLine.split("-->");
+    const startSec = parseVttTimestampSec(startRaw);
+    const endSec = parseVttTimestampSec(String(endRaw || "").trim().split(/\s+/)[0]);
+    const turns = splitVttSpeakerTurns(lines.slice(timeIdx + 1).join("\n"));
+
+    if (turns.length === 0) {
+      outBlocks.push(lines.slice(0, timeIdx + 1).join("\n"));
+      continue;
+    }
+
+    if (turns.length >= 2) {
+      const splitAt = Math.ceil(turns.length / 2);
+      const topText = turns.slice(0, splitAt).join("\n");
+      const bottomText = turns.slice(splitAt).join("\n");
+      const topCue = `${withVttTopPosition(timeLine)}\n${topText}`;
+      const bottomCue =
+        prefixLines.length > 0
+          ? `${prefixLines.join("\n")}\n${timeLine}\n${bottomText}`
+          : `${timeLine}\n${bottomText}`;
+      outBlocks.push(topCue, bottomCue);
+      activeBottomEnd = Math.max(activeBottomEnd, endSec);
+      continue;
+    }
+
+    const overlapsActiveBottom = activeBottomEnd - startSec > 0.08;
+    const finalTimeLine = overlapsActiveBottom
+      ? withVttTopPosition(timeLine)
+      : timeLine;
+    const header =
+      prefixLines.length > 0
+        ? `${prefixLines.join("\n")}\n${finalTimeLine}`
+        : finalTimeLine;
+    outBlocks.push(`${header}\n${turns[0]}`);
+    if (!overlapsActiveBottom) {
+      activeBottomEnd = endSec;
+    }
+  }
+
+  const formatted = outBlocks.join("\n\n");
 
   if (/^WEBVTT\b/i.test(formatted)) {
     return `${formatted}\n`;

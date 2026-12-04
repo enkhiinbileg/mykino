@@ -7,7 +7,7 @@ import {
   deleteMongolSubtitle,
   parseSrtToCues,
   getActiveSubtitleCues,
-  buildSubtitleDisplayItems,
+  splitSubtitleSlots,
   parseIframePlayerMessage,
   parseClockInput,
   evaluateVidriftSubtitleState,
@@ -706,11 +706,17 @@ export default function MongolSubtitleOverlay({
     };
   }, []);
 
-  // High-precision 100ms interpolation clock (or direct native <video> sync)
+  // High-precision interpolation clock for both native <video> (between ~250ms timeupdate ticks)
+  // and embedded iframe players so rapid/short simultaneous cues never get skipped.
   useEffect(() => {
     if (nativePlayback?.active) {
       const nativeTime = nativePlayback.currentTime || 0;
       const nativePaused = Boolean(nativePlayback.paused);
+      const nativeRate =
+        Number.isFinite(Number(nativePlayback.playbackRate)) &&
+        Number(nativePlayback.playbackRate) > 0
+          ? Number(nativePlayback.playbackRate)
+          : 1;
       baseTimeRef.current = nativeTime;
       basePerfRef.current = performance.now();
       isPausedRef.current = nativePaused;
@@ -721,7 +727,19 @@ export default function MongolSubtitleOverlay({
         setHasPlaybackStarted(true);
       }
       if (nativePlayback.duration > 0) setDuration(nativePlayback.duration);
-      return;
+      if (nativePaused || cues.length === 0) return;
+
+      const maxDriftSec = Math.max(0.35, 0.35 * nativeRate);
+      const interval = setInterval(() => {
+        if (isPausedRef.current) {
+          basePerfRef.current = performance.now();
+          return;
+        }
+        const elapsed =
+          ((performance.now() - basePerfRef.current) / 1000) * nativeRate;
+        setCurrentTime(baseTimeRef.current + Math.min(elapsed, maxDriftSec));
+      }, 50);
+      return () => clearInterval(interval);
     }
     if (webviewLoading || cues.length === 0) return;
     const interval = setInterval(() => {
@@ -739,6 +757,7 @@ export default function MongolSubtitleOverlay({
     nativePlayback?.active,
     nativePlayback?.currentTime,
     nativePlayback?.paused,
+    nativePlayback?.playbackRate,
     nativePlayback?.duration,
   ]);
 
@@ -814,9 +833,11 @@ export default function MongolSubtitleOverlay({
     return getActiveSubtitleCues(sourceCues, effectiveTime);
   }, [sourceCues, effectiveTime, subEnabled, dualSubEnabled]);
 
-  const displayItems = useMemo(() => {
-    if (!hasSub || cues.length === 0 || activeCues.length === 0) return [];
-    return buildSubtitleDisplayItems(activeCues, activeSourceCues);
+  const { topItems, bottomItems } = useMemo(() => {
+    if (!hasSub || cues.length === 0 || activeCues.length === 0) {
+      return { topItems: [], bottomItems: [] };
+    }
+    return splitSubtitleSlots(activeCues, activeSourceCues);
   }, [hasSub, cues.length, activeCues, activeSourceCues]);
 
   const adjustOffset = (delta) => {
@@ -1130,15 +1151,34 @@ export default function MongolSubtitleOverlay({
         </div>
       )}
 
-      {/* Active Mongolian Subtitle Cue(s) — stacked per speaker / simultaneous dialogue */}
-      {displayItems.length > 0 && (
+      {/* Top-of-screen Subtitle Slot (2nd simultaneous / split speaker) */}
+      {topItems.length > 0 && (
         <div
-          className={`mn-sub-container${displayItems.length > 1 ? " mn-sub-container--multi" : ""}${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
+          className={`mn-sub-top-container${isPlayerControlsHidden ? " mn-sub-top-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-top-container--native" : ""}`}
         >
-          {displayItems.map((item, idx) => (
+          {topItems.map((item) => (
             <div
               key={item.id}
-              className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}${displayItems.length > 1 ? ` mn-sub-pill--dialogue mn-sub-pill--speaker-${(idx % 2) + 1}` : ""}`}
+              className={`mn-sub-pill mn-sub-pill--dialogue mn-sub-pill--top mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}`}
+            >
+              {item.text}
+              {item.secondaryText && (
+                <div className="mn-sub-secondary">{item.secondaryText}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom-of-screen Subtitle Slot (primary speaker) */}
+      {bottomItems.length > 0 && (
+        <div
+          className={`mn-sub-container${topItems.length > 0 || bottomItems.length > 1 ? " mn-sub-container--multi" : ""}${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
+        >
+          {bottomItems.map((item, idx) => (
+            <div
+              key={item.id}
+              className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}${topItems.length > 0 || bottomItems.length > 1 ? ` mn-sub-pill--dialogue mn-sub-pill--speaker-${topItems.length > 0 ? 2 : (idx % 2) + 1}` : ""}`}
             >
               {item.text}
               {item.secondaryText && (
