@@ -233,4 +233,57 @@ describe("api/_shared/qpay runtime config", () => {
     expect(opaqueSecret.projectMismatch).toBe(false);
     expect(opaqueSecret.configured).toBe(true);
   });
+
+  it("dispatches all QPay routes through unified api/qpay/[action].js and keeps total Vercel functions within Hobby limit (<= 12)", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const { createRequire } = await import("module");
+    const require = createRequire(import.meta.url);
+    const qpayRouter = require("../api/qpay/[action].js");
+
+    const makeRes = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+      send(payload) {
+        this.body = payload;
+        return this;
+      },
+    });
+
+    const statusRes = makeRes();
+    await qpayRouter({ method: "GET", query: { action: "status" }, url: "/api/qpay/status" }, statusRes);
+    expect(statusRes.statusCode).toBe(200);
+    expect(typeof statusRes.body?.configured).toBe("boolean");
+
+    const cbRes = makeRes();
+    await qpayRouter({ method: "GET", query: { action: "callback" }, url: "/api/qpay/callback" }, cbRes);
+    expect(cbRes.statusCode).toBe(200);
+    expect(cbRes.body).toBe("SUCCESS");
+
+    const unknownRes = makeRes();
+    await qpayRouter({ method: "GET", query: { action: "nope" }, url: "/api/qpay/nope" }, unknownRes);
+    expect(unknownRes.statusCode).toBe(404);
+
+    // Count all non-_shared API route files to guarantee Vercel Hobby limit (<= 12) is never exceeded
+    const walk = (dir) => {
+      const files = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith("_")) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) files.push(...walk(full));
+        else if (entry.name.endsWith(".js")) files.push(full);
+      }
+      return files;
+    };
+    const fnCount = walk(path.resolve("api")).length;
+    expect(fnCount).toBeLessThanOrEqual(12);
+  });
 });
