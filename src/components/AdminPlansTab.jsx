@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   fetchPricingPlans,
   adminSavePricingPlan,
@@ -32,14 +32,15 @@ function PlanEditorCard({
   onSave,
   onDelete,
 }) {
-  const [draft, setDraft] = useState(() => toEditablePlan(plan));
+  const orig = toEditablePlan(plan);
+  const origSnapshot = JSON.stringify(orig);
+  const [draft, setDraft] = useState(orig);
   const [showFeatures, setShowFeatures] = useState(false);
 
   useEffect(() => {
-    setDraft(toEditablePlan(plan));
-  }, [plan]);
+    setDraft(JSON.parse(origSnapshot));
+  }, [origSnapshot]);
 
-  const orig = toEditablePlan(plan);
   const isDirty =
     draft.title !== orig.title ||
     Number(draft.price) !== Number(orig.price) ||
@@ -154,7 +155,7 @@ function PlanEditorCard({
           <input
             type="number"
             min={100}
-            step={500}
+            step={1}
             className="search-input"
             style={{
               width: "100%",
@@ -412,9 +413,23 @@ function PlanEditorCard({
 export default function AdminPlansTab({ onToast, onPlansUpdated }) {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
   const [savingId, setSavingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const onPlansUpdatedRef = useRef(onPlansUpdated);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    onPlansUpdatedRef.current = onPlansUpdated;
+  }, [onPlansUpdated]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // New plan creation state
   const hentaiOnly = isHentaiOnlyMode();
@@ -431,22 +446,24 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
       : "Бүх кино, цуврал хязгааргүй үзэх\n1080p Full HD чанар\nЗар сурталчилгаагүй",
   }));
 
-  const loadPlans = useCallback(async () => {
-    setLoading(true);
+  const loadPlans = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const list = await fetchPricingPlans();
+      if (!mountedRef.current) return;
       setPlans(list);
-      onPlansUpdated?.(list);
+      onPlansUpdatedRef.current?.(list);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && !silent) setLoading(false);
     }
-  }, [onPlansUpdated]);
+  }, []);
 
   useEffect(() => {
     loadPlans();
   }, [loadPlans]);
 
   const handleSave = async (planDraft) => {
+    setErrorMsg("");
     setSavingId(planDraft.id);
     try {
       const res = await adminSavePricingPlan(planDraft);
@@ -454,33 +471,37 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
         onToast?.(
           `✓ «${planDraft.title}» (${Number(planDraft.price).toLocaleString()}₮) хадгалагдлаа!`,
         );
-        await loadPlans();
+        await loadPlans({ silent: true });
       } else {
+        setErrorMsg(res.error || "Багц хадгалахад алдаа гарлаа.");
         onToast?.(`⚠️ Алдаа: ${res.error}`);
       }
     } finally {
-      setSavingId(null);
+      if (mountedRef.current) setSavingId(null);
     }
   };
 
   const handleDelete = async (planId) => {
+    setErrorMsg("");
     setDeletingId(planId);
     try {
       const res = await adminDeletePricingPlan(planId);
       if (res.ok) {
         setConfirmDeleteId(null);
         onToast?.("✓ Багцыг устгалаа.");
-        await loadPlans();
+        await loadPlans({ silent: true });
       } else {
+        setErrorMsg(res.error || "Багц устгахад алдаа гарлаа.");
         onToast?.(`⚠️ Алдаа: ${res.error}`);
       }
     } finally {
-      setDeletingId(null);
+      if (mountedRef.current) setDeletingId(null);
     }
   };
 
   const handleCreateNew = async (e) => {
     e.preventDefault();
+    setErrorMsg("");
     const title = String(newPlan.title || "").trim();
     if (!title) {
       onToast?.("⚠️ Багцын нэрээ оруулна уу.");
@@ -509,12 +530,13 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
         onToast?.(`✓ Шинэ «${title}» багц нэмэгдлээ!`);
         setShowCreate(false);
         setNewPlan((prev) => ({ ...prev, title: "" }));
-        await loadPlans();
+        await loadPlans({ silent: true });
       } else {
+        setErrorMsg(res.error || "Шинэ багц үүсгэхэд алдаа гарлаа.");
         onToast?.(`⚠️ Алдаа: ${res.error}`);
       }
     } finally {
-      setSavingId(null);
+      if (mountedRef.current) setSavingId(null);
     }
   };
 
@@ -553,6 +575,34 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
           {showCreate ? "✕ Хаах" : "+ Шинэ багц нэмэх"}
         </button>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          style={{
+            background: "rgba(239, 68, 68, 0.14)",
+            border: "1px solid rgba(239, 68, 68, 0.45)",
+            color: "#fca5a5",
+            borderRadius: 10,
+            padding: "10px 14px",
+            fontSize: 12.5,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <span>⚠️ {errorMsg}</span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setErrorMsg("")}
+            style={{ padding: "3px 8px", fontSize: 11 }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Create New Plan Form */}
       {showCreate && (
@@ -629,7 +679,7 @@ export default function AdminPlansTab({ onToast, onPlansUpdated }) {
               <input
                 type="number"
                 min={100}
-                step={500}
+                step={1}
                 className="search-input"
                 style={{ width: "100%", padding: "8px 10px", fontSize: 13 }}
                 value={newPlan.price}

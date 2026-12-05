@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   getAdminCatalog,
   syncAdminCatalogFromSupabase,
@@ -444,10 +444,22 @@ export default function AdminPage({
     return true;
   });
 
-  const showToast = (msg) => {
+  const toastTimerRef = useRef(null);
+  const showToast = useCallback((msg) => {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 2600);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const handlePlansUpdated = useCallback((list) => {
+    if (Array.isArray(list)) setVipPlans(list);
+  }, []);
 
   const handleSaveSupabaseConfig = async () => {
     saveSupabaseConfig({ url: sbUrl, anonKey: sbKey });
@@ -2298,9 +2310,7 @@ export default function AdminPage({
           {vipSubTab === "plans" && (
             <AdminPlansTab
               onToast={showToast}
-              onPlansUpdated={(list) => {
-                if (Array.isArray(list)) setVipPlans(list);
-              }}
+              onPlansUpdated={handlePlansUpdated}
             />
           )}
 

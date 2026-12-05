@@ -786,6 +786,7 @@ export async function adminSavePricingPlan(plan) {
     order_index: Number.isFinite(Number(plan?.order_index))
       ? Math.round(Number(plan.order_index))
       : 0,
+    updated_at: new Date().toISOString(),
   };
 
   async function tryUpsert(rowPayload) {
@@ -800,13 +801,21 @@ export async function adminSavePricingPlan(plan) {
     let payload = { ...baseRow, is_nsfw: isNsfw };
     let { data, error } = await tryUpsert(payload);
 
+    // Gracefully fall back if DB table does not have `updated_at` column yet
+    if (error && /updated_at/i.test(String(error.message || ""))) {
+      const { updated_at: _omitUpdatedAt, ...rest } = payload;
+      payload = rest;
+      ({ data, error } = await tryUpsert(payload));
+    }
+
     // Gracefully fall back if DB table does not have `is_nsfw` column yet
     if (error && /is_nsfw/i.test(String(error.message || ""))) {
       const safeTitle =
         isNsfw && !/(secret|nsfw|18\+)/i.test(title)
           ? `${title} Secret`
           : title;
-      payload = { ...baseRow, title: safeTitle };
+      const { is_nsfw: _omitNsfw, ...rest } = payload;
+      payload = { ...rest, title: safeTitle };
       ({ data, error } = await tryUpsert(payload));
     }
 
@@ -820,12 +829,30 @@ export async function adminSavePricingPlan(plan) {
     }
 
     if (error) {
-      return { ok: false, error: error.message };
+      const msg = String(error.message || "");
+      if (
+        error.code === "42501" ||
+        /row-level security|permission denied/i.test(msg)
+      ) {
+        return {
+          ok: false,
+          error:
+            "Багц засах админ эрх баталгаажсангүй (RLS). Дахин нэвтэрч оролдоно уу.",
+        };
+      }
+      return { ok: false, error: msg || "Багц хадгалахад алдаа гарлаа." };
+    }
+    if (!data) {
+      return {
+        ok: false,
+        error:
+          "Багц хадгалагдсангүй. Админ эрх болон Supabase холболтоо шалгана уу.",
+      };
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("streambert:pricing-plans-changed"));
     }
-    return { ok: true, plan: data || payload };
+    return { ok: true, plan: data };
   } catch (err) {
     return { ok: false, error: err?.message || "Багц хадгалахад алдаа гарлаа." };
   }
@@ -837,10 +864,11 @@ export async function adminDeletePricingPlan(planId) {
     return { ok: false, error: "Багц олдсонгүй." };
   }
   try {
-    const { error } = await sb
+    const { data, error } = await sb
       .from("streambert_pricing_plans")
       .delete()
-      .eq("id", planId);
+      .eq("id", planId)
+      .select("id");
     if (error) {
       if (
         error.code === "22P02" ||
@@ -852,6 +880,13 @@ export async function adminDeletePricingPlan(planId) {
         };
       }
       return { ok: false, error: error.message };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      return {
+        ok: false,
+        error:
+          "Багц устгагдсангүй (админ эрх хүрэхгүй эсвэл багц өгөгдлийн санд олдсонгүй).",
+      };
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("streambert:pricing-plans-changed"));

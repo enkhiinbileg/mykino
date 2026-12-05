@@ -1,4 +1,6 @@
 import { describe, expect, it, afterEach, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -148,6 +150,41 @@ describe("Continue Watching progress & UI", () => {
     expect(html).toContain("42%");
     expect(html).toContain("card-progress--continue");
     expect(html).toContain("width:42%");
+  });
+
+  it("renders full untruncated title inside poster bottom gradient scrim", () => {
+    const longTitle = "Мэдрэмжгүй багын найзтайгаа сонирхсондоо хийж үзсэн нь";
+    const html = renderToStaticMarkup(
+      React.createElement(MediaCard, {
+        item: {
+          id: 9991,
+          media_type: "tv",
+          title: longTitle,
+          first_air_date: "2024-05-01",
+          vote_average: 8.7,
+        },
+        progress: 25,
+      }),
+    );
+
+    expect(html).toContain("card--has-progress");
+    expect(html).toContain("card-poster-bottom");
+    expect(html).toContain(longTitle);
+    const posterIdx = html.indexOf('class="card-poster"');
+    const bottomIdx = html.indexOf('class="card-poster-bottom"');
+    const titleIdx = html.indexOf('class="card-title"');
+    expect(posterIdx).toBeGreaterThan(-1);
+    expect(bottomIdx).toBeGreaterThan(posterIdx);
+    expect(titleIdx).toBeGreaterThan(bottomIdx);
+
+    const css = fs.readFileSync(
+      path.resolve("src/styles/global.css"),
+      "utf8",
+    );
+    const bottomBlock = css.slice(css.indexOf(".card-poster-bottom {"));
+    expect(bottomBlock).toContain("linear-gradient");
+    expect(bottomBlock).toContain("white-space: normal");
+    expect(bottomBlock).toContain("text-overflow: clip");
   });
 
   it("wires live progress from HomePage into the Үргэлжлүүлэн үзэх carousel", () => {

@@ -207,10 +207,12 @@ const MediaCard = memo(function MediaCard({
     }
   };
 
+  const hasProgressBar = !isUnreleased && clampedPct > 0 && !isWatched;
+
   return (
     <>
       <div
-        className={`card${isWatched ? " ep-watched" : ""}${isUnreleased ? " card--unreleased" : ""}${showContinueStyle ? " card--continue" : ""}`}
+        className={`card${isWatched ? " ep-watched" : ""}${isUnreleased ? " card--unreleased" : ""}${showContinueStyle ? " card--continue" : ""}${hasProgressBar ? " card--has-progress" : ""}`}
         onClick={onClick}
         onKeyDown={handleCardKeyDown}
         onContextMenu={isUnreleased ? undefined : openMenu}
@@ -249,12 +251,6 @@ const MediaCard = memo(function MediaCard({
             <div className="kat-rating-badge">
               <StarIcon size={11} />
               <span>{score}</span>
-            </div>
-          )}
-
-          {hasMnSub && !showContinueStyle && (
-            <div className="card-sub-badge" title="Монгол хадмалтай">
-              MN SUB
             </div>
           )}
 
@@ -314,21 +310,37 @@ const MediaCard = memo(function MediaCard({
               </div>
             )}
           </div>
-          {showContinueStyle &&
-            (continueStatus?.leftText || continueStatus?.rightText) && (
-              <div className="card-continue-bottom">
-                {continueStatus.leftText && (
-                  <span className="card-continue-time">
-                    {continueStatus.leftText}
-                  </span>
-                )}
-                {continueStatus.rightText && (
-                  <span className="card-continue-pct">
-                    {continueStatus.rightText}
-                  </span>
-                )}
+          <div className="card-poster-bottom">
+            {hasMnSub && !showContinueStyle && (
+              <div className="card-sub-badge" title="Монгол хадмалтай">
+                MN SUB
               </div>
             )}
+            {showContinueStyle &&
+              (continueStatus?.leftText || continueStatus?.rightText) && (
+                <div className="card-continue-bottom">
+                  {continueStatus.leftText && (
+                    <span className="card-continue-time">
+                      {continueStatus.leftText}
+                    </span>
+                  )}
+                  {continueStatus.rightText && (
+                    <span className="card-continue-pct">
+                      {continueStatus.rightText}
+                    </span>
+                  )}
+                </div>
+              )}
+            <div className="card-info">
+              <div className="card-title" title={title}>
+                {title}
+              </div>
+              <div className="card-meta-row">
+                <span className="card-year">{year || "—"}</span>
+                <span className="card-type-label">{typeLabel}</span>
+              </div>
+            </div>
+          </div>
           {!isUnreleased && clampedPct > 0 && !isWatched && (
             <div
               className={`card-progress${showContinueStyle ? " card-progress--continue" : ""}`}
@@ -349,15 +361,6 @@ const MediaCard = memo(function MediaCard({
               <WatchedIcon size={26} />
             </div>
           )}
-        </div>
-        <div className="card-info">
-          <div className="card-title" title={title}>
-            {title}
-          </div>
-          <div className="card-meta-row">
-            <span className="card-year">{year || "—"}</span>
-            <span className="card-type-label">{typeLabel}</span>
-          </div>
         </div>
       </div>
 
