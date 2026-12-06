@@ -1,5 +1,6 @@
 import { storage } from "./storage";
 import { getSupabase, isSupabaseReady } from "./supabase";
+import { logAdminActivity } from "./adminActivityLog";
 import {
   idbSet,
   MEDIA_STORES,
@@ -647,6 +648,18 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
 
   saveAdminCatalog(nextList);
 
+  if (!existingItem) {
+    logAdminActivity({
+      actionType: "hentai_add",
+      targetKey: key,
+      tmdbId: Number(tmdbItem.id) || null,
+      mediaType: media_type,
+      title: entry.customTitle || entry.title || entry.name || key,
+      source: "catalog",
+      timestamp: entry.addedAt,
+    }).catch(() => {});
+  }
+
   // Cache inline data URLs in IndexedDB and promote them to Supabase Storage URLs
   const sb = getSupabase();
   if (String(poster_path || "").startsWith("data:")) {
@@ -1062,8 +1075,12 @@ export function parseTmdbLookupInput(raw = "") {
  * (e.g. "S01E05.srt", "1x03.srt", "Ep 12.srt", "04.srt").
  */
 export function parseSrtEpisodeFilename(filename = "") {
-  const base = String(filename || "").replace(/\.[^.]+$/, "");
-  if (!base) return null;
+  const rawBase = String(filename || "").replace(/\.[^.]+$/, "").trim();
+  if (!rawBase) return null;
+  // Strip browser duplicate suffixes like " (1)", "-copy", and trailing lang tags like ".mn"
+  const base = rawBase
+    .replace(/(?:\s*\(\d+\)|\s*[-_ ]?copy|\.(?:mn|en|ko|ja|zh|ru))+$/gi, "")
+    .trim() || rawBase;
 
   const seMatch = base.match(/s(\d{1,2})[\s._-]*e(\d{1,4})/i);
   if (seMatch) {

@@ -1,5 +1,6 @@
 import { storage } from "./storage";
-import { getSupabase } from "./supabase";
+import { getSupabase, getSupabaseAuthHeaders } from "./supabase";
+import { logAdminActivity, parseEpisodeSubKey } from "./adminActivityLog";
 import {
   idbGet,
   idbSet,
@@ -413,20 +414,63 @@ export function filterEpisodesBySubtitleStatus(
   return list;
 }
 
-// Read file with UTF-8 first; if replacement characters appear, fallback to windows-1251 (common for Mongolian Cyrillic SRTs)
+// Read file with UTF-16 LE/BE, UTF-8, or windows-1251 detection (common for edited Mongolian Cyrillic SRTs)
 export async function readSrtFileText(file) {
   const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  const normalizeDecoded = (txt) =>
+    String(txt || "")
+      .replace(/^\uFEFF/, "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+
+  // Detect UTF-16 BOM (FF FE = LE, FE FF = BE) — common when editing in Windows Notepad
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    try {
+      return normalizeDecoded(new TextDecoder("utf-16le").decode(buffer));
+    } catch {}
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try {
+      return normalizeDecoded(new TextDecoder("utf-16be").decode(buffer));
+    } catch {}
+  }
+
+  // Heuristic for BOM-less UTF-16 (lots of alternating NUL bytes)
+  if (bytes.length >= 8) {
+    const sampleLen = Math.min(bytes.length, 256);
+    let evenNuls = 0;
+    let oddNuls = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      if (bytes[i] === 0) {
+        if (i % 2 === 0) evenNuls++;
+        else oddNuls++;
+      }
+    }
+    if (oddNuls > sampleLen * 0.2 && evenNuls < oddNuls * 0.3) {
+      try {
+        return normalizeDecoded(new TextDecoder("utf-16le").decode(buffer));
+      } catch {}
+    }
+    if (evenNuls > sampleLen * 0.2 && oddNuls < evenNuls * 0.3) {
+      try {
+        return normalizeDecoded(new TextDecoder("utf-16be").decode(buffer));
+      } catch {}
+    }
+  }
+
   const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
   const utf8Text = utf8Decoder.decode(buffer);
   if (utf8Text.includes("\uFFFD")) {
     try {
       const win1251Decoder = new TextDecoder("windows-1251");
-      return win1251Decoder.decode(buffer);
+      return normalizeDecoded(win1251Decoder.decode(buffer));
     } catch {
-      return utf8Text;
+      return normalizeDecoded(utf8Text);
     }
   }
-  return utf8Text;
+  return normalizeDecoded(utf8Text);
 }
 
 async function _racePromiseTimeout(promise, ms = 10_000, fallback = null) {
@@ -450,9 +494,20 @@ export async function uploadMongolSrtText({
   title = "",
   onStatus,
 }) {
+  const cleanContent = String(srtContent || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  if (!cleanContent.trim() || !cleanContent.includes("-->")) {
+    throw new Error(
+      "Хүчинтэй .SRT/.VTT цагийн мөр (-->) олдсонгүй — файлын форматаа шалгана уу.",
+    );
+  }
+
   const finalFileName = fileName || `${key}.mn.srt`;
-  const updatedAt = Date.now();
-  const sizeBytes = new TextEncoder().encode(srtContent || "").length;
+  const startedAt = Date.now();
+  const hadExistingSub = hasMongolSubtitle(key);
+  const sizeBytes = new TextEncoder().encode(cleanContent).length;
 
   onStatus?.({
     step: "idb",
@@ -462,11 +517,11 @@ export async function uploadMongolSrtText({
 
   // Persist SRT payload in IndexedDB (avoids exhausting 5MB localStorage quota)
   await _racePromiseTimeout(
-    idbSet(MEDIA_STORES.SUBTITLES, key, srtContent),
+    idbSet(MEDIA_STORES.SUBTITLES, key, cleanContent),
     5_000,
     false,
   );
-  setIdbSubtitleTimestamp(key, updatedAt);
+  setIdbSubtitleTimestamp(key, startedAt);
   try {
     localStorage.removeItem(INLINE_SRT_PREFIX + key);
   } catch {}
@@ -478,30 +533,42 @@ export async function uploadMongolSrtText({
   });
 
   let serverEntry = null;
+  let serverPersistedSupabase = false;
+  let serverError = null;
   try {
     const upController = new AbortController();
     const upTimer = setTimeout(() => upController.abort(), 12_000);
     try {
+      const headers = await getSupabaseAuthHeaders({
+        "Content-Type": "application/json",
+      });
       const res = await fetch("/api/subtitles/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         signal: upController.signal,
         body: JSON.stringify({
           key,
           fileName: finalFileName,
           title,
-          srtContent,
+          srtContent: cleanContent,
+          updatedAt: startedAt,
         }),
       });
-      const data = await res.json();
-      if (data?.ok && data.entry) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.entry) {
         serverEntry = data.entry;
+        serverPersistedSupabase = data.persisted === "supabase";
+      } else if (data?.error) {
+        serverError =
+          typeof data.error === "string"
+            ? data.error
+            : data.error?.message || `HTTP ${res.status}`;
       }
     } finally {
       clearTimeout(upTimer);
     }
   } catch {
-    // fallback to local/Supabase entry
+    // fallback to direct Supabase client upsert
   }
 
   const serverOk = Boolean(serverEntry);
@@ -514,7 +581,7 @@ export async function uploadMongolSrtText({
 
   // Try uploading to Supabase Storage bucket first; fallback URL if bucket unavailable
   const storageUrl = await _racePromiseTimeout(
-    uploadSubtitleToSupabaseStorage(key, srtContent),
+    uploadSubtitleToSupabaseStorage(key, cleanContent),
     10_000,
     null,
   );
@@ -522,10 +589,19 @@ export async function uploadMongolSrtText({
   const resolvedSrtUrl =
     storageUrl || serverEntry?.srtUrl || `/subtitles/${key}.srt`;
 
+  // Use one monotonic timestamp across Supabase DB, manifest, and IndexedDB
+  // so Supabase is NEVER stamped older than serverEntry.updatedAt
+  const finalUpdatedAt = Math.max(
+    startedAt,
+    Number(serverEntry?.updatedAt) || 0,
+    Date.now(),
+  );
+
   // Upsert into Supabase streambert_subtitles table
   const sb = getSupabase();
-  let dbOk = false;
-  if (sb) {
+  let dbOk = serverPersistedSupabase;
+  let dbError = null;
+  if (sb && (!serverPersistedSupabase || storageUrl)) {
     onStatus?.({
       step: "supabase_db",
       message: "Өгөгдлийн сан (streambert_subtitles)-д бүртгэж байна…",
@@ -540,49 +616,93 @@ export async function uploadMongolSrtText({
             sub_key: key,
             file_name: finalFileName,
             title: title || "",
-            srt_content: srtContent,
+            srt_content: cleanContent,
             srt_url: resolvedSrtUrl,
-            updated_at: updatedAt,
+            updated_at: finalUpdatedAt,
           },
           { onConflict: "sub_key" },
         ),
         10_000,
         { error: new Error("Supabase DB timeout") },
       );
-      dbOk = !dbRes?.error;
-    } catch {}
+      if (!dbRes?.error) {
+        dbOk = true;
+        dbError = null;
+      } else {
+        dbError = dbRes.error.message || String(dbRes.error);
+      }
+    } catch (err) {
+      dbError = err?.message || String(err);
+    }
+  }
+  if (!dbOk && !dbError && serverError) {
+    dbError = serverError;
   }
 
   onStatus?.({
     step: "done",
-    message: "Монгол хадмал амжилттай хадгалагдлаа",
+    message: dbOk
+      ? "Монгол хадмал амжилттай хадгалагдлаа"
+      : "Локал хадгалагдсан ч Supabase руу синк хийгдсэнгүй",
     sizeBytes,
     serverOk,
     storageOk,
     dbOk,
+    dbError,
   });
 
-  const entry = serverEntry || {
+  const entry = {
+    ...(serverEntry || {}),
     key,
     fileName: finalFileName,
     title,
-    updatedAt,
+    updatedAt: finalUpdatedAt,
     srtUrl: resolvedSrtUrl,
-    vttUrl: `/subtitles/${key}.vtt`,
+    vttUrl: `/api/subtitles/vtt?key=${encodeURIComponent(key)}&v=${finalUpdatedAt}`,
+    dbOk,
+    dbError,
+    serverOk,
+    storageOk,
   };
-  if (storageUrl) entry.srtUrl = storageUrl;
 
   memoryManifest = { ...memoryManifest, [key]: entry };
-  setIdbSubtitleTimestamp(key, entry.updatedAt || updatedAt);
+  setIdbSubtitleTimestamp(key, finalUpdatedAt);
   storage.set(MANIFEST_STORAGE_KEY, memoryManifest);
-  window.dispatchEvent(new CustomEvent("streambert:mongol-subs-changed"));
+
+  if (!hadExistingSub) {
+    const parsedEp = parseEpisodeSubKey(key);
+    if (parsedEp) {
+      const cleanTitle = String(title || "")
+        .replace(/\s+S\d+E\d+\s*$/i, "")
+        .trim();
+      logAdminActivity({
+        actionType: "episode_add",
+        targetKey: parsedEp.targetKey,
+        tmdbId: parsedEp.tmdbId,
+        mediaType: parsedEp.mediaType,
+        title: cleanTitle,
+        season: parsedEp.season,
+        episode: parsedEp.episode,
+        source: "subtitle",
+        timestamp: finalUpdatedAt,
+      }).catch(() => {});
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("streambert:mongol-subs-changed", {
+        detail: { key, updatedAt: finalUpdatedAt, dbOk },
+      }),
+    );
+  }
   return entry;
 }
 
-export async function uploadMongolSrtFile({ key, file, title = "" }) {
+export async function uploadMongolSrtFile({ key, file, title = "", onStatus }) {
   const srtContent = await readSrtFileText(file);
   const fileName = file.name || `${key}.srt`;
-  return uploadMongolSrtText({ key, srtContent, fileName, title });
+  return uploadMongolSrtText({ key, srtContent, fileName, title, onStatus });
 }
 
 export async function deleteMongolSubtitle(key) {
@@ -614,7 +734,7 @@ export async function deleteMongolSubtitle(key) {
   window.dispatchEvent(new CustomEvent("streambert:mongol-subs-changed"));
 }
 
-export async function loadMongolSubtitleText(key) {
+export async function loadMongolSubtitleText(key, { forceRemote = false } = {}) {
   const cachedLocal = await readLocalSubtitleText(key);
   const manifestEntry = memoryManifest[key];
   const manifestUpdatedAt = Number(manifestEntry?.updatedAt) || 0;
@@ -624,6 +744,7 @@ export async function loadMongolSubtitleText(key) {
     : false;
 
   if (
+    !forceRemote &&
     cachedLocal &&
     !cachedIncomplete &&
     (manifestUpdatedAt === 0 || idbUpdatedAt >= manifestUpdatedAt)
@@ -647,6 +768,10 @@ export async function loadMongolSubtitleText(key) {
 
       if (!error && data?.srt_content && data.srt_content.includes("-->")) {
         const remoteUpdatedAt = Number(data.updated_at) || 0;
+        // If local IndexedDB copy is strictly newer than Supabase (e.g. just edited locally), keep local
+        if (cachedLocal && !cachedIncomplete && idbUpdatedAt > remoteUpdatedAt + 1000) {
+          return cachedLocal;
+        }
         const remoteIncomplete = analyzeSrtMongolianCoverage(
           data.srt_content,
         ).isIncomplete;
@@ -685,6 +810,10 @@ export async function loadMongolSubtitleText(key) {
         return data.srt_content;
       }
     } catch {}
+  }
+
+  if (cachedLocal && !cachedIncomplete) {
+    return cachedLocal;
   }
 
   if (!memoryManifest[key]) {

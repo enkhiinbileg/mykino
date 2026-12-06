@@ -20,6 +20,7 @@ import {
   splitCueToSpeakerTurns,
 } from "./mongolSubtitles";
 import { addOrUpdateAdminItem, getAdminItem } from "./adminCatalog";
+import { logAdminActivitiesBatch } from "./adminActivityLog";
 
 const GEMINI_CONFIG_KEY = "geminiAiSubtitleConfig";
 const GEMINI_IDB_BACKUP_KEY = "__gemini_config_backup_v2__";
@@ -4572,6 +4573,42 @@ export async function saveEpisodeTranslations(
   });
   _episodeTransMemoryCache.set(String(tmdbId), merged);
   storage.set(EP_TRANS_PREFIX + tmdbId, merged);
+
+  // Track newly added episode videos for admin activity reporting
+  const newlyAddedEpisodeLogs = [];
+  const catalogEntry = getAdminItem("tv", tmdbId);
+  const resolvedSeriesTitle =
+    String(
+      merged?.__meta_tv?.title ||
+        current?.__meta_tv?.title ||
+        catalogEntry?.customTitle ||
+        catalogEntry?.title ||
+        catalogEntry?.name ||
+        "",
+    ).trim();
+  for (const [epKey, val] of Object.entries(newEntries)) {
+    const epMatch = String(epKey || "").match(/^s(\d+)e(\d+)$/i);
+    if (!epMatch || !val || typeof val !== "object") continue;
+    const prevUrl = String(current?.[epKey]?.videoUrl || "").trim();
+    const nextUrl = String(val.videoUrl || "").trim();
+    if (!prevUrl && nextUrl) {
+      const season = Number(epMatch[1]);
+      const episode = Number(epMatch[2]);
+      newlyAddedEpisodeLogs.push({
+        actionType: "episode_add",
+        targetKey: `tv_${tmdbId}_s${season}e${episode}`,
+        tmdbId: Number(tmdbId) || null,
+        mediaType: "tv",
+        title: resolvedSeriesTitle,
+        season,
+        episode,
+        source: "video",
+      });
+    }
+  }
+  if (newlyAddedEpisodeLogs.length > 0) {
+    logAdminActivitiesBatch(newlyAddedEpisodeLogs).catch(() => {});
+  }
 
   const subKey = getEpisodeMetaSupabaseKey(tmdbId);
   let sbSynced = false;

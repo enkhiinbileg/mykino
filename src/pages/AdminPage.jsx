@@ -21,6 +21,7 @@ import AdminPlansTab from "../components/AdminPlansTab";
 import AdminAddTab from "../components/AdminAddTab";
 import AdminCatalogTab from "../components/AdminCatalogTab";
 import AdminCategoryLabelsTab from "../components/AdminCategoryLabelsTab";
+import AdminReportTab from "../components/AdminReportTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import {
   getGeminiKeyPoolStatus,
@@ -620,6 +621,7 @@ export default function AdminPage({
           { id: "add", label: "➕ Кино нэмэх" },
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
           { id: "categories", label: "🏷️ Ангилал орчуулга" },
+          { id: "report", label: "📊 Админ тайлан" },
           { id: "users", label: "👑 Хэрэглэгч & VIP" },
           { id: "system", label: "⚙️ AI & Систем" },
         ].map((tab) => {
@@ -677,6 +679,15 @@ export default function AdminPage({
       {/* ── TAB 3: CATEGORY TRANSLATIONS ── */}
       {activeAdminTab === "categories" && (
         <AdminCategoryLabelsTab catalog={catalog} onToast={showToast} />
+      )}
+
+      {/* ── TAB 3B: ADMIN ACTIVITY REPORT (DAILY HENTAI & EPISODES PER ADMIN) ── */}
+      {activeAdminTab === "report" && (
+        <AdminReportTab
+          catalog={catalog}
+          onSelect={onSelect}
+          onToast={showToast}
+        />
       )}
 
       {/* ── TAB 4: AI & SYSTEM CONFIG ── */}
