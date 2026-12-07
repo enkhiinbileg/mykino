@@ -24,6 +24,8 @@ export default function AdminOpsTab({ onToast }) {
   const [paymentStats, setPaymentStats] = useState({
     count: 0,
     totalAmount: 0,
+    qpayAmount: 0,
+    bankAmount: 0,
     pendingCount: 0,
   });
   const [loading, setLoading] = useState(true);
@@ -72,10 +74,23 @@ export default function AdminOpsTab({ onToast }) {
       if (!payRes.error && Array.isArray(payRes.data)) {
         const completed = payRes.data.filter((r) => r.status === "completed");
         const pending = payRes.data.filter((r) => r.status === "pending");
-        const total = completed.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        let total = 0;
+        let qpayAmount = 0;
+        let bankAmount = 0;
+        for (const r of completed) {
+          const amt = Number(r.amount) || 0;
+          total += amt;
+          if (String(r.transaction_id || "").startsWith("SUP-")) {
+            bankAmount += amt;
+          } else {
+            qpayAmount += amt;
+          }
+        }
         setPaymentStats({
           count: completed.length,
           totalAmount: total,
+          qpayAmount,
+          bankAmount,
           pendingCount: pending.length,
         });
 
@@ -291,10 +306,18 @@ export default function AdminOpsTab({ onToast }) {
             padding: 14,
           }}
         >
-          <div style={{ fontSize: 12, color: "var(--text3)" }}>Нийт орлого (QPay)</div>
+          <div style={{ fontSize: 12, color: "var(--text3)" }}>
+            Нийт орлого (QPay + Данс)
+          </div>
           <div style={{ fontSize: 22, fontWeight: 800, color: "var(--gold)", marginTop: 4 }}>
             {paymentStats.totalAmount.toLocaleString()}₮
           </div>
+          {paymentStats.bankAmount > 0 && (
+            <div style={{ fontSize: 11, color: "var(--text3)", marginTop: 3 }}>
+              QPay: {paymentStats.qpayAmount.toLocaleString()}₮ · Данс:{" "}
+              {paymentStats.bankAmount.toLocaleString()}₮
+            </div>
+          )}
         </div>
         <div
           style={{

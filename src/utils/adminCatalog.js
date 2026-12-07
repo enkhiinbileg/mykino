@@ -59,6 +59,35 @@ export function _setHentaiOnlyModeForTests(value) {
   _hentaiOnlyModeOverride = value === null ? null : Boolean(value);
 }
 
+export const ANIME_CATEGORY_ID = "anime";
+
+let _currentUserAnimeAccess = false;
+let _animeAccessTestOverride = null;
+
+export function canCurrentUserAccessAnime() {
+  return _animeAccessTestOverride !== null
+    ? _animeAccessTestOverride
+    : _currentUserAnimeAccess;
+}
+
+export function setCurrentUserAnimeAccess(allowed) {
+  const next = Boolean(allowed);
+  if (_currentUserAnimeAccess === next) return;
+  _currentUserAnimeAccess = next;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("streambert:anime-access-changed", {
+        detail: { allowed: next },
+      }),
+    );
+    window.dispatchEvent(new CustomEvent("streambert:admin-catalog-changed"));
+  }
+}
+
+export function _setAnimeAccessForTests(value) {
+  _animeAccessTestOverride = value === null ? null : Boolean(value);
+}
+
 export const HENTAI_GENRES = HENTAI_CATEGORIES_CATALOG;
 export const HENTAI_NAV_GENRES = HENTAI_GENRES.filter((g) => g.featuredInNav);
 
@@ -87,6 +116,7 @@ export const LEGACY_NON_HENTAI_CATEGORIES = [
 export const HENTAI_ADMIN_CATEGORIES = [
   { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
   { id: "hentai", label: "🔞 Хентай (18+)" },
+  { id: "anime", label: "🎌 Анимэ (Зөвхөн эрхтэй хүмүүст)" },
   ...HENTAI_GENRES.map((g) => ({
     id: g.id,
     label: `${g.emoji} ${g.label}`,
@@ -96,6 +126,7 @@ export const HENTAI_ADMIN_CATEGORIES = [
 export const ADMIN_CATEGORIES = [
   { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
   { id: "hentai", label: "🔞 Хентай (18+)" },
+  { id: "anime", label: "🎌 Анимэ (Зөвхөн эрхтэй хүмүүст)" },
   ...HENTAI_GENRES.map((g) => ({
     id: g.id,
     label: `${g.emoji} ${g.label}`,
@@ -148,8 +179,14 @@ export function hasHentaiGenreAssigned(item) {
   );
 }
 
-export function normalizeSiteCategory(catId) {
+export function normalizeSiteCategory(
+  catId,
+  { allowAnime = canCurrentUserAccessAnime() } = {},
+) {
   const clean = String(catId || "").trim();
+  if (clean === ANIME_CATEGORY_ID) {
+    return allowAnime ? ANIME_CATEGORY_ID : "all";
+  }
   if (isHentaiOnlyMode()) {
     if (!clean || clean === "all" || clean === "hentai") return "all";
     if (clean === "categories" || clean === "catalog") return clean;
@@ -196,9 +233,12 @@ export function isCatalogItemHidden(item) {
 
 export function isCatalogItemVisibleOnSite(
   item,
-  { ignoreSiteMode = false } = {},
+  { ignoreSiteMode = false, allowAnime = canCurrentUserAccessAnime() } = {},
 ) {
   if (!item || isCatalogItemHidden(item)) return false;
+  if (isAnimeCatalogItem(item)) {
+    return Boolean(allowAnime);
+  }
   if (!ignoreSiteMode && isHentaiOnlyMode()) {
     return isHentaiCatalogItem(item);
   }
@@ -207,11 +247,11 @@ export function isCatalogItemVisibleOnSite(
 
 export function getPublicAdminCatalog(
   catalog = null,
-  { ignoreSiteMode = false } = {},
+  { ignoreSiteMode = false, allowAnime = canCurrentUserAccessAnime() } = {},
 ) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
   return list.filter((item) =>
-    isCatalogItemVisibleOnSite(item, { ignoreSiteMode }),
+    isCatalogItemVisibleOnSite(item, { ignoreSiteMode, allowAnime }),
   );
 }
 
@@ -234,6 +274,14 @@ export function isAdultCatalogItem(item) {
   return (
     Array.isArray(item?.categories) &&
     item.categories.some((c) => ADULT_CATEGORY_IDS.has(c))
+  );
+}
+
+export function isAnimeCatalogItem(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.includes(ANIME_CATEGORY_ID) &&
+    !isAdultCatalogItem(item)
   );
 }
 
@@ -633,8 +681,11 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
     _adminAdded: true,
   };
 
+  const entryIsAnime = isAnimeCatalogItem(entry);
   let nextList = list.map((item) =>
-    isHero ? { ...item, isHero: false } : item,
+    isHero && isAnimeCatalogItem(item) === entryIsAnime
+      ? { ...item, isHero: false }
+      : item,
   );
 
   const existingIdx = nextList.findIndex(
@@ -744,11 +795,21 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
             );
           }
           if (finalEntry.isHero && !finalEntry.isHidden) {
-            await sb
-              .from("streambert_catalog")
-              .update({ is_hero: false })
-              .eq("is_hero", true)
-              .neq("item_key", key);
+            const finalIsAnime = isAnimeCatalogItem(finalEntry);
+            const sameSectionHeroKeys = getAdminCatalog()
+              .filter(
+                (item) =>
+                  `${item.media_type}_${item.id}` !== key &&
+                  isAnimeCatalogItem(item) === finalIsAnime,
+              )
+              .map((item) => `${item.media_type}_${item.id}`);
+            if (sameSectionHeroKeys.length > 0) {
+              await sb
+                .from("streambert_catalog")
+                .update({ is_hero: false })
+                .eq("is_hero", true)
+                .in("item_key", sameSectionHeroKeys);
+            }
           }
           await upsertCatalogRowsToSupabase(sb, [finalEntry]);
         } catch {}
@@ -847,14 +908,18 @@ export function getCatalogItemKey(item) {
 
 export function buildAdminCatalogMap(
   catalog = null,
-  { includeHidden = false, ignoreSiteMode = false } = {},
+  {
+    includeHidden = false,
+    ignoreSiteMode = false,
+    allowAnime = canCurrentUserAccessAnime(),
+  } = {},
 ) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
   const map = new Map();
   for (const entry of list) {
     if (
       !includeHidden &&
-      !isCatalogItemVisibleOnSite(entry, { ignoreSiteMode })
+      !isCatalogItemVisibleOnSite(entry, { ignoreSiteMode, allowAnime })
     ) {
       continue;
     }
@@ -869,7 +934,11 @@ export function buildAdminCatalogMap(
 export function isItemInAdminCatalog(
   item,
   catalog = null,
-  { includeHidden = false, ignoreSiteMode = false } = {},
+  {
+    includeHidden = false,
+    ignoreSiteMode = false,
+    allowAnime = canCurrentUserAccessAnime(),
+  } = {},
 ) {
   const key = getCatalogItemKey(item);
   if (!key) return false;
@@ -878,11 +947,13 @@ export function isItemInAdminCatalog(
     if (!entry) return false;
     return includeHidden
       ? true
-      : isCatalogItemVisibleOnSite(entry, { ignoreSiteMode });
+      : isCatalogItemVisibleOnSite(entry, { ignoreSiteMode, allowAnime });
   }
-  return buildAdminCatalogMap(catalog, { includeHidden, ignoreSiteMode }).has(
-    key,
-  );
+  return buildAdminCatalogMap(catalog, {
+    includeHidden,
+    ignoreSiteMode,
+    allowAnime,
+  }).has(key);
 }
 
 /**
@@ -893,13 +964,22 @@ export function isItemInAdminCatalog(
 export function filterItemsToAdminCatalog(
   items = [],
   catalog = null,
-  { mergeAdminFields = true, includeHidden = false, ignoreSiteMode = false } = {},
+  {
+    mergeAdminFields = true,
+    includeHidden = false,
+    ignoreSiteMode = false,
+    allowAnime = canCurrentUserAccessAnime(),
+  } = {},
 ) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const adminMap =
     catalog instanceof Map
       ? catalog
-      : buildAdminCatalogMap(catalog, { includeHidden, ignoreSiteMode });
+      : buildAdminCatalogMap(catalog, {
+          includeHidden,
+          ignoreSiteMode,
+          allowAnime,
+        });
   if (adminMap.size === 0) return [];
 
   const out = [];
@@ -909,7 +989,7 @@ export function filterItemsToAdminCatalog(
     if (!adminEntry) continue;
     if (
       !includeHidden &&
-      !isCatalogItemVisibleOnSite(adminEntry, { ignoreSiteMode })
+      !isCatalogItemVisibleOnSite(adminEntry, { ignoreSiteMode, allowAnime })
     ) {
       continue;
     }
@@ -961,6 +1041,9 @@ export function guessDefaultAdminCategories(item, mt = null) {
       item,
       existingCategories: ["hentai", item._presetCategory],
     }).categories;
+  }
+  if (item?._presetCategory === ANIME_CATEGORY_ID) {
+    return [ANIME_CATEGORY_ID];
   }
   if (item?._presetCategory === "adult") {
     return ["adult"];

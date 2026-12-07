@@ -22,7 +22,9 @@ import AdminAddTab from "../components/AdminAddTab";
 import AdminCatalogTab from "../components/AdminCatalogTab";
 import AdminCategoryLabelsTab from "../components/AdminCategoryLabelsTab";
 import AdminReportTab from "../components/AdminReportTab";
+import AdminSupportTab from "../components/AdminSupportTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
+import { useSupportNotifications } from "../utils/support";
 import {
   getGeminiKeyPoolStatus,
   subscribeGeminiKeyPool,
@@ -94,6 +96,22 @@ function getUserVipStatus(u) {
     ? new Date(u.secret_vip_expiration).toLocaleDateString("mn-MN")
     : null;
 
+  const animeExpTime = u?.anime_vip_expiration
+    ? new Date(u.anime_vip_expiration).getTime()
+    : null;
+  const activeAnime =
+    Boolean(u?.is_anime_vip) &&
+    (animeExpTime === null || animeExpTime > now);
+  const isAnimeLifetime =
+    Boolean(u?.is_anime_vip) && animeExpTime === null;
+  const animeDaysLeft =
+    activeAnime && animeExpTime !== null
+      ? Math.max(1, Math.ceil((animeExpTime - now) / (1000 * 60 * 60 * 24)))
+      : null;
+  const animeExpStr = u?.anime_vip_expiration
+    ? new Date(u.anime_vip_expiration).toLocaleDateString("mn-MN")
+    : null;
+
   const isOnline =
     u?.last_seen && Date.now() - new Date(u.last_seen).getTime() < 15 * 60 * 1000;
 
@@ -108,6 +126,10 @@ function getUserVipStatus(u) {
     isSecretLifetime,
     secretDaysLeft,
     secretExpStr,
+    activeAnime,
+    isAnimeLifetime,
+    animeDaysLeft,
+    animeExpStr,
     isOnline,
   };
 }
@@ -117,11 +139,21 @@ export default function AdminPage({
   onSelect,
   initialPreset = null,
   initialTab = null,
+  pendingSupportCount: pendingSupportCountProp = null,
 }) {
   const { user, isAdmin, refreshProfile } = useAuth();
+  const hasExternalSupportCount = typeof pendingSupportCountProp === "number";
+  const { adminPendingCount: localPendingSupportCount } = useSupportNotifications({
+    user,
+    isAdmin,
+    enabled: !hasExternalSupportCount,
+  });
+  const pendingSupportCount = hasExternalSupportCount
+    ? pendingSupportCountProp
+    : localPendingSupportCount;
   const [activeAdminTab, setActiveAdminTab] = useState(
     () => initialTab || "add",
-  ); // "add" | "catalog" | "categories" | "users" | "system"
+  ); // "add" | "catalog" | "categories" | "support" | "users" | "system"
 
   useEffect(() => {
     if (initialTab) {
@@ -161,6 +193,7 @@ export default function AdminPage({
     totalUsers: 0,
     activeVipCount: 0,
     activeSecretCount: 0,
+    activeAnimeCount: 0,
     expiringSoonCount: 0,
     expiredVipCount: 0,
     adminCount: 0,
@@ -283,12 +316,22 @@ export default function AdminPage({
     grantTier === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
   );
 
-  const getActiveGrantPreviewLabel = (activeVip = false, activeSecret = false) => {
+  const getActiveGrantPreviewLabel = (
+    activeVip = false,
+    activeSecret = false,
+    activeAnime = false,
+  ) => {
+    const isAnime = grantTier === "anime";
     const isSecret = grantTier === "secret";
-    const actionWord = (isSecret ? activeSecret : activeVip) ? "сунгах" : "олгох";
-    const icon = isSecret ? "🔥" : "👑";
-    const label = isSecret ? "Secret" : "VIP";
-    if (grantMode === "lifetime") {
+    const currentlyActive = isAnime
+      ? activeAnime
+      : isSecret
+        ? activeSecret
+        : activeVip;
+    const actionWord = currentlyActive ? "сунгах" : "олгох";
+    const icon = isAnime ? "🎌" : isSecret ? "🔥" : "👑";
+    const label = isAnime ? "Анимэ" : isSecret ? "Secret" : "VIP";
+    if (grantMode === "lifetime" || (isAnime && grantMode === "plan")) {
       return `♾️ Хугацаагүй ${label} ${actionWord}`;
     }
     if (grantMode === "days") {
@@ -329,6 +372,8 @@ export default function AdminPage({
       payload.customDays = Number(customGrantDays) || 7;
     } else if (grantMode === "date") {
       payload.customExpirationDate = customGrantDate;
+    } else if (effectiveTier === "anime") {
+      payload.isLifetime = true;
     } else {
       payload.plan = plan;
     }
@@ -346,7 +391,8 @@ export default function AdminPage({
           await refreshProfile();
         }
         refreshVipStatsAndHistory();
-        const icon = res.tier === "secret" ? "🔥" : "👑";
+        const icon =
+          res.tier === "anime" ? "🎌" : res.tier === "secret" ? "🔥" : "👑";
         showToast(
           `${icon} ${targetUser.full_name || targetUser.email}-д «${res.packageTitle || plan?.title || "VIP"}» амжилттай олголоо!`,
         );
@@ -373,7 +419,12 @@ export default function AdminPage({
           await refreshProfile();
         }
         refreshVipStatsAndHistory();
-        const label = tier === "secret" ? "Secret (18+)" : "VIP";
+        const label =
+          tier === "anime"
+            ? "Анимэ хэсгийн"
+            : tier === "secret"
+              ? "Secret (18+)"
+              : "VIP";
         showToast(
           `✓ ${targetUser.full_name || targetUser.email}-ийн ${label} эрхийг цуцаллаа`,
         );
@@ -439,6 +490,7 @@ export default function AdminPage({
     const st = getUserVipStatus(u);
     if (userFilter === "vip") return st.activeVip;
     if (userFilter === "secret") return st.activeSecret;
+    if (userFilter === "anime") return st.activeAnime;
     if (userFilter === "expiring") return st.isExpiringSoon;
     if (userFilter === "expired") return !st.activeVip;
     if (userFilter === "admin") return Boolean(u.is_admin) || isOwnerEmail(u.email);
@@ -622,6 +674,11 @@ export default function AdminPage({
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
           { id: "categories", label: "🏷️ Ангилал орчуулга" },
           { id: "report", label: "📊 Админ тайлан" },
+          {
+            id: "support",
+            label: "🎧 Тусламж & Төлбөр",
+            badge: pendingSupportCount,
+          },
           { id: "users", label: "👑 Хэрэглэгч & VIP" },
           { id: "system", label: "⚙️ AI & Систем" },
         ].map((tab) => {
@@ -645,9 +702,26 @@ export default function AdminPage({
                   : "var(--surface)",
                 color: active ? "#fff" : "var(--text2)",
                 transition: "all 0.15s",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
               }}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {tab.badge > 0 && (
+                <span
+                  style={{
+                    background: "#e50914",
+                    color: "#fff",
+                    borderRadius: 999,
+                    padding: "1px 7px",
+                    fontSize: 11,
+                    fontWeight: 800,
+                  }}
+                >
+                  {tab.badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -688,6 +762,11 @@ export default function AdminPage({
           onSelect={onSelect}
           onToast={showToast}
         />
+      )}
+
+      {/* ── TAB 3C: SUPPORT & PAYMENT RECEIPT VERIFICATION CENTER ── */}
+      {activeAdminTab === "support" && (
+        <AdminSupportTab onToast={showToast} />
       )}
 
       {/* ── TAB 4: AI & SYSTEM CONFIG ── */}
@@ -916,6 +995,14 @@ export default function AdminPage({
                 borderColor: "rgba(244,63,94,0.5)",
               },
               {
+                id: "anime",
+                label: "Анимэ эрхтэй",
+                value: userStats.activeAnimeCount || 0,
+                icon: "🎌",
+                color: "#a5b4fc",
+                borderColor: "rgba(129,140,248,0.55)",
+              },
+              {
                 id: "expiring",
                 label: "Удахгүй дуусах (≤5х)",
                 value: userStats.expiringSoonCount,
@@ -1022,7 +1109,12 @@ export default function AdminPage({
                       style={{
                         fontSize: 12.5,
                         fontWeight: 700,
-                        color: grantTier === "secret" ? "#fb7185" : "var(--gold)",
+                        color:
+                          grantTier === "anime"
+                            ? "#a5b4fc"
+                            : grantTier === "secret"
+                              ? "#fb7185"
+                              : "var(--gold)",
                         display: "flex",
                         alignItems: "center",
                         gap: 6,
@@ -1033,15 +1125,21 @@ export default function AdminPage({
                     {[
                       { id: "vip", label: "👑 Энгийн VIP" },
                       { id: "secret", label: "🔥 Secret (18+)" },
+                      { id: "anime", label: "🎌 Анимэ эрх (Нууц)" },
                     ].map((t) => {
                       const active = grantTier === t.id;
                       const isSec = t.id === "secret";
+                      const isAni = t.id === "anime";
                       return (
                         <button
                           key={t.id}
                           type="button"
                           onClick={() => {
                             setGrantTier(t.id);
+                            if (isAni) {
+                              if (grantMode === "plan") setGrantMode("lifetime");
+                              return;
+                            }
                             const matching = vipPlans.filter((p) =>
                               isSec ? isSecretPlan(p) : !isSecretPlan(p),
                             );
@@ -1056,19 +1154,25 @@ export default function AdminPage({
                             fontWeight: 800,
                             cursor: "pointer",
                             border: active
-                              ? isSec
-                                ? "1px solid rgba(244, 63, 94, 0.8)"
-                                : "1px solid var(--gold)"
+                              ? isAni
+                                ? "1px solid rgba(129, 140, 248, 0.85)"
+                                : isSec
+                                  ? "1px solid rgba(244, 63, 94, 0.8)"
+                                  : "1px solid var(--gold)"
                               : "1px solid var(--border)",
                             background: active
-                              ? isSec
-                                ? "rgba(244, 63, 94, 0.2)"
-                                : "rgba(245, 197, 24, 0.18)"
+                              ? isAni
+                                ? "rgba(99, 102, 241, 0.24)"
+                                : isSec
+                                  ? "rgba(244, 63, 94, 0.2)"
+                                  : "rgba(245, 197, 24, 0.18)"
                               : "var(--surface)",
                             color: active
-                              ? isSec
-                                ? "#fb7185"
-                                : "var(--gold)"
+                              ? isAni
+                                ? "#c7d2fe"
+                                : isSec
+                                  ? "#fb7185"
+                                  : "var(--gold)"
                               : "var(--text2)",
                           }}
                         >
@@ -1081,10 +1185,18 @@ export default function AdminPage({
                   {/* Grant Mode Pills */}
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {[
-                      { id: "plan", label: "📦 Багцаар" },
+                      ...(grantTier === "anime"
+                        ? []
+                        : [{ id: "plan", label: "📦 Багцаар" }]),
                       { id: "days", label: "📅 Дурын хоногоор" },
                       { id: "date", label: "📆 Дуусах огноогоор" },
-                      { id: "lifetime", label: "♾️ Хугацаагүй VIP" },
+                      {
+                        id: "lifetime",
+                        label:
+                          grantTier === "anime"
+                            ? "♾️ Хугацаагүй эрх"
+                            : "♾️ Хугацаагүй VIP",
+                      },
                     ].map((m) => {
                       const active = grantMode === m.id;
                       return (
@@ -1124,7 +1236,7 @@ export default function AdminPage({
                   }}
                 >
                   <div>
-                    {grantMode === "plan" && (
+                    {grantMode === "plan" && grantTier !== "anime" && (
                       <div>
                         <label
                           style={{
@@ -1254,19 +1366,37 @@ export default function AdminPage({
                       </div>
                     )}
 
-                    {grantMode === "lifetime" && (
+                    {(grantMode === "lifetime" ||
+                      (grantTier === "anime" && grantMode === "plan")) && (
                       <div
                         style={{
                           padding: "9px 12px",
-                          background: "rgba(245, 197, 24, 0.1)",
-                          border: "1px dashed rgba(245, 197, 24, 0.45)",
+                          background:
+                            grantTier === "anime"
+                              ? "rgba(99, 102, 241, 0.14)"
+                              : "rgba(245, 197, 24, 0.1)",
+                          border:
+                            grantTier === "anime"
+                              ? "1px dashed rgba(129, 140, 248, 0.55)"
+                              : "1px dashed rgba(245, 197, 24, 0.45)",
                           borderRadius: 8,
                           fontSize: 12.5,
-                          color: "var(--gold)",
+                          color: grantTier === "anime" ? "#c7d2fe" : "var(--gold)",
                           fontWeight: 600,
                         }}
                       >
-                        ♾️ Сонгосон хэрэглэгчид хугацаа дуусахгүй <strong>Байнгын VIP (Lifetime)</strong> эрх олгоно.
+                        {grantTier === "anime" ? (
+                          <>
+                            🎌 Сонгосон хэрэглэгчид нууц{" "}
+                            <strong>Анимэ хэсгийг харах &amp; үзэх байнгын эрх</strong>{" "}
+                            олгоно (энгийн хэрэглэгчдэд энэ хэсэг огт харагдахгүй).
+                          </>
+                        ) : (
+                          <>
+                            ♾️ Сонгосон хэрэглэгчид хугацаа дуусахгүй{" "}
+                            <strong>Байнгын VIP (Lifetime)</strong> эрх олгоно.
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1397,6 +1527,7 @@ export default function AdminPage({
                       { id: "all", label: `Бүгд (${userList.length})` },
                       { id: "vip", label: "👑 Идэвхтэй VIP" },
                       { id: "secret", label: "🔥 Идэвхтэй Secret" },
+                      { id: "anime", label: "🎌 Анимэ эрхтэй" },
                       { id: "expiring", label: "⏳ Удахгүй дуусах" },
                       { id: "expired", label: "⌛ VIP бус / Дууссан" },
                       { id: "admin", label: "🛡️ Админууд" },
@@ -1655,6 +1786,15 @@ export default function AdminPage({
                                   </span>
                                 )}
 
+                                {st.activeAnime && (
+                                  <span className="kat-badge-anime">
+                                    🎌 АНИМЭ{" "}
+                                    {st.isAnimeLifetime
+                                      ? "(♾️)"
+                                      : `(${st.animeDaysLeft}х)`}
+                                  </span>
+                                )}
+
                                 {st.isExpiringSoon && (
                                   <span
                                     style={{
@@ -1746,6 +1886,13 @@ export default function AdminPage({
                                   </span>
                                 )}
 
+                                {st.activeAnime && st.animeExpStr && (
+                                  <span style={{ color: "#a5b4fc" }}>
+                                    • Анимэ дуусах:{" "}
+                                    <strong>{st.animeExpStr}</strong>
+                                  </span>
+                                )}
+
                                 {u.last_seen && (
                                   <span>
                                     • Сүүлд орсон:{" "}
@@ -1774,10 +1921,15 @@ export default function AdminPage({
                                 padding: "7px 13px",
                                 fontSize: 12,
                                 background:
-                                  grantTier === "secret"
-                                    ? "linear-gradient(135deg, #f43f5e, #be123c)"
-                                    : "linear-gradient(135deg, #f5c518, #ff8c00)",
-                                color: grantTier === "secret" ? "#fff" : "#111",
+                                  grantTier === "anime"
+                                    ? "linear-gradient(135deg, #6366f1, #4f46e5)"
+                                    : grantTier === "secret"
+                                      ? "linear-gradient(135deg, #f43f5e, #be123c)"
+                                      : "linear-gradient(135deg, #f5c518, #ff8c00)",
+                                color:
+                                  grantTier === "secret" || grantTier === "anime"
+                                    ? "#fff"
+                                    : "#111",
                                 fontWeight: 800,
                                 border: "none",
                               }}
@@ -1787,6 +1939,7 @@ export default function AdminPage({
                                 : getActiveGrantPreviewLabel(
                                     st.activeVip,
                                     st.activeSecret,
+                                    st.activeAnime,
                                   )}
                             </button>
 
@@ -1913,6 +2066,38 @@ export default function AdminPage({
                                         "1px solid rgba(244, 63, 94, 0.45)",
                                       background: "rgba(244, 63, 94, 0.14)",
                                       color: "#fb7185",
+                                    }}
+                                  >
+                                    {q.label}
+                                  </button>
+                                ))}
+                                {[
+                                  {
+                                    label: "🎌 +30х Анимэ",
+                                    opts: { customDays: 30, tier: "anime" },
+                                  },
+                                  {
+                                    label: "🎌 ♾️ Анимэ",
+                                    opts: { isLifetime: true, tier: "anime" },
+                                  },
+                                ].map((q) => (
+                                  <button
+                                    key={q.label}
+                                    type="button"
+                                    disabled={grantingUserId === u.id}
+                                    onClick={() =>
+                                      handleGrantVipToUser(u, q.opts)
+                                    }
+                                    style={{
+                                      padding: "5px 10px",
+                                      borderRadius: 7,
+                                      fontSize: 11.5,
+                                      fontWeight: 700,
+                                      cursor: "pointer",
+                                      border:
+                                        "1px solid rgba(129, 140, 248, 0.5)",
+                                      background: "rgba(99, 102, 241, 0.16)",
+                                      color: "#c7d2fe",
                                     }}
                                   >
                                     {q.label}
@@ -2104,6 +2289,85 @@ export default function AdminPage({
                                       }}
                                     >
                                       ✕ Secret эрх цуцлах
+                                    </button>
+                                  ))}
+
+                                {/* Revoke Private Anime Access */}
+                                {st.activeAnime &&
+                                  (confirmRevokeUserId === `anime_${u.id}` ? (
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 6,
+                                        background: "rgba(99, 102, 241, 0.18)",
+                                        border:
+                                          "1px solid rgba(129, 140, 248, 0.55)",
+                                        padding: "4px 8px",
+                                        borderRadius: 8,
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          fontSize: 11.5,
+                                          color: "#c7d2fe",
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        Анимэ эрх цуцлах уу?
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={grantingUserId === u.id}
+                                        onClick={() =>
+                                          handleRevokeUserVip(u, "anime")
+                                        }
+                                        style={{
+                                          background: "#4f46e5",
+                                          color: "#fff",
+                                          border: "none",
+                                          borderRadius: 5,
+                                          padding: "3px 8px",
+                                          fontSize: 11,
+                                          fontWeight: 700,
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        Тийм, цуцлах
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmRevokeUserId(null)
+                                        }
+                                        style={{
+                                          background: "transparent",
+                                          color: "var(--text2)",
+                                          border: "none",
+                                          fontSize: 11,
+                                          cursor: "pointer",
+                                          padding: "3px 6px",
+                                        }}
+                                      >
+                                        Болих
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary"
+                                      disabled={grantingUserId === u.id}
+                                      onClick={() =>
+                                        setConfirmRevokeUserId(`anime_${u.id}`)
+                                      }
+                                      style={{
+                                        padding: "5px 11px",
+                                        fontSize: 11.5,
+                                        color: "#a5b4fc",
+                                        borderColor: "rgba(129,140,248,0.45)",
+                                      }}
+                                    >
+                                      ✕ Анимэ эрх цуцлах
                                     </button>
                                   ))}
                               </div>

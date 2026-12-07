@@ -35,6 +35,9 @@ export default function Sidebar({
   onShowShortcuts,
   onOpenAuth,
   onOpenVip,
+  onOpenSupport,
+  supportUnreadCount = 0,
+  adminPendingSupportCount = 0,
   vipModalOpen = false,
 }) {
   const {
@@ -42,6 +45,8 @@ export default function Sidebar({
     profile,
     isVip,
     isSecretVip,
+    isAnimeVip,
+    canAccessAnime,
     vipDaysLeft,
     secretVipDaysLeft,
     isAdmin,
@@ -87,7 +92,7 @@ export default function Sidebar({
     null;
 
   const hentaiOnly = isHentaiOnlyMode();
-  const navCategories = getNavCategories();
+  const navCategories = getNavCategories({ allowAnime: canAccessAnime });
 
   return (
     <>
@@ -143,7 +148,8 @@ export default function Sidebar({
               className={`kat-nav-link${
                 page === "home" &&
                 activeCategory !== "all" &&
-                activeCategory !== "catalog"
+                activeCategory !== "catalog" &&
+                activeCategory !== "anime"
                   ? " active"
                   : ""
               }`}
@@ -152,6 +158,19 @@ export default function Sidebar({
             >
               Ангилал
             </button>
+
+            {canAccessAnime && (
+              <button
+                type="button"
+                className={`kat-nav-link kat-nav-link--anime${
+                  page === "home" && activeCategory === "anime" ? " active" : ""
+                }`}
+                onClick={() => handleCatClick("anime")}
+                title="Анимэ хэсэг (Зөвхөн эрхтэй хэрэглэгчдэд)"
+              >
+                Анимэ
+              </button>
+            )}
           </>
         ) : (
           navCategories.map((cat) => {
@@ -186,6 +205,9 @@ export default function Sidebar({
             onClick={() => onNavigate("admin")}
           >
             Админ
+            {adminPendingSupportCount > 0 && (
+              <span className="kat-nav-badge">{adminPendingSupportCount}</span>
+            )}
           </button>
         )}
 
@@ -356,6 +378,22 @@ export default function Sidebar({
                 </span>
               )}
               <span className="kat-user-name">{displayName}</span>
+              {supportUnreadCount > 0 && (
+                <span
+                  style={{
+                    background: "#e50914",
+                    color: "#fff",
+                    borderRadius: 999,
+                    padding: "1px 6px",
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    marginLeft: 2,
+                  }}
+                  title={`${supportUnreadCount} шинэ хариу ирсэн`}
+                >
+                  {supportUnreadCount}
+                </span>
+              )}
             </button>
 
             {menuOpen && (
@@ -376,6 +414,9 @@ export default function Sidebar({
                     {!hentaiOnly && isVip && <span className="kat-badge-vip">VIP</span>}
                     {isSecretVip && (
                       <span className="kat-badge-secret">🔥 SECRET</span>
+                    )}
+                    {isAnimeVip && (
+                      <span className="kat-badge-anime">🎌 АНИМЭ</span>
                     )}
                     {isAdmin && <span className="kat-badge-admin">ADMIN</span>}
                   </div>
@@ -438,11 +479,54 @@ export default function Sidebar({
                   className="kat-user-dropdown-item"
                   onClick={() => {
                     setMenuOpen(false);
+                    onOpenSupport?.({
+                      mode: supportUnreadCount > 0 ? "tickets" : "new",
+                    });
+                  }}
+                >
+                  <span>🎧</span>
+                  <span style={{ flex: 1, textAlign: "left" }}>
+                    Тусламж & Төлбөр лавлах
+                  </span>
+                  {supportUnreadCount > 0 && (
+                    <span
+                      style={{
+                        background: "#e50914",
+                        color: "#fff",
+                        borderRadius: 999,
+                        padding: "1px 7px",
+                        fontSize: 11,
+                        fontWeight: 800,
+                      }}
+                    >
+                      {supportUnreadCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  className="kat-user-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
                     onNavigate("history");
                   }}
                 >
                   <span>🔖</span> Хадгалсан жагсаалт ({savedList.length})
                 </button>
+
+                {canAccessAnime && (
+                  <button
+                    type="button"
+                    className="kat-user-dropdown-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleCatClick("anime");
+                    }}
+                  >
+                    <span>🎌</span> Анимэ хэсэг
+                  </button>
+                )}
 
                 {isAdmin && (
                   <button
@@ -450,10 +534,32 @@ export default function Sidebar({
                     className="kat-user-dropdown-item"
                     onClick={() => {
                       setMenuOpen(false);
-                      onNavigate("admin");
+                      onNavigate(
+                        "admin",
+                        adminPendingSupportCount > 0
+                          ? { initialTab: "support" }
+                          : null,
+                      );
                     }}
                   >
-                    <span>⚡</span> Админ самбар
+                    <span>⚡</span>
+                    <span style={{ flex: 1, textAlign: "left" }}>
+                      Админ самбар
+                    </span>
+                    {adminPendingSupportCount > 0 && (
+                      <span
+                        style={{
+                          background: "#e50914",
+                          color: "#fff",
+                          borderRadius: 999,
+                          padding: "1px 7px",
+                          fontSize: 11,
+                          fontWeight: 800,
+                        }}
+                      >
+                        {adminPendingSupportCount}
+                      </span>
+                    )}
                   </button>
                 )}
 
@@ -608,6 +714,7 @@ export default function Sidebar({
         open={catSheetOpen}
         onClose={() => setCatSheetOpen(false)}
         activeCategory={activeCategory}
+        canAccessAnime={canAccessAnime}
         onSelectCategory={(catId) => {
           setCatSheetOpen(false);
           handleCatClick(catId);

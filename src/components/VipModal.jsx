@@ -137,6 +137,7 @@ export async function saveVipBankConfig(cfg) {
 export default function VipModal({
   onClose,
   onOpenAuth,
+  onOpenSupport,
   onToast,
   initialTab = "all",
 }) {
@@ -1559,6 +1560,105 @@ export default function VipModal({
                     💡 <strong>Нэмэлт санамж:</strong> {bankCfg.paymentNote}
                   </div>
                 )}
+
+                {onOpenSupport && (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      padding: "12px 14px",
+                      background: "rgba(62, 207, 142, 0.12)",
+                      border: "1px solid rgba(62, 207, 142, 0.45)",
+                      borderRadius: 10,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5, color: "#fff" }}>
+                      <strong>📤 Дансаар шилжүүлэг хийсэн үү?</strong>
+                      <div style={{ color: "var(--text2)", fontSize: 11.5, marginTop: 2 }}>
+                        Төлбөрийн баримтын скрийншотоо илгээмэгц админ шалгаад эрхийг шууд нээнэ.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const finalAmt = promoApplied
+                          ? promoApplied.finalAmount
+                          : Number(selectedPlan.price);
+                        onClose?.();
+                        onOpenSupport({
+                          mode: "new",
+                          forceNew: true,
+                          category: "payment_receipt",
+                          plan: selectedPlan,
+                          expectedAmount: finalAmt,
+                          promoCode: activePromoCode,
+                          paymentMethod: "bank_transfer",
+                        });
+                      }}
+                      style={{
+                        background: "#3ecf8e",
+                        color: "#0b1310",
+                        fontWeight: 800,
+                        border: "none",
+                        fontSize: 12.5,
+                        padding: "8px 14px",
+                      }}
+                    >
+                      📤 Төлбөрийн баримт илгээх →
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {onOpenSupport && payMethod === "qpay" && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  padding: "10px 14px",
+                  background: "rgba(255,255,255,0.03)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 10,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                  fontSize: 12,
+                }}
+              >
+                <span style={{ color: "var(--text2)" }}>
+                  💬 QPay төлбөр төлсөн боловч эрх нээгдээгүй эсвэл баримтаа шалгуулах уу?
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: "6px 12px" }}
+                  onClick={() => {
+                    const finalAmt = promoApplied
+                      ? promoApplied.finalAmount
+                      : Number(selectedPlan.price);
+                    onClose?.();
+                    onOpenSupport({
+                      mode: "new",
+                      forceNew: true,
+                      category: "payment_inquiry",
+                      plan: selectedPlan,
+                      expectedAmount: finalAmt,
+                      promoCode: activePromoCode,
+                      paymentMethod: "qpay",
+                      relatedPaymentId: qpayInvoice?.paymentId || null,
+                      qpayInvoiceId: qpayInvoice?.qpayInvoiceId || "",
+                    });
+                  }}
+                >
+                  🎧 Админаас лавлах / Баримт илгээх
+                </button>
               </div>
             )}
 
@@ -1857,6 +1957,39 @@ export default function VipModal({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {onOpenSupport && (
+              <div
+                style={{
+                  marginTop: 20,
+                  padding: "12px 16px",
+                  background: "var(--surface2)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 12,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 12.5, color: "var(--text2)" }}>
+                  🎧 <strong style={{ color: "#fff" }}>Төлбөрийн баримт илгээх</strong> эсвэл{" "}
+                  төлбөр төлсөн ч эрх нээгдээгүй бол админтай шууд холбогдоно уу.
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12.5, padding: "7px 14px", fontWeight: 700 }}
+                  onClick={() => {
+                    onClose?.();
+                    onOpenSupport({ mode: "new", category: "payment_receipt" });
+                  }}
+                >
+                  📤 Баримт илгээх / Админаас лавлах
+                </button>
               </div>
             )}
           </>

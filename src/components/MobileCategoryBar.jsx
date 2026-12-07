@@ -20,6 +20,8 @@ import {
   HENTAI_NAV_GENRES,
   isHentaiOnlyMode,
   isHentaiCatalogItem,
+  isAnimeCatalogItem,
+  canCurrentUserAccessAnime,
 } from "../utils/adminCatalog";
 
 export const FULL_NAV_CATEGORIES = [
@@ -54,18 +56,54 @@ export const NAV_CATEGORIES = HENTAI_ONLY_MODE
   ? HENTAI_NAV_CATEGORIES
   : FULL_NAV_CATEGORIES;
 
-export function getNavCategories() {
-  if (!isHentaiOnlyMode()) return FULL_NAV_CATEGORIES;
+const PRIVATE_ANIME_SHEET_ITEM = {
+  id: "anime",
+  label: "Анимэ",
+  shortLabel: "Анимэ",
+  enLabel: "ANIME",
+  keywords: ["анимэ", "anime", "япон", "цуврал"],
+};
+
+export function getNavCategories({
+  allowAnime = canCurrentUserAccessAnime(),
+} = {}) {
+  if (!isHentaiOnlyMode()) {
+    if (!allowAnime) return FULL_NAV_CATEGORIES;
+    const hentaiIdx = FULL_NAV_CATEGORIES.findIndex((c) => c.id === "hentai");
+    if (hentaiIdx === -1) {
+      return [...FULL_NAV_CATEGORIES, { id: "anime", label: "Анимэ" }];
+    }
+    return [
+      ...FULL_NAV_CATEGORIES.slice(0, hentaiIdx),
+      { id: "anime", label: "Анимэ" },
+      ...FULL_NAV_CATEGORIES.slice(hentaiIdx),
+    ];
+  }
   return [
     { id: "all", label: "Нүүр" },
+    ...(allowAnime ? [{ id: "anime", label: "Анимэ" }] : []),
     ...HENTAI_NAV_GENRES.map((g) => ({ id: g.id, label: g.shortLabel })),
   ];
 }
 
-export function getAllSheetCategories() {
-  if (!isHentaiOnlyMode()) return FULL_NAV_CATEGORIES;
+export function getAllSheetCategories({
+  allowAnime = canCurrentUserAccessAnime(),
+} = {}) {
+  if (!isHentaiOnlyMode()) {
+    if (!allowAnime) return FULL_NAV_CATEGORIES;
+    const hentaiIdx = FULL_NAV_CATEGORIES.findIndex((c) => c.id === "hentai");
+    if (hentaiIdx === -1) {
+      return [...FULL_NAV_CATEGORIES, PRIVATE_ANIME_SHEET_ITEM];
+    }
+    return [
+      ...FULL_NAV_CATEGORIES.slice(0, hentaiIdx),
+      PRIVATE_ANIME_SHEET_ITEM,
+      ...FULL_NAV_CATEGORIES.slice(hentaiIdx),
+    ];
+  }
   return [
     { id: "all", label: "Нүүр", enLabel: "HOME", keywords: ["нүүр", "all", "home"] },
+    ...(allowAnime ? [PRIVATE_ANIME_SHEET_ITEM] : []),
     ...HENTAI_GENRES.map((g) => ({
       id: g.id,
       label: g.label,
@@ -154,6 +192,12 @@ const CATEGORY_META = {
     accentBg: "rgba(229, 9, 20, 0.16)",
     icon: () => <HomeIcon />,
     fullWidth: true,
+  },
+  anime: {
+    subtitle: "Тусгай эрхтэй анимэ сан",
+    accent: "#818cf8",
+    accentBg: "rgba(99, 102, 241, 0.18)",
+    monogram: "AN",
   },
   ...HENTAI_GENRE_META,
   kdrama: {
@@ -351,17 +395,21 @@ function BottomSheet({ open, onClose, title, headerRight, footer, children, clas
   return createPortal(sheetNode, document.body);
 }
 
-function computeCatalogCategoryCounts() {
-  const items = getPublicAdminCatalog() || [];
+function computeCatalogCategoryCounts(allowAnime = canCurrentUserAccessAnime()) {
+  const items = getPublicAdminCatalog(null, { allowAnime }) || [];
   const hentaiOnly = isHentaiOnlyMode();
-  const categories = getAllSheetCategories();
+  const categories = getAllSheetCategories({ allowAnime });
   const counts = {
     all: hentaiOnly
       ? items.filter((a) => isHentaiCatalogItem(a)).length
-      : items.filter((a) => !isAdultCatalogItem(a)).length,
+      : items.filter((a) => !isAdultCatalogItem(a) && !isAnimeCatalogItem(a)).length,
   };
   for (const cat of categories) {
     if (cat.id === "all") continue;
+    if (cat.id === "anime") {
+      counts.anime = items.filter((a) => isAnimeCatalogItem(a)).length;
+      continue;
+    }
     counts[cat.id] = items.filter((a) =>
       (a.categories || []).includes(cat.id),
     ).length;
@@ -375,9 +423,14 @@ export function CategoryBottomSheet({
   activeCategory = "all",
   onSelectCategory,
   categoryCounts = null,
+  canAccessAnime = undefined,
 }) {
+  const allowAnime =
+    canAccessAnime !== undefined
+      ? Boolean(canAccessAnime)
+      : canCurrentUserAccessAnime();
   const [liveCounts, setLiveCounts] = useState(() =>
-    categoryCounts ? categoryCounts : computeCatalogCategoryCounts(),
+    categoryCounts ? categoryCounts : computeCatalogCategoryCounts(allowAnime),
   );
   const [sheetQuery, setSheetQuery] = useState("");
   const [, setLabelsTick] = useState(0);
@@ -421,16 +474,20 @@ export function CategoryBottomSheet({
       return;
     }
     if (!open) return;
-    const refresh = () => setLiveCounts(computeCatalogCategoryCounts());
+    const refresh = () =>
+      setLiveCounts(computeCatalogCategoryCounts(allowAnime));
     refresh();
     window.addEventListener("streambert:admin-catalog-changed", refresh);
-    return () =>
+    window.addEventListener("streambert:anime-access-changed", refresh);
+    return () => {
       window.removeEventListener("streambert:admin-catalog-changed", refresh);
-  }, [open, categoryCounts]);
+      window.removeEventListener("streambert:anime-access-changed", refresh);
+    };
+  }, [open, categoryCounts, allowAnime]);
 
   const counts = categoryCounts || liveCounts;
   const hentaiOnly = isHentaiOnlyMode();
-  const allCategories = getAllSheetCategories();
+  const allCategories = getAllSheetCategories({ allowAnime });
 
   const visibleCategories = (() => {
     const q = sheetQuery.trim().toLowerCase();
@@ -451,14 +508,20 @@ export function CategoryBottomSheet({
         })
       : allCategories;
     if (!hentaiOnly || q) return list;
-    // Keep "all" pinned first, then populated categories by count desc, then remaining in order
+    // Keep "all" pinned first, then private "anime" (when granted), then populated categories by count desc
     const homeItem = list.find((c) => c.id === "all");
-    const rest = list.filter((c) => c.id !== "all");
+    const animeItem = allowAnime ? list.find((c) => c.id === "anime") : null;
+    const rest = list.filter((c) => c.id !== "all" && c.id !== "anime");
     const populated = rest
       .filter((c) => (Number(counts?.[c.id]) || 0) > 0)
       .sort((a, b) => (Number(counts?.[b.id]) || 0) - (Number(counts?.[a.id]) || 0));
     const empty = rest.filter((c) => (Number(counts?.[c.id]) || 0) === 0);
-    return [...(homeItem ? [homeItem] : []), ...populated, ...empty];
+    return [
+      ...(homeItem ? [homeItem] : []),
+      ...(animeItem ? [animeItem] : []),
+      ...populated,
+      ...empty,
+    ];
   })();
 
   const handleSelect = (catId) => {
@@ -562,7 +625,12 @@ export default function MobileCategoryBar({
   onToggleMongolSubs,
   onClearAllFilters,
   visibleCount = 0,
+  canAccessAnime = undefined,
 }) {
+  const allowAnime =
+    canAccessAnime !== undefined
+      ? Boolean(canAccessAnime)
+      : canCurrentUserAccessAnime();
   const [catSheetOpen, setCatSheetOpen] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [railScrollState, setRailScrollState] = useState({
@@ -572,8 +640,8 @@ export default function MobileCategoryBar({
 
   const railRef = useRef(null);
 
-  const navCategories = getNavCategories();
-  const allSheetCats = getAllSheetCategories();
+  const navCategories = getNavCategories({ allowAnime });
+  const allSheetCats = getAllSheetCategories({ allowAnime });
   const activeCatObj =
     allSheetCats.find((c) => c.id === activeCategory) ||
     navCategories.find((c) => c.id === activeCategory) ||
@@ -776,6 +844,7 @@ export default function MobileCategoryBar({
         open={catSheetOpen}
         onClose={() => setCatSheetOpen(false)}
         activeCategory={activeCategory}
+        canAccessAnime={allowAnime}
         onSelectCategory={handlePickCategory}
         categoryCounts={categoryCounts}
       />

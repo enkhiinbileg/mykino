@@ -118,6 +118,7 @@ import {
   getAdminItem,
   addOrUpdateAdminItem,
   isAdultCatalogItem,
+  isAnimeCatalogItem,
   isHentaiOnlyMode,
   isCatalogItemHidden,
   setAdminItemSiteVisibility,
@@ -520,7 +521,7 @@ export default function TVPage({
   onOpenVip,
   onOpenAuth,
 }) {
-  const { user, isVip, isSecretVip, isAdmin, authLoading } = useAuth();
+  const { user, isVip, isSecretVip, canAccessAnime, isAdmin, authLoading } = useAuth();
   const initialUrlRoute = useMemo(() => {
     const r = getCurrentRouteFromLocation();
     return r.page === "tv" && Number(r.id) === Number(item.id) ? r : null;
@@ -1082,7 +1083,15 @@ export default function TVPage({
     () => isAdultCatalogItem(adminOverride) || isAdultCatalogItem(item),
     [adminOverride, item],
   );
-  const hasWatchAccess = isSecretContent ? isSecretVip : isVip;
+  const isAnimePrivateContent = useMemo(
+    () => isAnimeCatalogItem(adminOverride) || isAnimeCatalogItem(item),
+    [adminOverride, item],
+  );
+  const hasWatchAccess = isAnimePrivateContent
+    ? canAccessAnime
+    : isSecretContent
+      ? isSecretVip
+      : isVip;
   const [cachedMeta, setCachedMeta] = useState(() =>
     getCachedMediaMetadata("tv", item.id),
   );
@@ -2809,6 +2818,10 @@ export default function TVPage({
       setSelectedEp(ep);
       if (!hasWatchAccess) {
         setPlaying(false);
+        if (isAnimePrivateContent) {
+          if (!user) onOpenAuth?.("login");
+          return;
+        }
         onOpenVip?.(isSecretContent ? "secret" : "standard");
         return;
       }
@@ -2833,7 +2846,10 @@ export default function TVPage({
       isAdmin,
       epTranslations,
       hasWatchAccess,
+      isAnimePrivateContent,
       isSecretContent,
+      user,
+      onOpenAuth,
       onOpenVip,
       d,
       selectedSeason,
@@ -3136,25 +3152,34 @@ export default function TVPage({
                       🔒 Хязгаарлагдсан
                     </button>
                   ) : !hasWatchAccess ? (
-                    <button
-                      className="btn btn-primary"
-                      onClick={() =>
-                        onOpenVip?.(isSecretContent ? "secret" : "standard")
-                      }
-                      style={
-                        isSecretContent
-                          ? {
-                              background:
-                                "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
-                              border: "none",
-                            }
-                          : undefined
-                      }
-                    >
-                      {isSecretContent
-                        ? "🔥 Secret Эрхээр Үзэх"
-                        : "👑 VIP Эрхээр Үзэх"}
-                    </button>
+                    isAnimePrivateContent ? (
+                      <button
+                        className="btn btn-secondary"
+                        onClick={() => (user ? onBack?.() : onOpenAuth?.("login"))}
+                      >
+                        🔒 {user ? "Зөвхөн эрхтэй хэрэглэгчид" : "Нэвтэрч шалгах"}
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() =>
+                          onOpenVip?.(isSecretContent ? "secret" : "standard")
+                        }
+                        style={
+                          isSecretContent
+                            ? {
+                                background:
+                                  "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                                border: "none",
+                              }
+                            : undefined
+                        }
+                      >
+                        {isSecretContent
+                          ? "🔥 Secret Эрхээр Үзэх"
+                          : "👑 VIP Эрхээр Үзэх"}
+                      </button>
+                    )
                   ) : !isAdmin &&
                     !loadingSeason &&
                     currentSeasonEpisodes.length > 0 &&
@@ -3508,46 +3533,59 @@ export default function TVPage({
                 className={`vip-player-gate${isSecretContent ? " vip-player-gate--secret" : ""}`}
               >
                 <div className="vip-player-gate-icon">
-                  {isSecretContent ? "🔥" : "👑"}
+                  {isAnimePrivateContent ? "🔒" : isSecretContent ? "🔥" : "👑"}
                 </div>
                 <div className="vip-player-gate-title">
-                  {selectedEp
-                    ? `${selectedSeason}-р бүлэг · ${selectedEp.episode_number}-р анги — ${
-                        isSecretContent
-                          ? "Secret (18+) Эрх Шаардлагатай"
-                          : "VIP Эрх Шаардлагатай"
-                      }`
-                    : isSecretContent
-                      ? "Secret (18+) Эрхтэй Хэрэглэгчид Үзэх Боломжтой"
-                      : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
+                  {isAnimePrivateContent
+                    ? "Хандах эрх шаардлагатай"
+                    : selectedEp
+                      ? `${selectedSeason}-р бүлэг · ${selectedEp.episode_number}-р анги — ${
+                          isSecretContent
+                            ? "Secret (18+) Эрх Шаардлагатай"
+                            : "VIP Эрх Шаардлагатай"
+                        }`
+                      : isSecretContent
+                        ? "Secret (18+) Эрхтэй Хэрэглэгчид Үзэх Боломжтой"
+                        : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
                 </div>
                 <div className="vip-player-gate-desc">
-                  {isSecretContent
-                    ? isHentaiOnlyMode()
-                      ? "Бүх Хентай (18+) цувралуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
-                      : isVip
-                        ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
-                        : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
-                    : "Олон ангит драма болон кинонуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
+                  {isAnimePrivateContent
+                    ? "Энэ контентыг зөвхөн админаас тусгай эрх олгосон хэрэглэгчид үзэх боломжтой."
+                    : isSecretContent
+                      ? isHentaiOnlyMode()
+                        ? "Бүх Хентай (18+) цувралуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                        : isVip
+                          ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
+                          : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                      : "Олон ангит драма болон кинонуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
                 </div>
                 <div className="vip-player-gate-actions">
-                  <button
-                    className="btn btn-primary"
-                    onClick={() =>
-                      onOpenVip?.(isSecretContent ? "secret" : "standard")
-                    }
-                    style={
-                      isSecretContent
-                        ? {
-                            background:
-                              "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
-                            border: "none",
-                          }
-                        : undefined
-                    }
-                  >
-                    {isSecretContent ? "🔥 Secret Багц Авах" : "👑 VIP Эрх Авах"}
-                  </button>
+                  {!isAnimePrivateContent ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() =>
+                        onOpenVip?.(isSecretContent ? "secret" : "standard")
+                      }
+                      style={
+                        isSecretContent
+                          ? {
+                              background:
+                                "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                              border: "none",
+                            }
+                          : undefined
+                      }
+                    >
+                      {isSecretContent ? "🔥 Secret Багц Авах" : "👑 VIP Эрх Авах"}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => onBack?.()}
+                    >
+                      Нүүр хуудас руу буцах
+                    </button>
+                  )}
                   {!user && (
                     <button
                       className="btn btn-secondary"

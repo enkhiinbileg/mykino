@@ -5046,6 +5046,20 @@ html[data-win-titlebar][data-maximized] .main {
     letter-spacing: 0.4px;
 }
 
+.kat-badge-anime {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: rgba(99, 102, 241, 0.22);
+    border: 1px solid rgba(129, 140, 248, 0.55);
+    color: #a5b4fc;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    letter-spacing: 0.4px;
+}
+
 .kat-badge-admin {
     display: inline-flex;
     align-items: center;
@@ -10760,6 +10774,26 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 10px;
     }
+}
+
+.kat-genre-pill--anime {
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+}
+
+.kat-genre-pill--anime:hover {
+    background: rgba(99, 102, 241, 0.28);
+    border-color: rgba(129, 140, 248, 0.78);
+    color: #fff;
+}
+
+.kat-nav-link--anime.active {
+    color: #c7d2fe;
+}
+
+.kat-nav-link--anime.active::after {
+    background: #818cf8;
 }
 
 .kat-genre-pill--all-jump {
@@ -17117,5 +17151,33 @@ body.compact-mode .card-poster-bottom .card-type-label {
 
     .studio-kbd {
         display: none;
+    }
+}
+
+/* ── Support & Receipt Verification Responsive Grids ────────────────────── */
+.admin-support-3pane {
+    display: grid;
+    grid-template-columns: minmax(250px, 300px) minmax(0, 1fr) minmax(270px, 330px);
+    gap: 14px;
+    align-items: start;
+}
+
+@media (max-width: 1180px) {
+    .admin-support-3pane {
+        grid-template-columns: minmax(230px, 280px) minmax(0, 1fr);
+    }
+
+    .admin-support-right-rail {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 760px) {
+    .kat-support-split {
+        grid-template-columns: 1fr !important;
+    }
+
+    .admin-support-3pane {
+        grid-template-columns: 1fr;
     }
 }

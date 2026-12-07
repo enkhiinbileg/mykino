@@ -14,6 +14,8 @@ import {
   RATING_FILTER_OPTIONS,
   getItemHentaiGenres,
   isHentaiOnlyMode,
+  isAnimeCatalogItem,
+  canCurrentUserAccessAnime,
 } from "../utils/adminCatalog";
 import { hasMongolSubtitle } from "../utils/mongolSubtitles";
 import {
@@ -32,15 +34,19 @@ export function buildHybridSearchResults(
   catalog = null,
   yearFilter = "all",
   ratingFilter = "all",
+  { allowAnime = canCurrentUserAccessAnime() } = {},
 ) {
   const q = String(query || "").trim().toLowerCase();
   const hasYearFilter = Boolean(yearFilter && yearFilter !== "all");
   const hasRatingFilter = Boolean(ratingFilter && ratingFilter !== "all");
   if (!q && !hasYearFilter && !hasRatingFilter) return [];
-  const adminList = getPublicAdminCatalog(Array.isArray(catalog) ? catalog : null);
+  const adminList = getPublicAdminCatalog(
+    Array.isArray(catalog) ? catalog : null,
+    { allowAnime },
+  );
   if (adminList.length === 0) return [];
 
-  const adminMap = buildAdminCatalogMap(adminList);
+  const adminMap = buildAdminCatalogMap(adminList, { allowAnime });
 
   const localMatches = q
     ? adminList.filter((item) => {
@@ -53,11 +59,13 @@ export function buildHybridSearchResults(
           normalizeCatalogMediaType(item),
           item.id,
         );
-        const genreTokens = getItemHentaiGenres(item).flatMap((g) => [
-          g.label,
-          g.shortLabel,
-          ...(g.keywords || []),
-        ]);
+        const genreTokens = isAnimeCatalogItem(item)
+          ? ["анимэ", "anime"]
+          : getItemHentaiGenres(item).flatMap((g) => [
+              g.label,
+              g.shortLabel,
+              ...(g.keywords || []),
+            ]);
         const fields = [
           item.customTitle,
           cached?.title,
@@ -161,9 +169,11 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
     const sync = () => setCatalogTick((t) => t + 1);
     window.addEventListener("streambert:admin-catalog-changed", sync);
     window.addEventListener("streambert:hentai-categories-changed", sync);
+    window.addEventListener("streambert:anime-access-changed", sync);
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", sync);
       window.removeEventListener("streambert:hentai-categories-changed", sync);
+      window.removeEventListener("streambert:anime-access-changed", sync);
     };
   }, []);
 
@@ -495,12 +505,23 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                 </div>
                 <span
                   className={`search-result-type ${r.media_type === "tv" ? "type-tv" : "type-movie"}`}
+                  style={
+                    isAnimeCatalogItem(r)
+                      ? {
+                          background: "rgba(99, 102, 241, 0.2)",
+                          color: "#a5b4fc",
+                          borderColor: "rgba(99, 102, 241, 0.45)",
+                        }
+                      : undefined
+                  }
                 >
-                  {hentaiOnly
-                    ? getItemHentaiGenres(r)[0]?.shortLabel || "Хентай"
-                    : r.media_type === "tv"
-                      ? "Цуврал"
-                      : "Кино"}
+                  {isAnimeCatalogItem(r)
+                    ? "Анимэ"
+                    : hentaiOnly
+                      ? getItemHentaiGenres(r)[0]?.shortLabel || "Хентай"
+                      : r.media_type === "tv"
+                        ? "Цуврал"
+                        : "Кино"}
                 </span>
               </div>
             ))}

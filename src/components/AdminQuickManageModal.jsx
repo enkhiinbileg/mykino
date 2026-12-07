@@ -94,9 +94,16 @@ export function computeStudioReadiness({
   totalTvEps = 0,
   subbedCount = 0,
 } = {}) {
-  const genreCount = hentaiOnly
-    ? selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c)).length
-    : selectedCategories.length;
+  const isPrivateAnimeCats =
+    selectedCategories.includes("anime") &&
+    !selectedCategories.includes("hentai") &&
+    !selectedCategories.includes("adult") &&
+    !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
+  const genreCount = isPrivateAnimeCats
+    ? 1
+    : hentaiOnly
+      ? selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c)).length
+      : selectedCategories.length;
 
   const videoKind = detectVideoUrlKind(customVideoUrl);
   const hasMovieVideo = Boolean(videoKind && videoKind.id !== "invalid");
@@ -128,9 +135,17 @@ export function computeStudioReadiness({
     },
     {
       id: "genres",
-      label: hentaiOnly ? "Хентай төрөл" : "Ангилал",
+      label: isPrivateAnimeCats
+        ? "Анимэ хэсэг"
+        : hentaiOnly
+          ? "Хентай төрөл"
+          : "Ангилал",
       done: genreCount > 0,
-      detail: genreCount > 0 ? `${genreCount} сонгосон` : "Сонгоогүй",
+      detail: isPrivateAnimeCats
+        ? "🎌 Нууц Анимэ"
+        : genreCount > 0
+          ? `${genreCount} сонгосон`
+          : "Сонгоогүй",
       tab: "general",
       focus: "genres",
     },
@@ -221,6 +236,9 @@ export default function AdminQuickManageModal({
   const [selectedCategories, setSelectedCategories] = useState(() => {
     if (existing?.categories?.length) return existing.categories;
     const guessed = guessDefaultAdminCategories(item, mt);
+    if (item?._presetCategory === "anime" || guessed.includes("anime")) {
+      return ["anime"];
+    }
     if (hentaiOnly) {
       return Array.from(
         new Set([
@@ -338,6 +356,9 @@ export default function AdminQuickManageModal({
         ? existing.categories
         : (() => {
             const guessed = guessDefaultAdminCategories(item, mt);
+            if (item?._presetCategory === "anime" || guessed.includes("anime")) {
+              return ["anime"];
+            }
             return hentaiOnly
               ? Array.from(
                   new Set([
@@ -752,10 +773,22 @@ export default function AdminQuickManageModal({
         const next = prev.filter((c) => c !== catId);
         return next.length > 0 ? next : hentaiOnly ? ["hentai"] : ["featured"];
       }
-      if (HENTAI_GENRE_IDS.has(catId) && !prev.includes("hentai")) {
-        return [...prev, "hentai", catId];
+      if (catId === "anime") {
+        return [
+          ...prev.filter(
+            (c) => c !== "hentai" && c !== "adult" && !HENTAI_GENRE_IDS.has(c),
+          ),
+          "anime",
+        ];
       }
-      return [...prev, catId];
+      const cleaned =
+        catId === "hentai" || catId === "adult" || HENTAI_GENRE_IDS.has(catId)
+          ? prev.filter((c) => c !== "anime")
+          : prev;
+      if (HENTAI_GENRE_IDS.has(catId) && !cleaned.includes("hentai")) {
+        return [...cleaned, "hentai", catId];
+      }
+      return [...cleaned, catId];
     });
   };
 
@@ -1317,11 +1350,17 @@ export default function AdminQuickManageModal({
   const previewRating = Number(
     details?.vote_average ?? baseItem.vote_average ?? 0,
   );
+  const isPrivateAnimeItem =
+    selectedCategories.includes("anime") &&
+    !selectedCategories.includes("hentai") &&
+    !selectedCategories.includes("adult") &&
+    !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
   const selectedGenreIds = hentaiOnly
-    ? selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c))
+    ? selectedCategories.filter((c) => c === "anime" || HENTAI_GENRE_IDS.has(c))
     : selectedCategories;
-  const primaryGenreLabel =
-    selectedGenreIds.length > 0
+  const primaryGenreLabel = isPrivateAnimeItem
+    ? "Анимэ"
+    : selectedGenreIds.length > 0
       ? getHentaiGenreById(selectedGenreIds[0])?.shortLabel ||
         getHentaiGenreById(selectedGenreIds[0])?.label ||
         ADMIN_CATEGORIES.find((c) => c.id === selectedGenreIds[0])?.label ||
@@ -1398,6 +1437,14 @@ export default function AdminQuickManageModal({
                         ? "🙈 Шинэ ноорог"
                         : "✨ Шинээр нэмэх"}
                   </span>
+                  {isPrivateAnimeItem && (
+                    <span
+                      className="kat-badge-anime"
+                      title="Энгийн хэрэглэгчдэд харагдахгүй — зөвхөн Анимэ эрхтэй хүмүүст харагдана"
+                    >
+                      🎌🔒 Нууц Анимэ
+                    </span>
+                  )}
                   <a
                     href={tmdbExternalUrl}
                     target="_blank"
@@ -1599,15 +1646,17 @@ export default function AdminQuickManageModal({
                       </span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary studio-auto-tag-btn"
-                        disabled={autoTagging}
-                        onClick={handleAutoDetectHentaiCategories}
-                        title="AniList болон TMDB шошгуудаас автоматаар төрлүүдийг илрүүлж сонгох"
-                      >
-                        {autoTagging ? "⏳ Илрүүлж байна…" : "🤖 Автоматаар ангилах"}
-                      </button>
+                      {!isPrivateAnimeItem && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary studio-auto-tag-btn"
+                          disabled={autoTagging}
+                          onClick={handleAutoDetectHentaiCategories}
+                          title="AniList болон TMDB шошгуудаас автоматаар төрлүүдийг илрүүлж сонгох"
+                        >
+                          {autoTagging ? "⏳ Илрүүлж байна…" : "🤖 Автоматаар ангилах"}
+                        </button>
+                      )}
                       {selectedGenreIds.length > 0 && (
                         <button
                           type="button"
@@ -1645,8 +1694,14 @@ export default function AdminQuickManageModal({
                             type="button"
                             className="studio-selected-pill"
                             style={{
-                              borderColor: genre?.accent || "var(--red)",
-                              background: genre?.accentBg || "rgba(229, 9, 20, 0.2)",
+                              borderColor:
+                                catId === "anime"
+                                  ? "#818cf8"
+                                  : genre?.accent || "var(--red)",
+                              background:
+                                catId === "anime"
+                                  ? "rgba(99, 102, 241, 0.24)"
+                                  : genre?.accentBg || "rgba(229, 9, 20, 0.2)",
                             }}
                             onClick={() => toggleCategory(catId)}
                             title="Дарж хасах"
@@ -1701,9 +1756,15 @@ export default function AdminQuickManageModal({
                             style={
                               active
                                 ? {
-                                    borderColor: genre?.accent || "var(--red)",
+                                    borderColor:
+                                      cat.id === "anime"
+                                        ? "#818cf8"
+                                        : genre?.accent || "var(--red)",
                                     background:
-                                      genre?.accentBg || "rgba(229, 9, 20, 0.18)",
+                                      cat.id === "anime"
+                                        ? "rgba(99, 102, 241, 0.24)"
+                                        : genre?.accentBg ||
+                                          "rgba(229, 9, 20, 0.18)",
                                   }
                                 : undefined
                             }

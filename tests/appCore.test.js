@@ -919,6 +919,14 @@ describe("site-added catalog visibility guards", () => {
       season: 2,
       episode: 8,
     });
+    expect(parseSrtEpisodeFilename("Sister_Breeder_02.mn (1).srt")).toEqual({
+      season: null,
+      episode: 2,
+    });
+    expect(parseSrtEpisodeFilename("Sister_Breeder_Episode_01.mn (1).srt")).toEqual({
+      season: null,
+      episode: 1,
+    });
     expect(parseSrtEpisodeFilename("tv_63767_s1e3.srt")).toEqual({
       season: 1,
       episode: 3,

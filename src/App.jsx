@@ -39,7 +39,9 @@ import CloseConfirmModal from "./components/CloseConfirmModal";
 import UpdateModal from "./components/UpdateModal";
 import AuthModal from "./components/AuthModal";
 import VipModal from "./components/VipModal";
+import SupportModal from "./components/SupportModal";
 import AiGlobalJobBanner from "./components/AiGlobalJobBanner";
+import { useSupportNotifications } from "./utils/support";
 import HentaiAgeGateModal, {
   isHentaiAgeConfirmed,
 } from "./components/HentaiAgeGateModal";
@@ -71,6 +73,7 @@ import {
   ensureAdminCatalogSynced,
   getCatalogItemKey,
   isHentaiOnlyMode,
+  isAnimeCatalogItem,
   normalizeSiteCategory,
   getHentaiGenreById,
 } from "./utils/adminCatalog";
@@ -89,7 +92,15 @@ import {
 } from "./utils/updates";
 
 function AppShell() {
-  const { user, isAdmin, authLoading, passwordRecoveryPending, clearPasswordRecovery } = useAuth();
+  const {
+    user,
+    isAdmin,
+    canAccessAnime,
+    authLoading,
+    passwordRecoveryPending,
+    clearPasswordRecovery,
+    refreshProfile,
+  } = useAuth();
   const initialRoute = useMemo(() => getCurrentRouteFromLocation(), []);
   // apiKey loaded async from secure storage (OS keychain) or default web key
   const [apiKey, setApiKey] = useState(() => getApiKey());
@@ -125,6 +136,10 @@ function AppShell() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [authModalMode, setAuthModalMode] = useState(null); // null | "login" | "signup" | "profile"
   const [vipModalTab, setVipModalTab] = useState(null); // null | "all" | "standard" | "secret"
+  const [supportModalContext, setSupportModalContext] = useState(null);
+  const openSupportModal = useCallback((ctx = {}) => {
+    setSupportModalContext(ctx || { mode: "new" });
+  }, []);
   const openVipModal = useCallback((tab = "all") => {
     if (isHentaiOnlyMode()) {
       setVipModalTab("secret");
@@ -172,8 +187,8 @@ function AppShell() {
   }, []);
 
   const adminCatalogMap = useMemo(
-    () => buildAdminCatalogMap(adminCatalog),
-    [adminCatalog],
+    () => buildAdminCatalogMap(adminCatalog, { allowAnime: canAccessAnime }),
+    [adminCatalog, canAccessAnime],
   );
 
   const allAdminCatalogMap = useMemo(
@@ -206,10 +221,10 @@ function AppShell() {
   const prevAuthRoleKeyRef = useRef(null);
   useEffect(() => {
     if (authLoading) return;
-    const roleKey = `${user?.id || "anon"}:${isAdmin ? "admin" : "user"}`;
+    const roleKey = `${user?.id || "anon"}:${isAdmin ? "admin" : "user"}:${canAccessAnime ? "anime" : "noanime"}`;
     if (prevAuthRoleKeyRef.current === null) {
       prevAuthRoleKeyRef.current = roleKey;
-      if (isAdmin) {
+      if (isAdmin || canAccessAnime) {
         syncAdminCatalogFromSupabase();
       }
       return;
@@ -218,7 +233,35 @@ function AppShell() {
       prevAuthRoleKeyRef.current = roleKey;
       syncAdminCatalogFromSupabase();
     }
-  }, [authLoading, isAdmin, user?.id]);
+  }, [authLoading, isAdmin, canAccessAnime, user?.id]);
+
+  // Guard /category/anime on cold load & revoke/sign-out so unauthorized users never see it
+  const initialAnimeRouteHydratedRef = useRef(
+    initialRoute.category !== "anime",
+  );
+  useEffect(() => {
+    if (authLoading) return;
+    if (!initialAnimeRouteHydratedRef.current) {
+      initialAnimeRouteHydratedRef.current = true;
+      if (canAccessAnime) {
+        setActiveCategory("anime");
+        return;
+      }
+    }
+    if (!canAccessAnime && activeCategory === "anime") {
+      setActiveCategory("all");
+    }
+    if (
+      !canAccessAnime &&
+      !isAdmin &&
+      (page === "movie" || page === "tv") &&
+      selected &&
+      isAnimeCatalogItem(selected)
+    ) {
+      setSelected(null);
+      setPage("home");
+    }
+  }, [authLoading, canAccessAnime, isAdmin, activeCategory, page, selected]);
 
   // ── Player accent + subtitle lang ─────────────────────────────────────────
   // Computed once here and passed as a prop to MoviePage / TVPage so neither
@@ -851,7 +894,10 @@ function AppShell() {
     if (!apiKeyLoaded || authLoading) return;
     if (routeHydratedRef.current) return;
     let cancelled = false;
-    fetchMediaItemForRoute(initialRoute, apiKey, { allowHidden: isAdmin })
+    fetchMediaItemForRoute(initialRoute, apiKey, {
+      allowHidden: isAdmin,
+      allowAnime: canAccessAnime,
+    })
       .then((item) => {
         if (cancelled) return;
         routeHydratedRef.current = true;
@@ -867,7 +913,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [apiKeyLoaded, authLoading, apiKey, initialRoute, isAdmin]);
+  }, [apiKeyLoaded, authLoading, apiKey, initialRoute, isAdmin, canAccessAnime]);
 
   useEffect(() => {
     const onPopOrHash = async () => {
@@ -877,6 +923,7 @@ function AppShell() {
       if (route.page === "movie" || route.page === "tv") {
         const item = await fetchMediaItemForRoute(route, apiKey, {
           allowHidden: isAdmin,
+          allowAnime: canAccessAnime,
         });
         if (item) {
           setSelected(item);
@@ -889,7 +936,11 @@ function AppShell() {
       }
       setSelected(null);
       setPage(route.page || "home");
-      if (route.category) setActiveCategory(normalizeSiteCategory(route.category));
+      if (route.category) {
+        setActiveCategory(
+          normalizeSiteCategory(route.category, { allowAnime: canAccessAnime }),
+        );
+      }
     };
     window.addEventListener("popstate", onPopOrHash);
     window.addEventListener("hashchange", onPopOrHash);
@@ -897,10 +948,11 @@ function AppShell() {
       window.removeEventListener("popstate", onPopOrHash);
       window.removeEventListener("hashchange", onPopOrHash);
     };
-  }, [apiKey, isAdmin]);
+  }, [apiKey, isAdmin, canAccessAnime]);
 
   useEffect(() => {
     if (!apiKeyLoaded || !routeHydratedRef.current) return;
+    if (authLoading && initialRoute.category === "anime") return;
     const hentaiOnly = isHentaiOnlyMode();
     const itemTitle = selected?.customTitle || selected?.title || selected?.name;
     if ((page === "movie" || page === "tv") && itemTitle) {
@@ -911,6 +963,8 @@ function AppShell() {
       document.title = "Тохиргоо — UZVERSE";
     } else if (page === "admin") {
       document.title = "Админ самбар — UZVERSE";
+    } else if (activeCategory === "anime" && canAccessAnime) {
+      document.title = "Анимэ — UZVERSE";
     } else if (hentaiOnly) {
       const genreObj = getHentaiGenreById(activeCategory);
       document.title = genreObj
@@ -938,7 +992,16 @@ function AppShell() {
       { page, category: activeCategory, selected, episode: watchingEpisode },
       { replace: isOnlyEpisodeChange },
     );
-  }, [apiKeyLoaded, page, activeCategory, selected, watchingEpisode]);
+  }, [
+    apiKeyLoaded,
+    authLoading,
+    initialRoute.category,
+    canAccessAnime,
+    page,
+    activeCategory,
+    selected,
+    watchingEpisode,
+  ]);
 
   // ── Cloud Sync for logged-in users (streambert_user_data) ─────────────────
   const cloudHydratedUserRef = useRef(null);
@@ -1030,6 +1093,20 @@ function AppShell() {
     setToast(msg);
     toastTimerRef.current = setTimeout(() => setToast(null), 2500);
   }, []);
+
+  const { userUnreadCount: supportUnreadCount, adminPendingCount: adminPendingSupportCount } =
+    useSupportNotifications({
+      user,
+      isAdmin,
+      onVipActivated: async (ticketRow) => {
+        await refreshProfile?.();
+        const label =
+          ticketRow?.granted_tier === "secret"
+            ? "Secret (18+)"
+            : ticketRow?.plan_title || "VIP";
+        showToast(`🎉 Таны төлбөрийн баримт баталгаажиж ${label} эрх идэвхжлээ!`);
+      },
+    });
 
   const getMediaType = useCallback(
     (item) => item.media_type || (item.first_air_date ? "tv" : "movie"),
@@ -1244,18 +1321,27 @@ function AppShell() {
   }, [saved, savedOrder, librarySort]);
 
   const visibleHistory = useMemo(
-    () => filterItemsToAdminCatalog(history, adminCatalogMap),
-    [history, adminCatalogMap],
+    () =>
+      filterItemsToAdminCatalog(history, adminCatalogMap, {
+        allowAnime: canAccessAnime,
+      }),
+    [history, adminCatalogMap, canAccessAnime],
   );
 
   const visibleInProgress = useMemo(
-    () => filterItemsToAdminCatalog(inProgress, adminCatalogMap),
-    [inProgress, adminCatalogMap],
+    () =>
+      filterItemsToAdminCatalog(inProgress, adminCatalogMap, {
+        allowAnime: canAccessAnime,
+      }),
+    [inProgress, adminCatalogMap, canAccessAnime],
   );
 
   const visibleSavedList = useMemo(
-    () => filterItemsToAdminCatalog(savedList, adminCatalogMap),
-    [savedList, adminCatalogMap],
+    () =>
+      filterItemsToAdminCatalog(savedList, adminCatalogMap, {
+        allowAnime: canAccessAnime,
+      }),
+    [savedList, adminCatalogMap, canAccessAnime],
   );
 
   const handleReorderSaved = useCallback((newOrder) => {
@@ -1286,6 +1372,7 @@ function AppShell() {
       try {
         const mediaItem = await fetchMediaItemForRoute(route, apiKey, {
           allowHidden: isAdmin,
+          allowAnime: canAccessAnime,
         });
         if (mediaItem) {
           navigate(route.page, {
@@ -1296,7 +1383,7 @@ function AppShell() {
         }
       } catch {}
     },
-    [apiKey, isAdmin, navigate],
+    [apiKey, isAdmin, canAccessAnime, navigate],
   );
 
   // Stable handler
@@ -1322,7 +1409,9 @@ function AppShell() {
             page={page}
             activeCategory={activeCategory}
             onSelectCategory={(cat) => {
-              setActiveCategory(normalizeSiteCategory(cat));
+              setActiveCategory(
+                normalizeSiteCategory(cat, { allowAnime: canAccessAnime }),
+              );
               if (page !== "home") navigate("home");
             }}
             onNavigate={navigate}
@@ -1336,6 +1425,9 @@ function AppShell() {
             onShowShortcuts={() => setShowShortcuts(true)}
             onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
             onOpenVip={openVipModal}
+            onOpenSupport={openSupportModal}
+            supportUnreadCount={supportUnreadCount}
+            adminPendingSupportCount={adminPendingSupportCount}
             vipModalOpen={Boolean(vipModalTab)}
           />
 
@@ -1397,8 +1489,11 @@ function AppShell() {
                 isSaved={isSaved}
                 onToggleSave={toggleSave}
                 activeCategory={activeCategory}
+                canAccessAnime={canAccessAnime}
                 onSelectCategory={(cat) =>
-                  setActiveCategory(normalizeSiteCategory(cat))
+                  setActiveCategory(
+                    normalizeSiteCategory(cat, { allowAnime: canAccessAnime }),
+                  )
                 }
                 onOpenAdmin={
                   isAdmin ? (opts) => navigate("admin", opts || null) : null
@@ -1474,6 +1569,7 @@ function AppShell() {
                 onSelect={handleSelectResult}
                 initialPreset={selected?.initialPreset || null}
                 initialTab={selected?.initialTab || null}
+                pendingSupportCount={adminPendingSupportCount}
               />
             )}
             {page === "settings" && (
@@ -1784,12 +1880,27 @@ function AppShell() {
             initialTab={vipModalTab}
             onClose={() => setVipModalTab(null)}
             onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
+            onOpenSupport={openSupportModal}
+            onToast={(msg) => msg && showToast(msg)}
+          />
+        )}
+        {supportModalContext && (
+          <SupportModal
+            initialContext={supportModalContext}
+            onClose={() => setSupportModalContext(null)}
+            onOpenAuth={(mode) => setAuthModalMode(mode || "login")}
             onToast={(msg) => msg && showToast(msg)}
           />
         )}
         {isHentaiOnlyMode() &&
           page !== "settings" &&
           page !== "admin" &&
+          !(page === "home" && activeCategory === "anime" && canAccessAnime) &&
+          !(
+            (page === "movie" || page === "tv") &&
+            canAccessAnime &&
+            isAnimeCatalogItem(selected)
+          ) &&
           (() => {
             const ageLim = getAgeLimitSetting(storage);
             const blockedByAge =

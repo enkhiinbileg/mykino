@@ -36,8 +36,10 @@ export default function AuthModal({
     profile,
     isVip,
     isSecretVip,
+    isAnimeVip,
     vipDaysLeft,
     secretVipDaysLeft,
+    animeVipDaysLeft,
     isAdmin,
     signInWithGoogle,
     signInWithEmail,
@@ -390,6 +392,20 @@ export default function AuthModal({
                             : "Хугацаагүй Secret (18+) эрхтэй"
                           : "Бүх Хентай (18+) контентыг хязгааргүй үзэхийн тулд Secret багц авна уу"}
                       </div>
+                      {isAnimeVip && (
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            color: "#a5b4fc",
+                            marginTop: 5,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {animeVipDaysLeft
+                            ? `🎌 Анимэ хэсэг: Идэвхтэй (${animeVipDaysLeft} хоног үлдсэн)`
+                            : "🎌 Анимэ хэсэг: Хугацаагүй тусгай эрхтэй"}
+                        </div>
+                      )}
                     </>
                   ) : (
                     <>
@@ -429,6 +445,20 @@ export default function AuthModal({
                             : "🔥 Secret (18+): Хугацаагүй эрхтэй"
                           : "🔥 Secret (18+ Порн & Хентай): Тусдаа багц шаардлагатай"}
                       </div>
+                      {isAnimeVip && (
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            color: "#a5b4fc",
+                            marginTop: 4,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {animeVipDaysLeft
+                            ? `🎌 Анимэ хэсэг: Идэвхтэй (${animeVipDaysLeft} хоног үлдсэн)`
+                            : "🎌 Анимэ хэсэг: Хугацаагүй тусгай эрхтэй"}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>

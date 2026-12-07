@@ -207,6 +207,31 @@ export const DISCOVER_PRESETS = [
     defaultCategory: "hentai",
   },
   {
+    id: "anime_all",
+    label: "🎌 Бүх Анимэ",
+    endpoint:
+      "/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc",
+    mediaType: "mixed",
+    defaultCategory: "anime",
+    combinedSources: ["anime_tv", "anime_movie"],
+  },
+  {
+    id: "anime_tv",
+    label: "🎌 Анимэ цуврал",
+    endpoint:
+      "/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc",
+    mediaType: "tv",
+    defaultCategory: "anime",
+  },
+  {
+    id: "anime_movie",
+    label: "🎌 Анимэ кино",
+    endpoint:
+      "/discover/movie?with_genres=16&with_original_language=ja&sort_by=popularity.desc",
+    mediaType: "movie",
+    defaultCategory: "anime",
+  },
+  {
     id: "adult_movies",
     label: "🔞 Порн / 18+ Кино",
     endpoint:
@@ -304,6 +329,7 @@ export default function AdminAddTab({
     [discoverPreset],
   );
   const isHentaiPreset = activePresetObj?.defaultCategory === "hentai";
+  const isAnimePreset = activePresetObj?.defaultCategory === "anime";
   const isAdultPreset = activePresetObj?.defaultCategory === "adult";
   const isAny18Preset = isHentaiPreset || isAdultPreset;
 
@@ -375,10 +401,16 @@ export default function AdminAddTab({
           : ["adult"];
     const customId = generateCustomManualItemId();
     const posterVal = manualPosterUrl.trim() || null;
+    const isManualAnime =
+      baseCats.includes("anime") &&
+      !baseCats.includes("hentai") &&
+      !baseCats.includes("adult") &&
+      !baseCats.some((c) => HENTAI_GENRE_IDS.has(c));
     const isManualHentai =
-      hentaiOnly ||
-      baseCats.includes("hentai") ||
-      baseCats.some((c) => HENTAI_GENRE_IDS.has(c));
+      !isManualAnime &&
+      (hentaiOnly ||
+        baseCats.includes("hentai") ||
+        baseCats.some((c) => HENTAI_GENRE_IDS.has(c)));
 
     const manualItemPayload = {
       id: customId,
@@ -394,17 +426,25 @@ export default function AdminAddTab({
       release_date: cleanYear,
       first_air_date: cleanYear,
       adult:
-        baseCats.includes("adult") ||
-        baseCats.includes("hentai") ||
-        baseCats.some((c) => HENTAI_GENRE_IDS.has(c)),
+        !isManualAnime &&
+        (baseCats.includes("adult") ||
+          baseCats.includes("hentai") ||
+          baseCats.some((c) => HENTAI_GENRE_IDS.has(c))),
     };
 
-    const finalCats = isManualHentai
-      ? classifyHentaiCategoriesFromSignals({
-          item: manualItemPayload,
-          existingCategories: baseCats,
-        }).categories
-      : baseCats;
+    const finalCats = isManualAnime
+      ? Array.from(
+          new Set([
+            ...(baseCats.includes("featured") ? ["featured"] : []),
+            "anime",
+          ]),
+        )
+      : isManualHentai
+        ? classifyHentaiCategoriesFromSignals({
+            item: manualItemPayload,
+            existingCategories: baseCats,
+          }).categories
+        : baseCats;
 
     addOrUpdateAdminItem(manualItemPayload, {
       categories: finalCats,
@@ -452,7 +492,9 @@ export default function AdminAddTab({
     setManualOverview("");
     onToast?.(
       manualShowOnSite
-        ? `✓ «${cleanTitle}» сайтад шууд харагдахаар нэмэгдлээ${isManualHentai ? " — авто ангилалт хийж байна..." : "!"}`
+        ? isManualAnime
+          ? `🎌 «${cleanTitle}» нууц Анимэ хэсэгт нэмэгдлээ (зөвхөн эрхтэй хэрэглэгчдэд харагдана)!`
+          : `✓ «${cleanTitle}» сайтад шууд харагдахаар нэмэгдлээ${isManualHentai ? " — авто ангилалт хийж байна..." : "!"}`
         : `🙈 «${cleanTitle}» нуусан (ноорог) төлөвтэй нэмэгдлээ — бэлэн болохоор сайтад гаргаарай!`,
     );
   };
@@ -484,7 +526,8 @@ export default function AdminAddTab({
     [catalog],
   );
 
-  const effectiveIncludeAdultSearch = includeAdultSearch || isAny18Preset;
+  const effectiveIncludeAdultSearch =
+    !isAnimePreset && (includeAdultSearch || isAny18Preset);
 
   // Search TMDB by title, TMDB URL, or TMDB ID
   useEffect(() => {
@@ -514,11 +557,13 @@ export default function AdminAddTab({
                 ? {
                     ...data,
                     media_type: mt,
-                    ...(isHentaiPreset
-                      ? { _presetCategory: "hentai" }
-                      : isAdultPreset
-                        ? { _presetCategory: "adult" }
-                        : {}),
+                    ...(isAnimePreset
+                      ? { _presetCategory: "anime" }
+                      : isHentaiPreset
+                        ? { _presetCategory: "hentai" }
+                        : isAdultPreset
+                          ? { _presetCategory: "adult" }
+                          : {}),
                   }
                 : null;
             }),
@@ -545,11 +590,13 @@ export default function AdminAddTab({
             .filter((r) => r.media_type === "movie" || r.media_type === "tv")
             .map((r) => ({
               ...r,
-              ...(isHentaiPreset
-                ? { _presetCategory: "hentai" }
-                : isAdultPreset
-                  ? { _presetCategory: "adult" }
-                  : {}),
+              ...(isAnimePreset
+                ? { _presetCategory: "anime" }
+                : isHentaiPreset
+                  ? { _presetCategory: "hentai" }
+                  : isAdultPreset
+                    ? { _presetCategory: "adult" }
+                    : {}),
             }));
           setSearchResults(valid);
           setSearchPage(1);
@@ -572,7 +619,7 @@ export default function AdminAddTab({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, apiKey, effectiveIncludeAdultSearch, isHentaiPreset]);
+  }, [query, apiKey, effectiveIncludeAdultSearch, isHentaiPreset, isAnimePreset, isAdultPreset]);
 
   const handleLoadMoreSearch = async () => {
     const q = query.trim();
@@ -591,11 +638,13 @@ export default function AdminAddTab({
         .filter((r) => r.media_type === "movie" || r.media_type === "tv")
         .map((r) => ({
           ...r,
-          ...(isHentaiPreset
-            ? { _presetCategory: "hentai" }
-            : isAdultPreset
-              ? { _presetCategory: "adult" }
-              : {}),
+          ...(isAnimePreset
+            ? { _presetCategory: "anime" }
+            : isHentaiPreset
+              ? { _presetCategory: "hentai" }
+              : isAdultPreset
+                ? { _presetCategory: "adult" }
+                : {}),
         }));
       setSearchResults((prev) => mergeUniqueByCatalogKey(prev, valid));
       setSearchPage(nextPg);
@@ -631,8 +680,10 @@ export default function AdminAddTab({
       };
 
       if (preset.combinedSources) {
-        const tvPreset = DISCOVER_PRESETS.find((p) => p.id === "hentai_tv");
-        const moviePreset = DISCOVER_PRESETS.find((p) => p.id === "hentai_movie");
+        const [tvSourceId, movieSourceId] = preset.combinedSources;
+        const tvPreset = DISCOVER_PRESETS.find((p) => p.id === tvSourceId);
+        const moviePreset = DISCOVER_PRESETS.find((p) => p.id === movieSourceId);
+        const presetCat = preset.defaultCategory || "hentai";
         const tvEndpoint = buildDiscoverEndpointWithYear(
           tvPreset,
           discoverYear,
@@ -705,14 +756,14 @@ export default function AdminAddTab({
             (d.results || []).map((i) => ({
               ...i,
               media_type: "tv",
-              _presetCategory: "hentai",
+              _presetCategory: presetCat,
             })),
           ),
           ...validMovie.flatMap((d) =>
             (d.results || []).map((i) => ({
               ...i,
               media_type: "movie",
-              _presetCategory: "hentai",
+              _presetCategory: presetCat,
             })),
           ),
         ];
@@ -869,6 +920,118 @@ export default function AdminAddTab({
     directLookupActive,
   ]);
 
+  // Episode counts for TV cards (TMDB list endpoints omit number_of_episodes,
+  // so fetch /tv/{id} with a small cancellable pool to avoid starving user actions).
+  const [episodeCounts, setEpisodeCounts] = useState({});
+  const episodeCountCacheRef = useRef(new Map());
+  const episodeCountInFlightRef = useRef(new Set());
+  const episodeCountPendingRef = useRef({});
+  const episodeCountFlushRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (episodeCountFlushRef.current) {
+        clearTimeout(episodeCountFlushRef.current);
+        episodeCountFlushRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!apiKey) return;
+    let cancelled = false;
+    const pending = episodeCountPendingRef.current;
+
+    const scheduleFlush = (delay) => {
+      if (!isMountedRef.current || episodeCountFlushRef.current) return;
+      episodeCountFlushRef.current = setTimeout(() => {
+        episodeCountFlushRef.current = null;
+        if (!isMountedRef.current) return;
+        const batch = { ...pending };
+        Object.keys(batch).forEach((k) => delete pending[k]);
+        if (Object.keys(batch).length) {
+          setEpisodeCounts((prev) => ({ ...prev, ...batch }));
+        }
+      }, delay);
+    };
+
+    const extractEpisodeInfo = (data) => {
+      const mainEpisodes = Number(data?.number_of_episodes) || 0;
+      const fallbackEpisodes =
+        mainEpisodes > 0
+          ? mainEpisodes
+          : Array.isArray(data?.seasons)
+            ? data.seasons.reduce(
+                (sum, s) => sum + (Number(s?.episode_count) || 0),
+                0,
+              )
+            : 0;
+      return {
+        episodes: fallbackEpisodes,
+        seasons: Number(data?.number_of_seasons) || 0,
+      };
+    };
+
+    const queue = [];
+    let hasImmediate = false;
+    for (const item of displayList) {
+      if (item.media_type !== "tv" || !/^\d+$/.test(String(item.id))) continue;
+      const k = `tv-${item.id}`;
+      if (episodeCountCacheRef.current.has(k)) continue;
+      if (Number.isFinite(item.number_of_episodes)) {
+        const info = extractEpisodeInfo(item);
+        episodeCountCacheRef.current.set(k, info);
+        pending[k] = info;
+        hasImmediate = true;
+        continue;
+      }
+      if (episodeCountInFlightRef.current.has(k)) continue;
+      queue.push({ id: item.id, key: k });
+    }
+
+    if (hasImmediate) scheduleFlush(0);
+    if (queue.length === 0) return;
+
+    let cursor = 0;
+    const WORKER_COUNT = 2; // Keep 2 of tmdbFetch's 4 slots free for search/presets/adds
+    const runWorker = async () => {
+      while (!cancelled && cursor < queue.length) {
+        const next = queue[cursor++];
+        if (
+          episodeCountCacheRef.current.has(next.key) ||
+          episodeCountInFlightRef.current.has(next.key)
+        ) {
+          continue;
+        }
+        episodeCountInFlightRef.current.add(next.key);
+        try {
+          const data = await tmdbFetch(`/tv/${next.id}`, apiKey);
+          const info = extractEpisodeInfo(data);
+          episodeCountCacheRef.current.set(next.key, info);
+          pending[next.key] = info;
+          scheduleFlush(120);
+        } catch {
+          // Leave uncached so a later list update can retry
+        } finally {
+          episodeCountInFlightRef.current.delete(next.key);
+        }
+      }
+    };
+
+    const workers = Array.from(
+      { length: Math.min(WORKER_COUNT, queue.length) },
+      () => runWorker(),
+    );
+    void Promise.all(workers);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [displayList, apiKey]);
+
   const addSingleItemNow = (
     item,
     {
@@ -881,12 +1044,26 @@ export default function AdminAddTab({
   ) => {
     const mt = item.media_type === "tv" ? "tv" : "movie";
     let categories = guessDefaultAdminCategories(item, mt);
+    const isAnimeTarget =
+      item?._presetCategory === "anime" ||
+      (categories.includes("anime") &&
+        !categories.includes("hentai") &&
+        !categories.some((c) => HENTAI_GENRE_IDS.has(c))) ||
+      (isAnimePreset &&
+        !categories.includes("hentai") &&
+        !categories.includes("adult") &&
+        !categories.some((c) => HENTAI_GENRE_IDS.has(c)));
     const isHentaiTarget =
-      hentaiOnly ||
-      categories.includes("hentai") ||
-      categories.some((c) => HENTAI_GENRE_IDS.has(c));
+      !isAnimeTarget &&
+      (hentaiOnly ||
+        categories.includes("hentai") ||
+        categories.some((c) => HENTAI_GENRE_IDS.has(c)));
 
-    if (hentaiOnly) {
+    if (isAnimeTarget) {
+      categories = categories.includes("featured")
+        ? ["featured", "anime"]
+        : ["anime"];
+    } else if (hentaiOnly) {
       const merged = new Set(["hentai", ...quickHentaiGenres]);
       for (const c of categories) {
         if (c === "featured" || c === "hentai" || HENTAI_GENRE_IDS.has(c)) {
@@ -1084,7 +1261,7 @@ export default function AdminAddTab({
         showOnSite: publishImmediatelyOnAdd,
         deferAutoTag: true,
       });
-      if (hentaiOnly || isHentaiPreset) {
+      if ((hentaiOnly || isHentaiPreset) && !isAnimePreset && item?._presetCategory !== "anime") {
         addedHentaiItems.push(item);
       }
       added++;
@@ -1368,11 +1545,13 @@ export default function AdminAddTab({
             borderRadius: 10,
           }}
           placeholder={
-            isAdultPreset
-              ? "18+ / Порн киноны нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт идэвхтэй)..."
-              : isHentaiPreset
-                ? "Хентай нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт автоматаар идэвхтэй)..."
-                : "Киноны нэр, TMDB линк (themoviedb.org/tv/...) эсвэл ID бичнэ үү..."
+            isAnimePreset
+              ? "Анимэ нэр, TMDB линк эсвэл ID бичээд хайх (🔒 Зөвхөн эрхтэй Анимэ хэсэгт нэмэгдэнэ)..."
+              : isAdultPreset
+                ? "18+ / Порн киноны нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт идэвхтэй)..."
+                : isHentaiPreset
+                  ? "Хентай нэр, TMDB линк эсвэл ID бичээд хайх (+18 хайлт автоматаар идэвхтэй)..."
+                  : "Киноны нэр, TMDB линк (themoviedb.org/tv/...) эсвэл ID бичнэ үү..."
           }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -1413,10 +1592,15 @@ export default function AdminAddTab({
         >
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             {(hentaiOnly && !showLegacyPresets
-              ? DISCOVER_PRESETS.filter((p) => p.defaultCategory === "hentai")
+              ? DISCOVER_PRESETS.filter(
+                  (p) =>
+                    p.defaultCategory === "hentai" ||
+                    p.defaultCategory === "anime",
+                )
               : DISCOVER_PRESETS
             ).map((p) => {
               const active = discoverPreset === p.id;
+              const isAnimePill = p.defaultCategory === "anime";
               return (
                 <button
                   key={p.id}
@@ -1427,10 +1611,23 @@ export default function AdminAddTab({
                     borderRadius: 20,
                     fontSize: 12.5,
                     fontWeight: 600,
-                    border: "1px solid var(--border)",
+                    border:
+                      isAnimePill && !active
+                        ? "1px solid rgba(129, 140, 248, 0.45)"
+                        : "1px solid var(--border)",
                     cursor: "pointer",
-                    background: active ? "var(--red)" : "var(--surface2)",
-                    color: active ? "#fff" : "var(--text2)",
+                    background: active
+                      ? isAnimePill
+                        ? "#4f46e5"
+                        : "var(--red)"
+                      : isAnimePill
+                        ? "rgba(99, 102, 241, 0.12)"
+                        : "var(--surface2)",
+                    color: active
+                      ? "#fff"
+                      : isAnimePill
+                        ? "#c7d2fe"
+                        : "var(--text2)",
                   }}
                 >
                   {p.label}
@@ -1465,13 +1662,15 @@ export default function AdminAddTab({
                 showManualVideoForm
                   ? setShowManualVideoForm(false)
                   : openManualFormForCategory(
-                      hentaiOnly
-                        ? "hentai"
-                        : isAdultPreset
-                          ? "adult"
-                          : isHentaiPreset
-                            ? "hentai"
-                            : "adult",
+                      isAnimePreset
+                        ? "anime"
+                        : hentaiOnly
+                          ? "hentai"
+                          : isAdultPreset
+                            ? "adult"
+                            : isHentaiPreset
+                              ? "hentai"
+                              : "adult",
                     )
               }
               style={{
@@ -1511,8 +1710,56 @@ export default function AdminAddTab({
         </div>
       )}
 
+      {/* Private Anime Helper Banner */}
+      {isAnimePreset && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "rgba(99, 102, 241, 0.12)",
+            border: "1px solid rgba(129, 140, 248, 0.42)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: "#c7d2fe" }}>
+              🎌🔒 Нууц Анимэ сан
+              {discoverMeta.totalResults > 0 && !query.trim()
+                ? ` (${discoverMeta.totalResults.toLocaleString()} илэрц)`
+                : ""}
+            </span>
+            <span style={{ fontSize: 12, color: "var(--text2)" }}>
+              Эндээс нэмсэн бүх анимэ энгийн хэрэглэгчдэд огт харагдахгүй — зөвхөн{" "}
+              <strong style={{ color: "#c7d2fe" }}>«👑 Хэрэглэгч &amp; VIP»</strong>{" "}
+              хэсгээс <strong style={{ color: "#c7d2fe" }}>🎌 Анимэ эрх</strong> олгосон хүмүүст л харагдана.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openManualFormForCategory("anime")}
+            style={{
+              padding: "4px 11px",
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: "pointer",
+              border: "1px solid rgba(129, 140, 248, 0.65)",
+              background: "rgba(99, 102, 241, 0.22)",
+              color: "#c7d2fe",
+            }}
+          >
+            ➕ Өөрийн анимэ видео нэмэх
+          </button>
+        </div>
+      )}
+
       {/* Quick Hentai Genre Pre-Selection Bar for 1-Click & Bulk Adds */}
-      {hentaiOnly && (
+      {hentaiOnly && !isAnimePreset && (
         <div
           style={{
             display: "flex",
@@ -2037,6 +2284,7 @@ export default function AdminAddTab({
                       : fullList.filter(
                           (cat) =>
                             cat.id === "hentai" ||
+                            cat.id === "anime" ||
                             cat.id === "featured" ||
                             manualCategories.includes(cat.id) ||
                             HENTAI_NAV_GENRES.some((g) => g.id === cat.id),
@@ -2044,6 +2292,7 @@ export default function AdminAddTab({
                     : fullList;
                   return visibleList.map((cat) => {
                     const active = manualCategories.includes(cat.id);
+                    const isAnimeCat = cat.id === "anime";
                     return (
                       <button
                         key={cat.id}
@@ -2053,13 +2302,30 @@ export default function AdminAddTab({
                             if (prev.includes(cat.id)) {
                               return prev.filter((id) => id !== cat.id);
                             }
+                            if (cat.id === "anime") {
+                              return [
+                                ...prev.filter(
+                                  (id) =>
+                                    id !== "hentai" &&
+                                    id !== "adult" &&
+                                    !HENTAI_GENRE_IDS.has(id),
+                                ),
+                                "anime",
+                              ];
+                            }
+                            const cleaned =
+                              cat.id === "hentai" ||
+                              cat.id === "adult" ||
+                              HENTAI_GENRE_IDS.has(cat.id)
+                                ? prev.filter((id) => id !== "anime")
+                                : prev;
                             if (
                               HENTAI_GENRE_IDS.has(cat.id) &&
-                              !prev.includes("hentai")
+                              !cleaned.includes("hentai")
                             ) {
-                              return [...prev, "hentai", cat.id];
+                              return [...cleaned, "hentai", cat.id];
                             }
-                            return [...prev, cat.id];
+                            return [...cleaned, cat.id];
                           })
                         }
                         style={{
@@ -2069,10 +2335,14 @@ export default function AdminAddTab({
                           fontWeight: 600,
                           cursor: "pointer",
                           border: active
-                            ? "1px solid var(--red)"
+                            ? isAnimeCat
+                              ? "1px solid #818cf8"
+                              : "1px solid var(--red)"
                             : "1px solid var(--border)",
                           background: active
-                            ? "rgba(229, 9, 20, 0.2)"
+                            ? isAnimeCat
+                              ? "rgba(99, 102, 241, 0.28)"
+                              : "rgba(229, 9, 20, 0.2)"
                             : "var(--surface)",
                           color: active ? "#fff" : "var(--text2)",
                         }}
@@ -2402,7 +2672,7 @@ export default function AdminAddTab({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))",
             gap: 14,
           }}
         >
@@ -2413,9 +2683,11 @@ export default function AdminAddTab({
             const isAdded = Boolean(existingEntry);
             const isSelected = selectedMap.has(key);
             const isQuickBusy = quickAddingKey === key;
+            const epInfo =
+              mt === "tv" ? episodeCounts[`tv-${item.id}`] : null;
             const poster = imgUrl(
               existingEntry?.poster_path || item.poster_path,
-              "w185",
+              "w342",
             );
             const title =
               existingEntry?.customTitle || item.title || item.name;
@@ -2435,7 +2707,8 @@ export default function AdminAddTab({
                 }}
                 style={{
                   display: "flex",
-                  gap: 12,
+                  flexDirection: "column",
+                  gap: 8,
                   background: isSelected
                     ? "rgba(16, 185, 129, 0.12)"
                     : "var(--surface2)",
@@ -2447,8 +2720,7 @@ export default function AdminAddTab({
                       ? "1px solid rgba(16, 185, 129, 0.8)"
                       : "1px solid var(--border)",
                   borderRadius: 10,
-                  padding: 10,
-                  alignItems: "flex-start",
+                  padding: 8,
                   position: "relative",
                   cursor: !bulkAdding && !isAdded ? "pointer" : "default",
                   transition: "border-color 0.15s, background 0.15s",
@@ -2458,8 +2730,13 @@ export default function AdminAddTab({
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     position: "absolute",
-                    top: 8,
-                    right: 8,
+                    top: 14,
+                    right: 14,
+                    zIndex: 2,
+                    display: "flex",
+                    padding: 4,
+                    borderRadius: 6,
+                    background: "rgba(0, 0, 0, 0.65)",
                     cursor: "pointer",
                   }}
                   title="Олноор нэмэхэд сонгох"
@@ -2469,41 +2746,77 @@ export default function AdminAddTab({
                     checked={isSelected}
                     disabled={bulkAdding}
                     onChange={() => toggleSelectItem({ ...item, media_type: mt })}
-                    style={{ width: 15, height: 15, accentColor: "#10b981" }}
+                    style={{ width: 17, height: 17, margin: 0, accentColor: "#10b981" }}
                   />
                 </label>
 
+                <div style={{ position: "relative" }}>
+                  {mt === "tv" &&
+                    (epInfo || (apiKey && /^\d+$/.test(String(item.id)))) && (
+                      <span
+                        title={
+                          epInfo
+                            ? epInfo.episodes > 0
+                              ? `${epInfo.episodes} анги${epInfo.seasons > 1 ? ` · ${epInfo.seasons} улирал` : ""}`
+                              : "Ангийн тоо TMDB дээр бүртгэлгүй"
+                            : "Ангийн тоог ачаалж байна…"
+                        }
+                        style={{
+                          position: "absolute",
+                          left: 6,
+                          bottom: 6,
+                          zIndex: 1,
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          color: "#fff",
+                          background: "rgba(0, 0, 0, 0.78)",
+                          backdropFilter: "blur(4px)",
+                          border: "1px solid rgba(255, 255, 255, 0.2)",
+                          padding: "2px 7px",
+                          borderRadius: 5,
+                          pointerEvents: "none",
+                        }}
+                      >
+                        {epInfo
+                          ? epInfo.episodes > 0
+                            ? `📺 ${epInfo.episodes} анги${epInfo.seasons > 1 ? ` · ${epInfo.seasons} ул` : ""}`
+                            : "📺 ? анги"
+                          : "📺 …"}
+                      </span>
+                    )}
                 {poster ? (
                   <img
                     src={poster}
                     alt={title}
+                    loading="lazy"
                     style={{
-                      width: 58,
-                      height: 86,
+                      width: "100%",
+                      aspectRatio: "2 / 3",
                       objectFit: "cover",
                       borderRadius: 6,
-                      flexShrink: 0,
+                      display: "block",
+                      background: "var(--surface3)",
                     }}
                   />
                 ) : (
                   <div
                     style={{
-                      width: 58,
-                      height: 86,
+                      width: "100%",
+                      aspectRatio: "2 / 3",
                       background: "var(--surface3)",
                       borderRadius: 6,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      fontSize: 20,
-                      flexShrink: 0,
+                      fontSize: 36,
                     }}
                   >
                     🎬
                   </div>
                 )}
+                </div>
 
-                <div style={{ flex: 1, minWidth: 0, paddingRight: 18 }}>
+                <div style={{ minWidth: 0 }}>
                   <div
                     style={{
                       fontSize: 13.5,
@@ -2562,8 +2875,9 @@ export default function AdminAddTab({
                       style={{
                         display: "flex",
                         gap: 6,
-                        marginTop: 9,
+                        marginTop: 8,
                         alignItems: "center",
+                        flexWrap: "wrap",
                       }}
                     >
                       <button
@@ -2624,7 +2938,7 @@ export default function AdminAddTab({
                       style={{
                         display: "flex",
                         gap: 6,
-                        marginTop: 9,
+                        marginTop: 8,
                       }}
                     >
                       <button

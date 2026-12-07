@@ -1,6 +1,7 @@
 import {
   getAdminItem,
   isCatalogItemVisibleOnSite,
+  canCurrentUserAccessAnime,
   ensureAdminCatalogSynced,
   hasCompletedInitialCatalogSync,
 } from "./adminCatalog";
@@ -156,6 +157,10 @@ export async function fetchMediaItemForRoute(route, secondArg = null, options = 
   const opts =
     secondArg && typeof secondArg === "object" ? secondArg : options || {};
   const allowHidden = Boolean(opts.allowHidden);
+  const allowAnime =
+    opts.allowAnime !== undefined
+      ? Boolean(opts.allowAnime)
+      : allowHidden || canCurrentUserAccessAnime();
 
   let adminMatch = getAdminItem(route.mediaType, route.id);
   if (!adminMatch && !hasCompletedInitialCatalogSync() && isSupabaseReady()) {
@@ -165,7 +170,7 @@ export async function fetchMediaItemForRoute(route, secondArg = null, options = 
   if (!adminMatch) {
     return null;
   }
-  if (!allowHidden && !isCatalogItemVisibleOnSite(adminMatch)) {
+  if (!allowHidden && !isCatalogItemVisibleOnSite(adminMatch, { allowAnime })) {
     return null;
   }
 

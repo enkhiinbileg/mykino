@@ -7,6 +7,7 @@ import {
 import {
   getAdminItem,
   getItemHentaiGenres,
+  isAnimeCatalogItem,
   isHentaiOnlyMode,
 } from "../utils/adminCatalog";
 import {
@@ -189,16 +190,19 @@ const MediaCard = memo(function MediaCard({
     : [];
   const primaryHentaiGenre = itemHentaiGenres[0] || null;
 
+  const isPrivateAnime = isAnimeCatalogItem(adminOverride || item);
   const typeLabel =
     isTV && item.season != null && item.episode != null
       ? `${item.season}-р бүлэг, ${item.episode}-р анги`
-      : isHentaiOnlyMode()
-        ? primaryHentaiGenre?.shortLabel || "Хентай"
-        : isAnime
-          ? "Анимэ"
-          : isTV
-            ? "Цуврал"
-            : "Кино";
+      : isPrivateAnime
+        ? "Анимэ"
+        : isHentaiOnlyMode()
+          ? primaryHentaiGenre?.shortLabel || "Хентай"
+          : isAnime
+            ? "Анимэ"
+            : isTV
+              ? "Цуврал"
+              : "Кино";
 
   const handleCardKeyDown = (e) => {
     if (e.key === "Enter" || e.key === " ") {

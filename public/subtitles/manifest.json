@@ -374,5 +374,109 @@
     "updatedAt": 1796365498449,
     "srtUrl": "/subtitles/tv_130802_s1e6.srt",
     "vttUrl": "/subtitles/tv_130802_s1e6.vtt"
+  },
+  "tv_297314_s1e2": {
+    "key": "tv_297314_s1e2",
+    "fileName": "Sister_Breeder_Episode_02.mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E2",
+    "updatedAt": 1796385787158,
+    "srtUrl": "/subtitles/tv_297314_s1e2.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e2.vtt"
+  },
+  "tv_297314_s1e3": {
+    "key": "tv_297314_s1e3",
+    "fileName": "Sister_Breeder_Episode_03.mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E3",
+    "updatedAt": 1796385787549,
+    "srtUrl": "/subtitles/tv_297314_s1e3.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e3.vtt"
+  },
+  "tv_297314_s1e4": {
+    "key": "tv_297314_s1e4",
+    "fileName": "Sister_Breeder_Episode_04.mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E4",
+    "updatedAt": 1796385787882,
+    "srtUrl": "/subtitles/tv_297314_s1e4.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e4.vtt"
+  },
+  "tv_297314_s1e5": {
+    "key": "tv_297314_s1e5",
+    "fileName": "Sister_Breeder_Episode_05.mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E5",
+    "updatedAt": 1796385788327,
+    "srtUrl": "/subtitles/tv_297314_s1e5.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e5.vtt"
+  },
+  "tv_297314_s1e6": {
+    "key": "tv_297314_s1e6",
+    "fileName": "Sister_Breeder_Episode_06.mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E6",
+    "updatedAt": 1796385788681,
+    "srtUrl": "/subtitles/tv_297314_s1e6.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e6.vtt"
+  },
+  "tv_297314_s1e1": {
+    "key": "tv_297314_s1e1",
+    "fileName": "Episode_01_ja_to_mn.srt",
+    "title": "Эгч дүүсийн харилцаа S1E1",
+    "updatedAt": 1796387674435,
+    "srtUrl": "/subtitles/tv_297314_s1e1.srt",
+    "vttUrl": "/subtitles/tv_297314_s1e1.vtt"
+  },
+  "tv_97677_s1e1": {
+    "key": "tv_97677_s1e1",
+    "fileName": "Otome_Domain_Episode_01.mn.srt",
+    "title": "Отомэ Домейн: Анимэйшн S1E1",
+    "updatedAt": 1796388869936,
+    "srtUrl": "/subtitles/tv_97677_s1e1.srt",
+    "vttUrl": "/subtitles/tv_97677_s1e1.vtt"
+  },
+  "tv_106918_s1e1": {
+    "key": "tv_106918_s1e1",
+    "fileName": "Isekai_Harem_Monogatari_Episode_01.mn.srt",
+    "title": "Өөр ертөнцийн харемын түүх S1E1",
+    "updatedAt": 1796389300459,
+    "srtUrl": "/subtitles/tv_106918_s1e1.srt",
+    "vttUrl": "/subtitles/tv_106918_s1e1.vtt"
+  },
+  "tv_106918_s1e2": {
+    "key": "tv_106918_s1e2",
+    "fileName": "Isekai_Harem_Monogatari_Episode_02.mn.srt",
+    "title": "Өөр ертөнцийн харемын түүх S1E2",
+    "updatedAt": 1796389301069,
+    "srtUrl": "/subtitles/tv_106918_s1e2.srt",
+    "vttUrl": "/subtitles/tv_106918_s1e2.vtt"
+  },
+  "tv_106918_s1e3": {
+    "key": "tv_106918_s1e3",
+    "fileName": "Isekai_Harem_Monogatari_Episode_03.mn.srt",
+    "title": "Өөр ертөнцийн харемын түүх S1E3",
+    "updatedAt": 1796389301450,
+    "srtUrl": "/subtitles/tv_106918_s1e3.srt",
+    "vttUrl": "/subtitles/tv_106918_s1e3.vtt"
+  },
+  "tv_106918_s1e4": {
+    "key": "tv_106918_s1e4",
+    "fileName": "Isekai_Harem_Monogatari_Episode_04.mn.srt",
+    "title": "Өөр ертөнцийн харемын түүх S1E4",
+    "updatedAt": 1796389301780,
+    "srtUrl": "/subtitles/tv_106918_s1e4.srt",
+    "vttUrl": "/subtitles/tv_106918_s1e4.vtt"
+  },
+  "tv_295124_s1e1": {
+    "key": "tv_295124_s1e1",
+    "fileName": "Kyouko_Episode_01.mn.srt",
+    "title": "Хажуу хаалганы найз бүсгүй S1E1",
+    "updatedAt": 1796389321316,
+    "srtUrl": "/subtitles/tv_295124_s1e1.srt",
+    "vttUrl": "/subtitles/tv_295124_s1e1.vtt"
+  },
+  "tv_228482_s1e1": {
+    "key": "tv_228482_s1e1",
+    "fileName": "Mitarai_Episode_01.mn.srt",
+    "title": "Аман секс — Митарай-саны ханан дахь сексийн нүх S1E1",
+    "updatedAt": 1796655207790,
+    "srtUrl": "/subtitles/tv_228482_s1e1.srt",
+    "vttUrl": "/subtitles/tv_228482_s1e1.vtt"
   }
 }

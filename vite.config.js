@@ -22,6 +22,10 @@ const {
   handleSubtitleVtt,
   convertSrtToWebVtt,
 } = requireCjs("./api/subtitles/vtt.js");
+const {
+  handleSupportNotify,
+  handleSupportAnalyzeReceipt,
+} = requireCjs("./api/_shared/support.js");
 
 function srtToVtt(srtText) {
   return convertSrtToWebVtt(srtText);
@@ -1032,7 +1036,10 @@ function qpayServerPlugin(env) {
         );
       }
 
-      if (!req.url || !req.url.startsWith("/api/qpay/")) {
+      if (
+        !req.url ||
+        (!req.url.startsWith("/api/qpay/") && !req.url.startsWith("/api/support/"))
+      ) {
         return next();
       }
 
@@ -1096,6 +1103,12 @@ function qpayServerPlugin(env) {
       }
       if (urlPath === "/api/qpay/telegram-test") {
         return handleQpayTelegramTest(adaptedReq, adaptedRes, mergedEnv);
+      }
+      if (urlPath === "/api/support/notify") {
+        return handleSupportNotify(adaptedReq, adaptedRes, mergedEnv);
+      }
+      if (urlPath === "/api/support/analyze-receipt") {
+        return handleSupportAnalyzeReceipt(adaptedReq, adaptedRes, mergedEnv);
       }
 
       return adaptedRes.status(404).json({ ok: false, error: "Not found" });

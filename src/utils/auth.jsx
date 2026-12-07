@@ -733,15 +733,23 @@ export function AuthProvider({ children }) {
           return { ok: false, error: translateAuthError(error.message) };
         }
         if (data) {
-          setProfile(data);
-          writeCachedProfile(data);
+          const merged = Object.prototype.hasOwnProperty.call(data, "is_anime_vip")
+            ? data
+            : {
+                ...data,
+                is_anime_vip: Boolean(profile?.is_anime_vip),
+                anime_vip_expiration: profile?.anime_vip_expiration ?? null,
+              };
+          setProfile(merged);
+          writeCachedProfile(merged);
+          return { ok: true, profile: merged };
         }
         return { ok: true, profile: data };
       } catch (err) {
         return { ok: false, error: translateAuthError(err?.message) };
       }
     },
-    [user],
+    [user, profile],
   );
 
   // ── Computed VIP & Role states (strictly from streambert_profiles) ─────────

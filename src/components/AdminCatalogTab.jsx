@@ -10,6 +10,7 @@ import {
   LEGACY_NON_HENTAI_CATEGORIES,
   isHentaiOnlyMode,
   isHentaiCatalogItem,
+  isAnimeCatalogItem,
   hasHentaiGenreAssigned,
   getHentaiGenreById,
   getItemHentaiGenres,
@@ -162,8 +163,11 @@ export default function AdminCatalogTab({
       if (isHentaiCatalogItem(item)) {
         map.hentai = (map.hentai || 0) + 1;
       }
+      if (isAnimeCatalogItem(item)) {
+        map.anime = (map.anime || 0) + 1;
+      }
       for (const cid of item.categories || []) {
-        if (cid === "hentai") continue;
+        if (cid === "hentai" || cid === "anime") continue;
         map[cid] = (map[cid] || 0) + 1;
       }
     }
@@ -175,6 +179,8 @@ export default function AdminCatalogTab({
     const filtered = enrichedCatalog.filter(({ item, status }) => {
       if (filterCat === "hentai") {
         if (!isHentaiCatalogItem(item)) return false;
+      } else if (filterCat === "anime") {
+        if (!isAnimeCatalogItem(item)) return false;
       } else if (filterCat !== "all" && !(item.categories || []).includes(filterCat)) {
         return false;
       }
@@ -242,7 +248,13 @@ export default function AdminCatalogTab({
     const hasIt = currentCats.includes(genreId);
     const nextCats = hasIt
       ? currentCats.filter((c) => c !== genreId)
-      : Array.from(new Set([...currentCats, "hentai", genreId]));
+      : Array.from(
+          new Set([
+            ...currentCats.filter((c) => c !== "anime"),
+            "hentai",
+            genreId,
+          ]),
+        );
     addOrUpdateAdminItem(item, {
       categories: nextCats.length > 0 ? nextCats : ["hentai"],
     });
@@ -723,7 +735,8 @@ export default function AdminCatalogTab({
             let displayCats = rawList;
             if (hentaiOnly && !showLegacyCatPills) {
               const coreCats = rawList.filter(
-                (c) => c.id === "featured" || c.id === "hentai",
+                (c) =>
+                  c.id === "featured" || c.id === "hentai" || c.id === "anime",
               );
               const genreCats = rawList.filter((c) => HENTAI_GENRE_IDS.has(c.id));
               const sortedGenres = [...genreCats].sort((a, b) => {
@@ -746,6 +759,8 @@ export default function AdminCatalogTab({
             }
             return displayCats.map((cat) => {
               const count = catCounts[cat.id] || 0;
+              const isAnimeCat = cat.id === "anime";
+              const isSelected = filterCat === cat.id;
               return (
                 <button
                   key={cat.id}
@@ -756,11 +771,23 @@ export default function AdminCatalogTab({
                     borderRadius: 20,
                     fontSize: 12,
                     fontWeight: 600,
-                    border: "1px solid var(--border)",
+                    border:
+                      isAnimeCat && !isSelected
+                        ? "1px solid rgba(129, 140, 248, 0.45)"
+                        : "1px solid var(--border)",
                     cursor: "pointer",
-                    background:
-                      filterCat === cat.id ? "var(--red)" : "var(--surface2)",
-                    color: filterCat === cat.id ? "#fff" : "var(--text2)",
+                    background: isSelected
+                      ? isAnimeCat
+                        ? "#4f46e5"
+                        : "var(--red)"
+                      : isAnimeCat
+                        ? "rgba(99, 102, 241, 0.14)"
+                        : "var(--surface2)",
+                    color: isSelected
+                      ? "#fff"
+                      : isAnimeCat
+                        ? "#c7d2fe"
+                        : "var(--text2)",
                   }}
                 >
                   {cat.label.split(" (")[0]}
@@ -1153,6 +1180,14 @@ export default function AdminCatalogTab({
                       >
                         {status.hasMnTitle ? "МН нэр ✓" : "Англи нэр"}
                       </span>
+                      {isAnimeCatalogItem(item) && (
+                        <span
+                          className="kat-badge-anime"
+                          title="Зөвхөн админаас Анимэ эрх олгосон хэрэглэгчдэд харагдана"
+                        >
+                          🎌 Анимэ · 🔒 Нууц
+                        </span>
+                      )}
                       {item.customVideoUrl && (
                         <span
                           style={{

@@ -108,6 +108,7 @@ import {
   getAdminCatalog,
   filterItemsToAdminCatalog,
   isAdultCatalogItem,
+  isAnimeCatalogItem,
   isHentaiOnlyMode,
   isCustomManualItemId,
   isCatalogItemHidden,
@@ -173,7 +174,7 @@ export default function MoviePage({
   onOpenVip,
   onOpenAuth,
 }) {
-  const { user, isVip, isSecretVip, isAdmin } = useAuth();
+  const { user, isVip, isSecretVip, canAccessAnime, isAdmin } = useAuth();
   const [details, setDetails] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [showDownload, setShowDownload] = useState(false);
@@ -326,7 +327,15 @@ export default function MoviePage({
     () => isAdultCatalogItem(adminOverride) || isAdultCatalogItem(item),
     [adminOverride, item],
   );
-  const hasWatchAccess = isSecretContent ? isSecretVip : isVip;
+  const isAnimePrivateContent = useMemo(
+    () => isAnimeCatalogItem(adminOverride) || isAnimeCatalogItem(item),
+    [adminOverride, item],
+  );
+  const hasWatchAccess = isAnimePrivateContent
+    ? canAccessAnime
+    : isSecretContent
+      ? isSecretVip
+      : isVip;
   const [cachedMeta, setCachedMeta] = useState(() =>
     getCachedMediaMetadata("movie", item.id),
   );
@@ -1096,6 +1105,10 @@ export default function MoviePage({
   const handlePlay = useCallback(() => {
     if (!hasWatchAccess) {
       setPlaying(false);
+      if (isAnimePrivateContent) {
+        if (!user) onOpenAuth?.("login");
+        return;
+      }
       onOpenVip?.(isSecretContent ? "secret" : "standard");
       return;
     }
@@ -1103,7 +1116,16 @@ export default function MoviePage({
     setInterceptedSubs([]);
     setPlaying(true);
     onHistory({ ...d, media_type: "movie" });
-  }, [hasWatchAccess, isSecretContent, onOpenVip, d, onHistory]);
+  }, [
+    hasWatchAccess,
+    isAnimePrivateContent,
+    isSecretContent,
+    user,
+    onOpenAuth,
+    onOpenVip,
+    d,
+    onHistory,
+  ]);
 
   // Electron <webview>: suppress built-in embed/HTML5 subtitles & sync live playback time
   // to MongolSubtitleOverlay across all nested frames.
@@ -1614,23 +1636,32 @@ export default function MoviePage({
                   🔒 Хязгаарлагдсан
                 </button>
               ) : !hasWatchAccess ? (
-                <button
-                  className="btn btn-primary"
-                  onClick={() => onOpenVip?.(isSecretContent ? "secret" : "standard")}
-                  style={
-                    isSecretContent
-                      ? {
-                          background:
-                            "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
-                          border: "none",
-                        }
-                      : undefined
-                  }
-                >
-                  {isSecretContent
-                    ? "🔥 Secret Эрхээр Үзэх"
-                    : "👑 VIP Эрхээр Үзэх"}
-                </button>
+                isAnimePrivateContent ? (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => (user ? onBack?.() : onOpenAuth?.("login"))}
+                  >
+                    🔒 {user ? "Зөвхөн эрхтэй хэрэглэгчид" : "Нэвтэрч шалгах"}
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => onOpenVip?.(isSecretContent ? "secret" : "standard")}
+                    style={
+                      isSecretContent
+                        ? {
+                            background:
+                              "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                            border: "none",
+                          }
+                        : undefined
+                    }
+                  >
+                    {isSecretContent
+                      ? "🔥 Secret Эрхээр Үзэх"
+                      : "👑 VIP Эрхээр Үзэх"}
+                  </button>
+                )
               ) : (
                 <button className="btn btn-primary" onClick={handlePlay}>
                   <PlayIcon /> {playing ? "Дахин эхлүүлэх" : "Тоглуулах"}
@@ -1932,40 +1963,50 @@ export default function MoviePage({
             className={`vip-player-gate${isSecretContent ? " vip-player-gate--secret" : ""}`}
           >
             <div className="vip-player-gate-icon">
-              {isSecretContent ? "🔥" : "👑"}
+              {isAnimePrivateContent ? "🔒" : isSecretContent ? "🔥" : "👑"}
             </div>
             <div className="vip-player-gate-title">
-              {isSecretContent
-                ? "Secret (18+) Эрхтэй Хэрэглэгчид Үзэх Боломжтой"
-                : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
+              {isAnimePrivateContent
+                ? "Хандах эрх шаардлагатай"
+                : isSecretContent
+                  ? "Secret (18+) Эрхтэй Хэрэглэгчид Үзэх Боломжтой"
+                  : "VIP Эрхтэй Хэрэглэгчид Үзэх Боломжтой"}
             </div>
             <div className="vip-player-gate-desc">
-              {isSecretContent
-                ? isHentaiOnlyMode()
-                  ? "Бүх Хентай (18+) контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
-                  : isVip
-                    ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
-                    : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
-                : "Кино болон олон ангит драмуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
+              {isAnimePrivateContent
+                ? "Энэ контентыг зөвхөн админаас тусгай эрх олгосон хэрэглэгчид үзэх боломжтой."
+                : isSecretContent
+                  ? isHentaiOnlyMode()
+                    ? "Бүх Хентай (18+) контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                    : isVip
+                      ? "18+ Порн болон Хентай контентуудыг үзэхийн тулд тусдаа Secret багц шаардлагатай (Энгийн VIP багцад багтахгүй)."
+                      : "18+ Порн болон Хентай контентуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд Secret багц идэвхжүүлнэ үү."
+                  : "Кино болон олон ангит драмуудыг өндөр чанартай, монгол хадмалтайгаар шууд үзэхийн тулд VIP эрх идэвхжүүлнэ үү."}
             </div>
             <div className="vip-player-gate-actions">
-              <button
-                className="btn btn-primary"
-                onClick={() =>
-                  onOpenVip?.(isSecretContent ? "secret" : "standard")
-                }
-                style={
-                  isSecretContent
-                    ? {
-                        background:
-                          "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
-                        border: "none",
-                      }
-                    : undefined
-                }
-              >
-                {isSecretContent ? "🔥 Secret Багц Авах" : "👑 VIP Эрх Авах"}
-              </button>
+              {!isAnimePrivateContent ? (
+                <button
+                  className="btn btn-primary"
+                  onClick={() =>
+                    onOpenVip?.(isSecretContent ? "secret" : "standard")
+                  }
+                  style={
+                    isSecretContent
+                      ? {
+                          background:
+                            "linear-gradient(135deg, #f43f5e 0%, #be123c 100%)",
+                          border: "none",
+                        }
+                      : undefined
+                  }
+                >
+                  {isSecretContent ? "🔥 Secret Багц Авах" : "👑 VIP Эрх Авах"}
+                </button>
+              ) : (
+                <button className="btn btn-secondary" onClick={() => onBack?.()}>
+                  Нүүр хуудас руу буцах
+                </button>
+              )}
               {!user && (
                 <button
                   className="btn btn-secondary"

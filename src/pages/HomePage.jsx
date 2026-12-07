@@ -33,6 +33,8 @@ import {
   RATING_FILTER_OPTIONS,
   isAdultCatalogItem,
   isHentaiCatalogItem,
+  isAnimeCatalogItem,
+  canCurrentUserAccessAnime,
 } from "../utils/adminCatalog";
 import { isSupabaseReady } from "../utils/supabase";
 import { getMongolSubsManifest } from "../utils/mongolSubtitles";
@@ -88,12 +90,20 @@ export default function HomePage({
   activeCategory = "all",
   onSelectCategory,
   onOpenAdmin = null,
+  canAccessAnime = undefined,
 }) {
+  const [animeAccessState, setAnimeAccessState] = useState(() =>
+    canCurrentUserAccessAnime(),
+  );
+  const allowAnime =
+    canAccessAnime !== undefined ? Boolean(canAccessAnime) : animeAccessState;
   const [recommendedItems, setRecommendedItems] = useState([]);
-  const [adminItems, setAdminItems] = useState(() => getPublicAdminCatalog());
+  const [adminItems, setAdminItems] = useState(() =>
+    getPublicAdminCatalog(null, { allowAnime }),
+  );
   const [syncingCatalog, setSyncingCatalog] = useState(
     () =>
-      getPublicAdminCatalog().length === 0 &&
+      getPublicAdminCatalog(null, { allowAnime }).length === 0 &&
       !hasCompletedInitialCatalogSync() &&
       isSupabaseReady(),
   );
@@ -101,6 +111,7 @@ export default function HomePage({
   const [selectedYear, setSelectedYear] = useState("all");
   const [selectedMinRating, setSelectedMinRating] = useState("all");
   const [sortBy, setSortBy] = useState("recent"); // "recent" | "rating" | "title"
+  const [animeTypeFilter, setAnimeTypeFilter] = useState("all"); // "all" | "tv" | "movie"
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [heroHovered, setHeroHovered] = useState(false);
   const [catGridQuery, setCatGridQuery] = useState("");
@@ -161,14 +172,23 @@ export default function HomePage({
   }, []);
 
   useEffect(() => {
-    const syncAdmin = () => setAdminItems(getPublicAdminCatalog());
+    const syncAdmin = () => {
+      const nextAllow =
+        canAccessAnime !== undefined
+          ? Boolean(canAccessAnime)
+          : canCurrentUserAccessAnime();
+      setAnimeAccessState(canCurrentUserAccessAnime());
+      setAdminItems(getPublicAdminCatalog(null, { allowAnime: nextAllow }));
+    };
     const syncMeta = () => setMetaTick((n) => n + 1);
+    syncAdmin();
     window.addEventListener("streambert:admin-catalog-changed", syncAdmin);
+    window.addEventListener("streambert:anime-access-changed", syncAdmin);
     window.addEventListener("streambert:media-meta-changed", syncMeta);
     window.addEventListener("streambert:hentai-categories-changed", syncMeta);
     if (!hasCompletedInitialCatalogSync() && isSupabaseReady()) {
       ensureAdminCatalogSynced().finally(() => {
-        setAdminItems(getPublicAdminCatalog());
+        syncAdmin();
         setSyncingCatalog(false);
       });
     } else {
@@ -176,29 +196,36 @@ export default function HomePage({
     }
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", syncAdmin);
+      window.removeEventListener("streambert:anime-access-changed", syncAdmin);
       window.removeEventListener("streambert:media-meta-changed", syncMeta);
       window.removeEventListener(
         "streambert:hentai-categories-changed",
         syncMeta,
       );
     };
-  }, []);
+  }, [canAccessAnime]);
+
+  useEffect(() => {
+    if (activeCategory !== "anime" && animeTypeFilter !== "all") {
+      setAnimeTypeFilter("all");
+    }
+  }, [activeCategory, animeTypeFilter]);
 
   const isLoading = Boolean(loading || syncingCatalog);
 
   const adminCatalogMap = useMemo(
-    () => buildAdminCatalogMap(adminItems),
-    [adminItems],
+    () => buildAdminCatalogMap(adminItems, { allowAnime }),
+    [adminItems, allowAnime],
   );
 
   const visibleInProgress = useMemo(
-    () => filterItemsToAdminCatalog(inProgress, adminCatalogMap),
-    [inProgress, adminCatalogMap],
+    () => filterItemsToAdminCatalog(inProgress, adminCatalogMap, { allowAnime }),
+    [inProgress, adminCatalogMap, allowAnime],
   );
 
   const visibleHistory = useMemo(
-    () => filterItemsToAdminCatalog(history, adminCatalogMap),
-    [history, adminCatalogMap],
+    () => filterItemsToAdminCatalog(history, adminCatalogMap, { allowAnime }),
+    [history, adminCatalogMap, allowAnime],
   );
 
   const subbedTitleKeys = useMemo(() => {
@@ -215,23 +242,32 @@ export default function HomePage({
   }, [subManifest]);
 
   const hentaiOnly = isHentaiOnlyMode();
+  const isAnimeView = Boolean(allowAnime && activeCategory === "anime");
   const activeHentaiGenre = useMemo(
-    () => (hentaiOnly ? getHentaiGenreById(activeCategory) : null),
-    [hentaiOnly, activeCategory],
+    () => (hentaiOnly && !isAnimeView ? getHentaiGenreById(activeCategory) : null),
+    [hentaiOnly, isAnimeView, activeCategory],
   );
 
   const yearBuckets = useMemo(() => {
-    const source = hentaiOnly
-      ? activeHentaiGenre
-        ? adminItems.filter((a) => (a.categories || []).includes(activeHentaiGenre.id))
-        : adminItems
-      : activeCategory === "hentai"
-        ? adminItems.filter((a) => isHentaiCatalogItem(a))
-        : activeCategory === "adult"
-          ? adminItems.filter((a) => (a.categories || []).includes("adult"))
-          : adminItems.filter((a) => !isAdultCatalogItem(a));
-    return getAvailableYearBuckets(source.length > 0 ? source : adminItems);
-  }, [adminItems, activeCategory, hentaiOnly, activeHentaiGenre]);
+    const source = isAnimeView
+      ? adminItems.filter((a) => isAnimeCatalogItem(a))
+      : hentaiOnly
+        ? activeHentaiGenre
+          ? adminItems.filter(
+              (a) =>
+                isHentaiCatalogItem(a) &&
+                (a.categories || []).includes(activeHentaiGenre.id),
+            )
+          : adminItems.filter((a) => isHentaiCatalogItem(a))
+        : activeCategory === "hentai"
+          ? adminItems.filter((a) => isHentaiCatalogItem(a))
+          : activeCategory === "adult"
+            ? adminItems.filter((a) => (a.categories || []).includes("adult"))
+            : adminItems.filter(
+                (a) => !isAdultCatalogItem(a) && !isAnimeCatalogItem(a),
+              );
+    return getAvailableYearBuckets(source);
+  }, [adminItems, activeCategory, hentaiOnly, isAnimeView, activeHentaiGenre]);
 
   const filterSubItems = useCallback(
     (list) => {
@@ -297,7 +333,10 @@ export default function HomePage({
   const filteredRecommendedItems = useMemo(() => {
     if (hentaiOnly) return [];
     return filterItemsToAdminCatalog(recommendedItems, adminCatalogMap).filter(
-      (item) => !itemRestricted(item) && !isAdultCatalogItem(item),
+      (item) =>
+        !itemRestricted(item) &&
+        !isAdultCatalogItem(item) &&
+        !isAnimeCatalogItem(item),
     );
   }, [hentaiOnly, recommendedItems, adminCatalogMap, itemRestricted]);
 
@@ -369,13 +408,17 @@ export default function HomePage({
 
   // Strict admin-catalog category lists (no unadded TMDB titles)
   const nonAdultAdminItems = useMemo(
-    () => adminItems.filter((a) => !isAdultCatalogItem(a)),
+    () =>
+      adminItems.filter(
+        (a) => !isAdultCatalogItem(a) && !isAnimeCatalogItem(a),
+      ),
     [adminItems],
   );
 
   const adminFeaturedItems = useMemo(
     () =>
       adminItems.filter((a) => {
+        if (isAnimeCatalogItem(a)) return false;
         if (isAdultCatalogItem(a)) {
           return (a.categories || []).includes("featured");
         }
@@ -390,27 +433,45 @@ export default function HomePage({
   );
 
   const adminKdramaItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("kdrama")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("kdrama"),
+      ),
     [adminItems],
   );
   const adminMovieItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("movies")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("movies"),
+      ),
     [adminItems],
   );
   const adminSeriesItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("series")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("series"),
+      ),
     [adminItems],
   );
   const adminCdramaItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("cdrama")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("cdrama"),
+      ),
     [adminItems],
   );
   const adminJdramaItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("jdrama")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("jdrama"),
+      ),
     [adminItems],
   );
   const adminTop10Items = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("top10")),
+    () =>
+      adminItems.filter(
+        (a) => !isAnimeCatalogItem(a) && (a.categories || []).includes("top10"),
+      ),
     [adminItems],
   );
   const adminHentaiItems = useMemo(
@@ -420,6 +481,52 @@ export default function HomePage({
   const adminAdultItems = useMemo(
     () => adminItems.filter((a) => (a.categories || []).includes("adult")),
     [adminItems],
+  );
+  const adminAnimeItems = useMemo(
+    () => (allowAnime ? adminItems.filter((a) => isAnimeCatalogItem(a)) : []),
+    [adminItems, allowAnime],
+  );
+  const animeFeaturedItems = useMemo(
+    () =>
+      adminAnimeItems.filter(
+        (a) => a.isHero || (a.categories || []).includes("featured"),
+      ),
+    [adminAnimeItems],
+  );
+  const animeSeriesItems = useMemo(
+    () =>
+      adminAnimeItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv",
+      ),
+    [adminAnimeItems],
+  );
+  const animeMovieItems = useMemo(
+    () =>
+      adminAnimeItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "movie",
+      ),
+    [adminAnimeItems],
+  );
+  const animeSubbedCount = useMemo(
+    () =>
+      adminAnimeItems.filter((item) => {
+        const mt = item.media_type || (item.first_air_date ? "tv" : "movie");
+        return subbedTitleKeys.has(`${mt}_${item.id}`);
+      }).length,
+    [adminAnimeItems, subbedTitleKeys],
+  );
+  const activeAnimePool = useMemo(() => {
+    if (animeTypeFilter === "tv") return animeSeriesItems;
+    if (animeTypeFilter === "movie") return animeMovieItems;
+    return adminAnimeItems;
+  }, [animeTypeFilter, adminAnimeItems, animeSeriesItems, animeMovieItems]);
+  const animeInProgress = useMemo(
+    () => visibleInProgress.filter((i) => isAnimeCatalogItem(i)),
+    [visibleInProgress],
+  );
+  const hentaiInProgress = useMemo(
+    () => visibleInProgress.filter((i) => isHentaiCatalogItem(i)),
+    [visibleInProgress],
   );
 
   const hentaiFeaturedItems = useMemo(
@@ -622,6 +729,23 @@ export default function HomePage({
     if (showHentaiGate) return [];
     if (adminItems.length === 0) return [];
 
+    if (isAnimeView) {
+      if (adminAnimeItems.length === 0) return [];
+      const seen = new Set();
+      const slides = [];
+      const pushSlide = (item) => {
+        if (!item) return;
+        const key = `${item.media_type || "movie"}_${item.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        slides.push(item);
+      };
+      filterSubItems(adminAnimeItems.filter((a) => a.isHero)).forEach(pushSlide);
+      filterSubItems(animeFeaturedItems).forEach(pushSlide);
+      filterSubItems(adminAnimeItems).forEach(pushSlide);
+      return slides.slice(0, 5);
+    }
+
     if (hentaiOnly) {
       if (isCategoriesView || isCatalogAllView || activeHentaiGenre) return [];
       const seen = new Set();
@@ -682,6 +806,9 @@ export default function HomePage({
     return filteredPool.slice(0, 1);
   }, [
     showHentaiGate,
+    isAnimeView,
+    adminAnimeItems,
+    animeFeaturedItems,
     hentaiOnly,
     isCategoriesView,
     isCatalogAllView,
@@ -718,9 +845,9 @@ export default function HomePage({
 
   // Quick-watch episode strip items strictly from added catalog items
   const quickStripItems = useMemo(() => {
-    if (hentaiOnly || isAdultTab) return [];
+    if (hentaiOnly || isAdultTab || isAnimeView) return [];
     const safeInProgress = visibleInProgress.filter(
-      (i) => !isAdultCatalogItem(i),
+      (i) => !isAdultCatalogItem(i) && !isAnimeCatalogItem(i),
     );
     if (safeInProgress.length > 0) {
       return filterSubItems(safeInProgress).slice(0, 4);
@@ -753,6 +880,7 @@ export default function HomePage({
   }, [
     hentaiOnly,
     isAdultTab,
+    isAnimeView,
     visibleInProgress,
     filterSubItems,
     adminKdramaItems,
@@ -763,6 +891,11 @@ export default function HomePage({
   ]);
 
   const heroTypeLabel = useMemo(() => {
+    if (isAnimeView) {
+      return hero?.media_type === "tv"
+        ? "🎌 Анимэ · Олон ангит"
+        : "🎌 Анимэ · Бүрэн хэмжээний";
+    }
     if (hentaiOnly) {
       if (activeHentaiGenre) {
         return `${activeHentaiGenre.emoji} 18+ Хентай · ${activeHentaiGenre.label}`;
@@ -785,9 +918,12 @@ export default function HomePage({
     if (activeCategory === "hentai") return "🔞 18+ · Хентай";
     if (activeCategory === "adult") return "🔞 18+ · Порн видео";
     return hero.media_type === "tv" ? "Эрэлттэй · Цуврал" : "Эрэлттэй · Кино";
-  }, [hero, activeCategory, hentaiOnly, activeHentaiGenre]);
+  }, [hero, activeCategory, hentaiOnly, isAnimeView, activeHentaiGenre]);
 
   const visibleCount = useMemo(() => {
+    if (isAnimeView) {
+      return filterSubItems(activeAnimePool).length;
+    }
     if (hentaiOnly) {
       if (activeHentaiGenre) {
         return filterSubItems(
@@ -820,6 +956,8 @@ export default function HomePage({
     const lists = categoryLists[activeCategory] || categoryLists.all;
     return lists.reduce((sum, list) => sum + filterSubItems(list).length, 0);
   }, [
+    isAnimeView,
+    activeAnimePool,
     hentaiOnly,
     activeHentaiGenre,
     hentaiGenreItemsMap,
@@ -976,7 +1114,8 @@ export default function HomePage({
           heroCachedMeta?.overview,
           hero.overview,
         );
-        const heroGenres = hentaiOnly ? getItemHentaiGenres(hero).slice(0, 3) : [];
+        const heroGenres =
+          hentaiOnly && !isAnimeView ? getItemHentaiGenres(hero).slice(0, 3) : [];
         const heroSaved = typeof isSaved === "function" ? isSaved(hero) : false;
         const heroSubbed = Boolean(
           subManifest[
@@ -1002,7 +1141,7 @@ export default function HomePage({
             <div className="hero-gradient" />
             <div className="hero-content-wrap">
               <div className="hero-content">
-                {!hentaiOnly && heroTypeLabel && (
+                {(!hentaiOnly || isAnimeView) && heroTypeLabel && (
                   <div className="hero-type">{heroTypeLabel}</div>
                 )}
                 <h1 className="hero-title">{heroDisplayTitle}</h1>
@@ -1142,8 +1281,257 @@ export default function HomePage({
         </div>
       )}
 
+      {/* ── Private Admin-Granted Anime Section ── */}
+      {!isLoading && isAnimeView && (
+        <section
+          className="kat-anime-section"
+          aria-label="Анимэ хэсэг"
+        >
+          <div className="kat-genre-bar-wrap" role="region" aria-label="Анимэ шүүлтүүр">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+                marginBottom: 10,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  ← Нүүр
+                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <h2
+                    style={{
+                      margin: 0,
+                      fontSize: 19,
+                      fontWeight: 800,
+                      color: "#fff",
+                      letterSpacing: "-0.01em",
+                    }}
+                  >
+                    🎌 Анимэ
+                  </h2>
+                  <span className="kat-badge-anime">🔒 Тусгай эрх</span>
+                  <span style={{ fontSize: 12.5, color: "var(--text3)", fontWeight: 600 }}>
+                    {filterSubItems(activeAnimePool).length} контент
+                  </span>
+                </div>
+              </div>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() => onOpenAdmin({ initialPreset: "anime_all" })}
+                  title="Админ самбараас шинэ анимэ нэмэх"
+                >
+                  ➕ Анимэ нэмэх
+                </button>
+              )}
+            </div>
+
+            {adminAnimeItems.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {[
+                    { id: "all", label: "Бүгд", count: adminAnimeItems.length },
+                    { id: "tv", label: "Олон ангит", count: animeSeriesItems.length },
+                    { id: "movie", label: "Кино", count: animeMovieItems.length },
+                  ].map((tab) => {
+                    const active = animeTypeFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className={`kat-genre-pill${active ? " active" : ""}`}
+                        style={
+                          active
+                            ? {
+                                borderColor: "#818cf8",
+                                background: "rgba(99, 102, 241, 0.24)",
+                                color: "#fff",
+                              }
+                            : undefined
+                        }
+                        onClick={() => setAnimeTypeFilter(tab.id)}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="kat-genre-pill-count">{tab.count}</span>
+                      </button>
+                    );
+                  })}
+                  {animeSubbedCount > 0 && (
+                    <button
+                      type="button"
+                      className={`kat-genre-pill${onlyMongolSubs ? " active" : ""}`}
+                      style={
+                        onlyMongolSubs
+                          ? {
+                              borderColor: "#3ecf8e",
+                              background: "rgba(62, 207, 142, 0.2)",
+                              color: "#fff",
+                            }
+                          : undefined
+                      }
+                      onClick={() => setOnlyMongolSubs((v) => !v)}
+                    >
+                      <span>🇲🇳 Монгол хадмалтай</span>
+                      <span className="kat-genre-pill-count">{animeSubbedCount}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="kat-genre-filters">
+                  <div className="kat-sort-group" role="group" aria-label="Эрэмбэлэх">
+                    {[
+                      { id: "recent", label: "Шинэ" },
+                      { id: "rating", label: "Үнэлгээ" },
+                      { id: "title", label: "А–Я" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`kat-sort-btn${sortBy === opt.id ? " active" : ""}`}
+                        onClick={() => setSortBy(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {yearBuckets.years.length > 0 && (
+                    <select
+                      aria-label="Оноор шүүх"
+                      className={`kat-year-select kat-pill-select${selectedYear !== "all" ? " active" : ""}`}
+                      value={selectedYear}
+                      onChange={(e) => setSelectedYear(e.target.value)}
+                    >
+                      <option value="all">Бүх он</option>
+                      {yearBuckets.years.map((y) => (
+                        <option key={y} value={y}>
+                          {y} он
+                        </option>
+                      ))}
+                      {yearBuckets.decades.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <select
+                    aria-label="Үнэлгээгээр шүүх"
+                    className={`kat-year-select kat-pill-select${selectedMinRating !== "all" ? " active" : ""}`}
+                    value={selectedMinRating}
+                    onChange={(e) => setSelectedMinRating(e.target.value)}
+                  >
+                    {RATING_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {(onlyMongolSubs ||
+                    selectedYear !== "all" ||
+                    selectedMinRating !== "all" ||
+                    animeTypeFilter !== "all" ||
+                    sortBy !== "recent") && (
+                    <button
+                      type="button"
+                      className="kat-genre-filter-clear"
+                      onClick={() => {
+                        setOnlyMongolSubs(false);
+                        setSelectedYear("all");
+                        setSelectedMinRating("all");
+                        setAnimeTypeFilter("all");
+                        setSortBy("recent");
+                      }}
+                    >
+                      ✕ Цэвэрлэх
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {animeTypeFilter === "all" &&
+            filterSubItems(animeInProgress).length > 0 && (
+              <TrendingCarousel
+                items={filterSubItems(animeInProgress)}
+                title="Үргэлжлүүлэн үзэх"
+                onSelect={onSelect}
+                ratingsMap={enrichedRatingsMap}
+                progressMap={progress}
+                continueWatching={true}
+                watched={watched}
+                onMarkWatched={onMarkWatched}
+                onMarkUnwatched={onMarkUnwatched}
+                isSaved={isSaved}
+                onToggleSave={onToggleSave}
+              />
+            )}
+
+          {animeTypeFilter === "all" &&
+            sortBy === "recent" &&
+            !onlyMongolSubs &&
+            selectedYear === "all" &&
+            selectedMinRating === "all" &&
+            animeFeaturedItems.length > 0 && (
+              <TrendingCarousel
+                items={animeFeaturedItems}
+                title="Онцлох Анимэ"
+                onSelect={onSelect}
+                ratingsMap={enrichedRatingsMap}
+                watched={watched}
+                onMarkWatched={onMarkWatched}
+                onMarkUnwatched={onMarkUnwatched}
+                isSaved={isSaved}
+                onToggleSave={onToggleSave}
+              />
+            )}
+
+          {filterSubItems(activeAnimePool).length > 0 && (
+            <TrendingCarousel
+              items={sortDisplayItems(filterSubItems(activeAnimePool))}
+              title={
+                animeTypeFilter === "tv"
+                  ? "Олон ангит Анимэ"
+                  : animeTypeFilter === "movie"
+                    ? "Бүрэн хэмжээний Анимэ"
+                    : "Бүх Анимэ"
+              }
+              onSelect={onSelect}
+              ratingsMap={enrichedRatingsMap}
+              watched={watched}
+              onMarkWatched={onMarkWatched}
+              onMarkUnwatched={onMarkUnwatched}
+              isSaved={isSaved}
+              onToggleSave={onToggleSave}
+              defaultExpanded={true}
+            />
+          )}
+        </section>
+      )}
+
       {/* ── Hentai-Only Mode: Dedicated Categories Page OR Video-First Home ── */}
-      {!isLoading && hentaiOnly && isCategoriesView && (
+      {!isLoading && hentaiOnly && !isAnimeView && isCategoriesView && (
         <section
           id="kat-all-hentai-categories"
           className="kat-cats-page"
@@ -1357,7 +1745,7 @@ export default function HomePage({
         </section>
       )}
 
-      {!isLoading && hentaiOnly && !isCategoriesView && (
+      {!isLoading && hentaiOnly && !isAnimeView && !isCategoriesView && (
         <>
           {activeHentaiGenre && (
             <div className="kat-genre-page-header">
@@ -1443,6 +1831,23 @@ export default function HomePage({
                     </span>
                   )}
                 </button>
+                {allowAnime && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={false}
+                    className="kat-genre-pill kat-genre-pill--anime"
+                    onClick={() => onSelectCategory?.("anime")}
+                    title="Анимэ хэсэг (Тусгай эрхтэй)"
+                  >
+                    <span>🎌 Анимэ</span>
+                    {adminAnimeItems.length > 0 && (
+                      <span className="kat-genre-pill-count">
+                        {adminAnimeItems.length}
+                      </span>
+                    )}
+                  </button>
+                )}
                 {orderedRailGenres.map((genre) => {
                   const count = (hentaiGenreItemsMap.get(genre.id) || []).length;
                   const isActive = activeCategory === genre.id;
@@ -1598,9 +2003,9 @@ export default function HomePage({
             />
           ) : (
             <>
-              {filterSubItems(visibleInProgress).length > 0 && (
+              {filterSubItems(hentaiInProgress).length > 0 && (
                 <TrendingCarousel
-                  items={filterSubItems(visibleInProgress)}
+                  items={filterSubItems(hentaiInProgress)}
                   title="Үргэлжлүүлэн үзэх"
                   onSelect={onSelect}
                   ratingsMap={enrichedRatingsMap}
@@ -1716,13 +2121,18 @@ export default function HomePage({
       {/* ── Continue Watching Row (Legacy Multi-Category Mode) ── */}
       {!isLoading &&
         !hentaiOnly &&
+        !isAnimeView &&
         filterSubItems(
-          visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
+          visibleInProgress.filter(
+            (i) => !isAdultCatalogItem(i) && !isAnimeCatalogItem(i),
+          ),
         ).length > 0 &&
         activeCategory === "all" && (
           <TrendingCarousel
             items={filterSubItems(
-              visibleInProgress.filter((i) => !isAdultCatalogItem(i)),
+              visibleInProgress.filter(
+                (i) => !isAdultCatalogItem(i) && !isAnimeCatalogItem(i),
+              ),
             )}
             title="Үргэлжлүүлэн үзэх"
             onSelect={onSelect}
@@ -1913,17 +2323,25 @@ export default function HomePage({
         >
           {onlyMongolSubs ||
           selectedYear !== "all" ||
-          selectedMinRating !== "all" ? (
+          selectedMinRating !== "all" ||
+          (isAnimeView && animeTypeFilter !== "all") ? (
             <>
               <div style={{ fontSize: 30 }}>
                 {onlyMongolSubs
                   ? "🇲🇳"
                   : selectedMinRating !== "all"
                     ? "⭐"
-                    : "📅"}
+                    : isAnimeView && animeTypeFilter !== "all"
+                      ? "🎌"
+                      : "📅"}
               </div>
               <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
                 {[
+                  isAnimeView && animeTypeFilter === "tv"
+                    ? "Олон ангит"
+                    : isAnimeView && animeTypeFilter === "movie"
+                      ? "Бүрэн хэмжээний"
+                      : null,
                   selectedYear !== "all"
                     ? formatYearFilterLabel(selectedYear)
                     : null,
@@ -1934,12 +2352,18 @@ export default function HomePage({
                 ]
                   .filter(Boolean)
                   .join(" · ")}{" "}
-                {hentaiOnly ? "Хентай одоогоор олдсонгүй" : "кино одоогоор олдсонгүй"}
+                {isAnimeView
+                  ? "анимэ одоогоор олдсонгүй"
+                  : hentaiOnly
+                    ? "Хентай одоогоор олдсонгүй"
+                    : "кино одоогоор олдсонгүй"}
               </div>
               <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 420 }}>
-                {hentaiOnly
-                  ? "Та шүүлтүүрийг арилгаж бүх Хентай контентыг үзэх эсвэл өөр төрөл сонгоно уу."
-                  : "Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг үзэх эсвэл өөр ангилал сонгоно уу."}
+                {isAnimeView
+                  ? "Та шүүлтүүрийг арилгаж бүх Анимэ контентыг үзнэ үү."
+                  : hentaiOnly
+                    ? "Та шүүлтүүрийг арилгаж бүх Хентай контентыг үзэх эсвэл өөр төрөл сонгоно уу."
+                    : "Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг үзэх эсвэл өөр ангилал сонгоно уу."}
               </div>
               <button
                 type="button"
@@ -1949,10 +2373,53 @@ export default function HomePage({
                   setOnlyMongolSubs(false);
                   setSelectedYear("all");
                   setSelectedMinRating("all");
+                  setAnimeTypeFilter("all");
                 }}
               >
                 Шүүлтүүрийг цэвэрлэх
               </button>
+            </>
+          ) : isAnimeView ? (
+            <>
+              <div style={{ fontSize: 36 }}>🎌</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                Анимэ хэсэгт одоогоор нэмэгдсэн контент алга байна
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                {onOpenAdmin
+                  ? "Админ самбараас «🎌 Бүх Анимэ» хэсгээр анимэ нэмснээр зөвхөн эрх олгосон хэрэглэгчдэд энд харагдах болно."
+                  : "Админ удахгүй энэ хэсэгт анимэ нэмэх болно."}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenAdmin({ initialPreset: "anime_all" })}
+                    style={{
+                      background: "linear-gradient(135deg, #6366f1, #4f46e5)",
+                      border: "none",
+                    }}
+                  >
+                    👑 Админ самбараас Анимэ нэмэх
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                  onClick={() => onSelectCategory?.("all")}
+                >
+                  Нүүр хуудас руу буцах
+                </button>
+              </div>
             </>
           ) : hentaiOnly && activeHentaiGenre ? (
             <>
