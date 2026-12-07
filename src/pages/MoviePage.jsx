@@ -1498,6 +1498,19 @@ export default function MoviePage({
         dl.status === "downloading"),
   );
 
+  const isMovieAiRunning =
+    Boolean(aiJobState?.running) &&
+    Number(aiJobState?.tmdbId) === Number(item.id) &&
+    aiJobState?.mediaType === "movie";
+  const isMovieAiQueued = Boolean(
+    Array.isArray(aiJobState?.queuedJobs) &&
+      aiJobState.queuedJobs.some(
+        (q) =>
+          Number(q.tmdbId) === Number(item.id) && q.mediaType === "movie",
+      ),
+  );
+  const movieEpisodeThumb = displayBackdropPath || displayPosterPath;
+
   return (
     <div className="fade-in">
       <div className="detail-hero">
@@ -1731,18 +1744,7 @@ export default function MoviePage({
                     className="btn btn-secondary"
                     onClick={handleTranslateMovieNow}
                     disabled={
-                      (Boolean(aiJobState?.running) &&
-                        Number(aiJobState?.tmdbId) === Number(item.id) &&
-                        aiJobState?.mediaType === "movie") ||
-                      Boolean(
-                        Array.isArray(aiJobState?.queuedJobs) &&
-                          aiJobState.queuedJobs.some(
-                            (q) =>
-                              Number(q.tmdbId) === Number(item.id) &&
-                              q.mediaType === "movie",
-                          ),
-                      ) ||
-                      translatingMeta
+                      isMovieAiRunning || isMovieAiQueued || translatingMeta
                     }
                     style={{
                       background: hasMnSub
@@ -1755,15 +1757,9 @@ export default function MoviePage({
                     }}
                     title="Энэ киноны тайлбар болон .SRT хадмалыг Gemini AI-аар монгол хэл рүү орчуулах"
                   >
-                    {aiJobState?.running &&
-                    Number(aiJobState?.tmdbId) === Number(item.id)
+                    {isMovieAiRunning
                       ? `⏳ ${getAiJobPercent(aiJobState)}% • ${aiJobState.startedAt ? `[${formatElapsedDuration(aiJobElapsedMs)}] ` : ""}${aiJobState.progress?.stage || "AI Хадмал орчуулж байна..."}`
-                      : Array.isArray(aiJobState?.queuedJobs) &&
-                          aiJobState.queuedJobs.some(
-                            (q) =>
-                              Number(q.tmdbId) === Number(item.id) &&
-                              q.mediaType === "movie",
-                          )
+                      : isMovieAiQueued
                         ? "🕒 Дараалалд хүлээж байна"
                         : translatingMeta
                           ? "⏳ Тайлбар орчуулж байна..."
@@ -2304,7 +2300,8 @@ export default function MoviePage({
                 (isAnime ? "ja" : "")
               }
               dubMode={
-                isAsync || (isAnime && sourceSupportsAnime(playerSource))
+                sourceIsAsync(playerSource) ||
+                (isAnime && sourceSupportsAnime(playerSource))
                   ? dubMode
                   : "sub"
               }
@@ -2601,6 +2598,227 @@ export default function MoviePage({
           </div>
         </div>
       )}
+
+      <div className="section">
+        <div className="section-title">Ангиуд</div>
+        <div className="episodes-grid">
+          <div
+            className={`episode-card ${playing ? "playing" : ""} ${isWatched ? "ep-watched" : ""} ${restricted ? "episode-card--restricted" : ""} ${isUnreleased ? "episode-card--unreleased" : ""}`}
+            onClick={() => {
+              if (restricted || isUnreleased) return;
+              handlePlay();
+              if (hasWatchAccess) {
+                setTimeout(() => {
+                  playerWrapRef.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center",
+                  });
+                }, 60);
+              }
+            }}
+            style={restricted || isUnreleased ? { cursor: "default" } : undefined}
+          >
+            <div className="episode-thumb">
+              {movieEpisodeThumb ? (
+                <img
+                  src={imgUrl(
+                    movieEpisodeThumb,
+                    displayBackdropPath ? "w300" : "w342",
+                  )}
+                  alt={title}
+                  loading="lazy"
+                />
+              ) : (
+                <div
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "var(--text3)",
+                  }}
+                >
+                  <PlayIcon />
+                </div>
+              )}
+              {restricted ? (
+                <div className="episode-restricted-overlay">
+                  🔒<span>Насны хязгаарлалттай</span>
+                </div>
+              ) : isUnreleased ? (
+                <div className="episode-restricted-overlay">
+                  🔒<span>Тун удахгүй</span>
+                </div>
+              ) : playing ? (
+                <div className="episode-playing-badge">
+                  <span className="episode-playing-dot" />
+                  Тоглож байна
+                </div>
+              ) : !hasWatchAccess ? (
+                <div
+                  className={`episode-vip-pill${isSecretContent ? " episode-vip-pill--secret" : ""}`}
+                >
+                  {isAnimePrivateContent
+                    ? "🔒 Эрхтэй"
+                    : isSecretContent
+                      ? "🔥 Secret"
+                      : "👑 VIP"}
+                </div>
+              ) : (
+                <div className="episode-thumb-play">
+                  <PlayIcon />
+                </div>
+              )}
+            </div>
+            <div className="episode-info">
+              <div
+                className="episode-num"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  1-р анги · Бүрэн хэмжээний кино
+                  {d.runtime ? ` (${d.runtime} мин)` : ""}
+                </span>
+                {isWatched && <WatchedIcon size={14} />}
+                {movieDownload && (
+                  <span
+                    className="ep-downloaded-badge"
+                    title={
+                      movieDownload.status === "downloading"
+                        ? "Downloading… - click to view in Downloads"
+                        : "Downloaded - click to view in Downloads"
+                    }
+                    style={{
+                      borderColor:
+                        movieDownload.status === "downloading"
+                          ? "rgba(229,9,20,0.5)"
+                          : "rgba(72,199,116,0.5)",
+                      color:
+                        movieDownload.status === "downloading"
+                          ? "var(--red)"
+                          : "#4caf50",
+                      background:
+                        movieDownload.status === "downloading"
+                          ? "rgba(229,9,20,0.12)"
+                          : "rgba(72,199,116,0.18)",
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onGoToDownloads?.(movieDownload.id);
+                    }}
+                  >
+                    ↓
+                  </span>
+                )}
+                {isAdmin && (
+                  <span
+                    className={`ep-sub-badge ${
+                      hasMnSub ? "ep-sub-badge--has" : "ep-sub-badge--missing"
+                    }`}
+                    style={{ cursor: "pointer" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openAdminStudio("subtitles");
+                    }}
+                    title={
+                      hasMnSub
+                        ? "Энэ кинонд Монгол хадмал (.SRT) орсон байна — дарж хадмал засах"
+                        : "Энэ кинонд Монгол хадмал ороогүй байна — дарж .SRT оруулах"
+                    }
+                  >
+                    {hasMnSub ? "🇲🇳 Хадмалтай" : "Хадмалгүй"}
+                  </span>
+                )}
+              </div>
+              <div className="episode-name">{title}</div>
+              {displayOverview && (
+                <div className="episode-desc">{displayOverview}</div>
+              )}
+              {isAdmin && (
+                <div className="ep-admin-actions">
+                  <button
+                    type="button"
+                    className="ep-admin-mini-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openAdminStudio("general");
+                    }}
+                    title="Нэр, тайлбар болон видео линк засах"
+                  >
+                    ✏️ Засах
+                  </button>
+                  <button
+                    type="button"
+                    className="ep-admin-mini-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openAdminStudio("subtitles");
+                    }}
+                    title="Энэ киноны .SRT хадмал засах эсвэл оруулах"
+                  >
+                    📄 .SRT
+                  </button>
+                  <button
+                    type="button"
+                    className="ep-admin-mini-btn"
+                    disabled={
+                      isMovieAiRunning || isMovieAiQueued || translatingMeta
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTranslateMovieNow();
+                    }}
+                    title="Энэ киноны нэр, тайлбар болон хадмалыг AI-аар орчуулах"
+                  >
+                    {isMovieAiRunning
+                      ? `⏳ ${getAiJobPercent(aiJobState)}%`
+                      : isMovieAiQueued
+                        ? "🕒 Дараалалд"
+                        : translatingMeta
+                          ? "⏳ AI..."
+                          : "🤖 AI"}
+                  </button>
+                </div>
+              )}
+              {isMovieAiRunning && (
+                <div
+                  className="ep-ai-progress-bar"
+                  style={{
+                    height: 4,
+                    background: "rgba(255,255,255,0.12)",
+                    borderRadius: 4,
+                    overflow: "hidden",
+                    marginTop: 5,
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${getAiJobPercent(aiJobState)}%`,
+                      background: "linear-gradient(90deg, #48c774, #63cab7)",
+                      transition: "width 0.25s ease",
+                    }}
+                  />
+                </div>
+              )}
+              {!isWatched && displayPct > 0 && (
+                <div className="episode-progress-bar">
+                  <div
+                    className="episode-progress-fill"
+                    style={{ width: `${Math.min(displayPct, 100)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {visibleCollectionParts.length > 1 && onSelect && (
         <div className="section">
