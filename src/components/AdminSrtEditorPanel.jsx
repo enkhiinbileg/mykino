@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { isSupabaseReady } from "../utils/supabase";
 import {
   hasMongolSubtitle,
   loadMongolSubtitleText,
@@ -11,6 +12,8 @@ import {
   shiftSrtBlocksTimestamps,
   replaceTextInSrtBlocks,
   formatSrtTimestamp,
+  analyzeSubtitleBlockQuality,
+  polishSrtBlocksNetflixQc,
 } from "../utils/mongolSubtitles";
 
 const PAGE_SIZE = 30;
@@ -36,18 +39,22 @@ export default function AdminSrtEditorPanel({
   const [customShift, setCustomShift] = useState("0.5");
   const [page, setPage] = useState(1);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [onlyQcIssues, setOnlyQcIssues] = useState(false);
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const savingSelfRef = useRef(false);
 
-  const loadSubtitles = async ({ forceReload = false } = {}) => {
+  const loadSubtitles = async ({ forceReload = false, forceRemote = true } = {}) => {
     if (!subKey) return;
     if (!forceReload && dirtyRef.current) return;
     setLoading(true);
     setConfirmDelete(false);
+    setSaveError("");
     try {
       const [mnRaw, srcRaw] = await Promise.all([
-        loadMongolSubtitleText(subKey),
+        loadMongolSubtitleText(subKey, { forceRemote }),
         loadSourceSubtitleText(subKey),
       ]);
       const parsedMn = mnRaw ? parseSrtBlocksDetailed(mnRaw) : [];
@@ -56,6 +63,7 @@ export default function AdminSrtEditorPanel({
       setSourceBlocks(parsedSrc);
       setRawText(mnRaw || "");
       setHasEntry(Boolean(mnRaw) || hasMongolSubtitle(subKey));
+      dirtyRef.current = false;
       setDirty(false);
       setPage(1);
     } finally {
@@ -68,15 +76,20 @@ export default function AdminSrtEditorPanel({
     dirtyRef.current = false;
     setSearch("");
     setPage(1);
-    loadSubtitles({ forceReload: true });
+    loadSubtitles({ forceReload: true, forceRemote: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subKey]);
 
   useEffect(() => {
-    const onSubChanged = () => {
+    const onSubChanged = (e) => {
       setHasEntry(hasMongolSubtitle(subKey));
-      if (!dirtyRef.current) {
-        loadSubtitles();
+      if (savingSelfRef.current) return;
+      const changedKey = e?.detail?.key;
+      if (changedKey && changedKey === subKey) {
+        // External file upload/replacement for THIS exact episode -> always reload fresh cues
+        loadSubtitles({ forceReload: true, forceRemote: false });
+      } else if (!dirtyRef.current) {
+        loadSubtitles({ forceReload: false, forceRemote: false });
       }
     };
     window.addEventListener("streambert:mongol-subs-changed", onSubChanged);
@@ -91,11 +104,36 @@ export default function AdminSrtEditorPanel({
     return map;
   }, [sourceBlocks]);
 
+  const qcByIndex = useMemo(
+    () => blocks.map((b) => analyzeSubtitleBlockQuality(b)),
+    [blocks],
+  );
+
+  const qcSummary = useMemo(() => {
+    let issueCues = 0;
+    let longLines = 0;
+    let fastCps = 0;
+    let tooShort = 0;
+    for (const q of qcByIndex) {
+      if (q.issues.length > 0) issueCues += 1;
+      if (q.issues.includes("long_line")) longLines += 1;
+      if (q.issues.includes("fast_cps")) fastCps += 1;
+      if (q.issues.includes("too_short")) tooShort += 1;
+    }
+    return { issueCues, longLines, fastCps, tooShort };
+  }, [qcByIndex]);
+
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return blocks
-      .map((b, idx) => ({ block: b, idx, srcText: sourceByIndex.get(idx) || "" }))
-      .filter(({ block, idx, srcText }) => {
+      .map((b, idx) => ({
+        block: b,
+        idx,
+        srcText: sourceByIndex.get(idx) || "",
+        qc: qcByIndex[idx],
+      }))
+      .filter(({ block, idx, srcText, qc }) => {
+        if (onlyQcIssues && (!qc || qc.issues.length === 0)) return false;
         if (!q) return true;
         return (
           String(idx + 1).includes(q) ||
@@ -104,7 +142,7 @@ export default function AdminSrtEditorPanel({
           srcText.toLowerCase().includes(q)
         );
       });
-  }, [blocks, search, sourceByIndex]);
+  }, [blocks, search, sourceByIndex, qcByIndex, onlyQcIssues]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -205,21 +243,48 @@ export default function AdminSrtEditorPanel({
     );
   };
 
+  const handleNetflixQcPolish = () => {
+    const baseBlocks =
+      mode === "raw" ? parseSrtBlocksDetailed(rawText) : blocks;
+    if (baseBlocks.length === 0) {
+      onShowToast?.("⚠️ Цэвэрлэх хадмал алга байна.");
+      return;
+    }
+    const { blocks: polished, fixedTextCount, fixedTimingCount } =
+      polishSrtBlocksNetflixQc(baseBlocks);
+    if (fixedTextCount === 0 && fixedTimingCount === 0) {
+      onShowToast?.("✓ Бүх мөр Netflix CPL/CPS стандартад хэдийнэ нийцэж байна!");
+      return;
+    }
+    setBlocks(polished);
+    if (mode === "raw") {
+      setRawText(buildSrtFromEditableBlocks(polished));
+    }
+    setDirty(true);
+    onShowToast?.(
+      `✨ Netflix QC дууслаа: ${fixedTextCount} мөрийн таслал/зай, ${fixedTimingCount} цагийн алдаа засагдлаа — «Хадгалах» дарна уу.`,
+    );
+  };
+
   const handleSave = async () => {
     const finalSrt =
       mode === "raw" ? rawText.trim() : buildSrtFromEditableBlocks(blocks);
     if (!finalSrt || !finalSrt.includes("-->")) {
-      onShowToast?.("⚠️ Хүчинтэй .SRT хадмал мөр алга байна.");
+      const msg = "Хүчинтэй .SRT хадмал мөр (-->) алга байна.";
+      setSaveError(msg);
+      onShowToast?.(`⚠️ ${msg}`);
       return;
     }
     setSaving(true);
+    setSaveError("");
+    savingSelfRef.current = true;
     try {
       const normalizedBlocks = parseSrtBlocksDetailed(finalSrt);
       const cleanSrt =
         normalizedBlocks.length > 0
           ? buildSrtFromEditableBlocks(normalizedBlocks)
           : finalSrt;
-      await uploadMongolSrtText({
+      const saved = await uploadMongolSrtText({
         key: subKey,
         srtContent: cleanSrt,
         fileName: `${subKey}.mn.srt`,
@@ -228,13 +293,25 @@ export default function AdminSrtEditorPanel({
       setBlocks(normalizedBlocks);
       setRawText(cleanSrt);
       setHasEntry(true);
+      dirtyRef.current = false;
       setDirty(false);
-      onShowToast?.(
-        `✓ ${episodeLabel || "Кино"}-ийн .SRT хадмал амжилттай хадгалагдаж синк хийгдлээ!`,
-      );
+      if (isSupabaseReady() && saved && saved.dbOk === false) {
+        const errDetail = saved.dbError || "Supabase бичилт амжилтгүй";
+        setSaveError(
+          `Энэ төхөөрөмжид хадгалагдсан ч Supabase (бүх хэрэглэгчдэд) синк хийгдсэнгүй: ${errDetail}`,
+        );
+        onShowToast?.(`⚠️ Supabase синк алдаа: ${errDetail}`);
+      } else {
+        onShowToast?.(
+          `✓ ${episodeLabel || "Кино"}-ийн .SRT хадмал амжилттай хадгалагдаж синк хийгдлээ!`,
+        );
+      }
     } catch (err) {
-      onShowToast?.(`⚠️ Хадмал хадгалах алдаа: ${err?.message || "алдаа"}`);
+      const errMsg = err?.message || "алдаа";
+      setSaveError(errMsg);
+      onShowToast?.(`⚠️ Хадмал хадгалах алдаа: ${errMsg}`);
     } finally {
+      savingSelfRef.current = false;
       setSaving(false);
     }
   };
@@ -290,6 +367,39 @@ export default function AdminSrtEditorPanel({
           >
             {episodeLabel || subKey} • {blocks.length} мөр
           </span>
+          {blocks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyQcIssues((v) => !v);
+                setPage(1);
+              }}
+              title={
+                qcSummary.issueCues > 0
+                  ? `Урт мөр (>42): ${qcSummary.longLines}, Хурдан (>22 CPS): ${qcSummary.fastCps}, Богино (<0.8с): ${qcSummary.tooShort} — дарж шүүх`
+                  : "Бүх мөр Netflix QC стандартад цэвэр байна"
+              }
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                padding: "2px 8px",
+                borderRadius: 999,
+                cursor: "pointer",
+                border: onlyQcIssues
+                  ? "1px solid rgba(251,191,36,0.85)"
+                  : "1px solid transparent",
+                background:
+                  qcSummary.issueCues > 0
+                    ? "rgba(245, 158, 11, 0.18)"
+                    : "rgba(16, 185, 129, 0.16)",
+                color: qcSummary.issueCues > 0 ? "#fcd34d" : "#6ee7b7",
+              }}
+            >
+              {qcSummary.issueCues > 0
+                ? `⚠️ ${qcSummary.issueCues} QC анхааруулга${onlyQcIssues ? " (Шүүлт асаалттай)" : ""}`
+                : "✓ Netflix QC Цэвэр"}
+            </button>
+          )}
           {dirty && (
             <span
               style={{
@@ -351,6 +461,23 @@ export default function AdminSrtEditorPanel({
         </div>
       </div>
 
+      {saveError && (
+        <div
+          style={{
+            marginBottom: 10,
+            padding: "8px 11px",
+            borderRadius: 8,
+            background: "rgba(239, 68, 68, 0.14)",
+            border: "1px solid rgba(239, 68, 68, 0.45)",
+            color: "#fca5a5",
+            fontSize: 12,
+            lineHeight: 1.45,
+          }}
+        >
+          ⚠️ {saveError}
+        </div>
+      )}
+
       {/* Sync Shift + Find/Replace Tools */}
       <div
         style={{
@@ -411,7 +538,22 @@ export default function AdminSrtEditorPanel({
             </button>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleNetflixQcPolish}
+              style={{
+                padding: "3px 9px",
+                fontSize: 11,
+                borderColor: "rgba(139, 92, 246, 0.55)",
+                color: "#ddd6fe",
+                background: "rgba(139, 92, 246, 0.16)",
+              }}
+              title="Урт мөрүүдийг <=42 тэмдэгтээр тэнцвэртэй хуваах, илүү зай засах, богино мөр болон микро-давхцал цэвэрлэх"
+            >
+              ✨ Netflix QC цэвэрлэх
+            </button>
             <button
               type="button"
               className="btn btn-ghost"
@@ -574,12 +716,15 @@ export default function AdminSrtEditorPanel({
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-          {visibleEntries.map(({ block, idx, srcText }) => (
+          {visibleEntries.map(({ block, idx, srcText, qc }) => (
             <div
-              key={`${idx}_${block.startStr}`}
+              key={idx}
               style={{
                 background: "rgba(0,0,0,0.26)",
-                border: "1px solid rgba(255,255,255,0.08)",
+                border:
+                  qc && qc.issues.length > 0
+                    ? "1px solid rgba(245, 158, 11, 0.36)"
+                    : "1px solid rgba(255,255,255,0.08)",
                 borderRadius: 8,
                 padding: "8px 10px",
                 display: "flex",
@@ -636,6 +781,28 @@ export default function AdminSrtEditorPanel({
                       handleCueChange(idx, { endStr: e.target.value })
                     }
                   />
+                  {qc && (
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        fontVariantNumeric: "tabular-nums",
+                        padding: "2px 7px",
+                        borderRadius: 999,
+                        background:
+                          qc.issues.length > 0
+                            ? "rgba(245, 158, 11, 0.16)"
+                            : "rgba(255, 255, 255, 0.06)",
+                        color: qc.issues.length > 0 ? "#fcd34d" : "var(--text3)",
+                      }}
+                      title={`Хугацаа: ${qc.duration}с · Мөрийн дээд урт: ${qc.maxLineLen} тэмдэгт · Хурд: ${qc.cps} тэмдэгт/сек`}
+                    >
+                      {qc.cps} т/с · {qc.maxLineLen} тэмдэгт
+                      {qc.issues.includes("long_line") ? " · Урт" : ""}
+                      {qc.issues.includes("fast_cps") ? " · Хурдан" : ""}
+                      {qc.issues.includes("too_short") ? " · Богино" : ""}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"

@@ -1137,14 +1137,21 @@ export default defineConfig(({ mode }) => {
       },
       rollupOptions: {
         output: {
-          manualChunks: {
-            react: ["react", "react-dom"],
-            supabase: ["@supabase/supabase-js"],
-            hls: ["hls.js"],
-            settings: ["./src/pages/SettingsPage"],
-            movie: ["./src/pages/MoviePage"],
-            tv: ["./src/pages/TVPage"],
-            downloads: ["./src/pages/DownloadsPage"],
+          manualChunks(id) {
+            if (
+              id.includes("node_modules/react/") ||
+              id.includes("node_modules/react-dom/") ||
+              id.includes("node_modules/scheduler/")
+            ) {
+              return "react";
+            }
+            if (id.includes("node_modules/@supabase/")) return "supabase";
+            if (id.includes("node_modules/hls.js/")) return "hls";
+            if (id.includes("/src/pages/SettingsPage")) return "settings";
+            if (id.includes("/src/pages/MoviePage")) return "movie";
+            if (id.includes("/src/pages/TVPage")) return "tv";
+            if (id.includes("/src/pages/DownloadsPage")) return "downloads";
+            return undefined;
           },
         },
       },

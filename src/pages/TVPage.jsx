@@ -615,6 +615,7 @@ export default function TVPage({
   );
   const sourceRef = useRef(null);
   const playerWrapRef = useRef(null);
+  const [subDockEl, setSubDockEl] = useState(null);
   const webviewRef = useRef(null);
   // Always-current refs for interval callbacks, avoids stale closures without restarting the interval
   const saveProgressRef = useRef(saveProgress);
@@ -3666,6 +3667,7 @@ export default function TVPage({
                 }}
               />
               <div className="player-stage">
+                <div ref={setSubDockEl} className="mn-sub-top-dock-host" />
                 <div
                   className={`player-wrap${playerFullscreen ? " player-wrap--fullscreen" : ""}`}
                   ref={playerWrapRef}
@@ -3979,6 +3981,7 @@ export default function TVPage({
                   webviewLoading={webviewLoading}
                   iframeRef={webviewRef}
                   playerWrapRef={playerWrapRef}
+                  toolbarPortalEl={subDockEl}
                   playerFullscreen={playerFullscreen}
                   setPlayerFullscreen={setPlayerFullscreen}
                   mediaTitle={displayTitle}

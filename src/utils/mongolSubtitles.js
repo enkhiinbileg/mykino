@@ -494,13 +494,16 @@ export async function uploadMongolSrtText({
   title = "",
   onStatus,
 }) {
-  const cleanContent = String(srtContent || "")
+  const rawNormalized = String(srtContent || "")
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
+  const cleanContent = isAssSubtitleText(rawNormalized)
+    ? convertAssToSrt(rawNormalized)
+    : rawNormalized;
   if (!cleanContent.trim() || !cleanContent.includes("-->")) {
     throw new Error(
-      "Хүчинтэй .SRT/.VTT цагийн мөр (-->) олдсонгүй — файлын форматаа шалгана уу.",
+      "Хүчинтэй .SRT/.VTT/.ASS цагийн мөр (-->) олдсонгүй — файлын форматаа шалгана уу.",
     );
   }
 
@@ -874,7 +877,10 @@ export function formatSrtTimestamp(totalSeconds) {
 
 export function parseSrtBlocksDetailed(srtText) {
   if (!srtText) return [];
-  const normalized = String(srtText)
+  const sourceText = isAssSubtitleText(srtText)
+    ? convertAssToSrt(srtText)
+    : srtText;
+  const normalized = String(sourceText)
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -1133,15 +1139,51 @@ export function getActiveSubtitleCues(
   const t = Number(effectiveTime) || 0;
   const matched = [];
 
-  for (let i = 0; i < cues.length; i++) {
-    const c = cues[i];
-    if (!c) continue;
-    const isActive =
-      c.end > c.start
-        ? t >= c.start && t < c.end
-        : t >= c.start && t <= c.end;
-    if (isActive) {
-      matched.push({ cue: c, order: i });
+  // Fast O(log N) binary-search path when cues are sorted by start time (true for all parsed SRT/VTT/ASS)
+  const canUseBinary =
+    cues.length >= 24 &&
+    cues._sortedByStart !== false &&
+    (cues._sortedByStart === true ||
+      (cues[0]?.start <= cues[cues.length - 1]?.start &&
+        cues[0]?.start <= cues[cues.length >> 1]?.start));
+
+  if (canUseBinary) {
+    // Upper bound: first index where cue.start > t
+    let lo = 0;
+    let hi = cues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((cues[mid]?.start ?? Infinity) <= t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    // Scan backwards from lo - 1 while cue could still overlap t (bounded by maxCueDuration)
+    const maxSpan = Number(cues._maxCueDuration) || 45;
+    for (let i = lo - 1; i >= 0; i--) {
+      const c = cues[i];
+      if (!c) continue;
+      if (t - c.start > maxSpan && c.end <= t) break;
+      const isActive =
+        c.end > c.start
+          ? t >= c.start && t < c.end
+          : t >= c.start && t <= c.end;
+      if (isActive) {
+        matched.push({ cue: c, order: i });
+      }
+    }
+  } else {
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      if (!c) continue;
+      const isActive =
+        c.end > c.start
+          ? t >= c.start && t < c.end
+          : t >= c.start && t <= c.end;
+      if (isActive) {
+        matched.push({ cue: c, order: i });
+      }
     }
   }
 
@@ -1199,12 +1241,18 @@ export function buildSubtitleDisplayItems(
       const dupCount = seenIds.get(baseId) || 0;
       seenIds.set(baseId, dupCount + 1);
       const id = dupCount > 0 ? `${baseId}_${dupCount}` : baseId;
-
-      items.push({
+      const itemObj = {
         id,
         text: cleanTurn,
         secondaryText: "",
-      });
+      };
+      if (cue.richText && turns.length === 1) {
+        itemObj.richText = cue.richText;
+      }
+      if (cue.alignTop) {
+        itemObj.alignTop = true;
+      }
+      items.push(itemObj);
     });
   }
 
@@ -1310,6 +1358,9 @@ export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
   if (activeCues.length === 1) {
     const items = buildSubtitleDisplayItems(activeCues, activeSourceCues);
     if (items.length <= 1) {
+      if (activeCues[0]?.alignTop && items.length === 1) {
+        return { topItems: items, bottomItems: [] };
+      }
       return { topItems: [], bottomItems: items };
     }
     const firstText = String(items[0]?.text || "").trim();
@@ -1329,6 +1380,21 @@ export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
       bottomItems: items.slice(0, splitAt),
       topItems: items.slice(splitAt),
     };
+  }
+
+  // Respect explicit ASS {\an8}/top-aligned cues first
+  const explicitTop = activeCues.filter((c) => c?.alignTop);
+  const nonExplicitTop = activeCues.filter((c) => !c?.alignTop);
+  if (explicitTop.length > 0 && nonExplicitTop.length > 0) {
+    const bottomIdx = pickPrimaryBottomCueIndex(nonExplicitTop);
+    const bottomCues = [nonExplicitTop[bottomIdx]];
+    const topCues = [
+      ...explicitTop,
+      ...nonExplicitTop.filter((_, idx) => idx !== bottomIdx),
+    ];
+    const bottomItems = buildSubtitleDisplayItems(bottomCues, []);
+    const topItems = buildSubtitleDisplayItems(topCues, []);
+    return { topItems, bottomItems };
   }
 
   const bottomIdx = pickPrimaryBottomCueIndex(activeCues);
@@ -1360,12 +1426,19 @@ export function splitSubtitleSlots(activeCues = [], activeSourceCues = []) {
   return { topItems, bottomItems };
 }
 
+const ASS_TOP_ALIGN_RE = /\{\\[^}]*\\?an[789]\b[^}]*\}/i;
+const VTT_TOP_LINE_RE = /\bline:\s*(\d{1,2})%/i;
+const RICH_INLINE_TAG_RE = /<\/?(?:i|b|u|font)(?:\b[^>]*)?>|\{\\(?:i1|b1|u1)\}/i;
+
 export function parseSrtToCues(srtText) {
   if (!srtText) return [];
-  const normalized = srtText
+  const rawNorm = String(srtText)
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
+  const normalized = isAssSubtitleText(rawNorm)
+    ? convertAssToSrt(rawNorm)
+    : rawNorm;
 
   const blocks = normalized.split(/\n\s*\n/);
   const cues = [];
@@ -1389,8 +1462,16 @@ export function parseSrtToCues(srtText) {
     if (end < start && start - end <= 2) {
       end = start + 1.5;
     }
-    const textLines = lines
-      .slice(timeLineIdx + 1)
+
+    const rawBodyLines = lines.slice(timeLineIdx + 1);
+    const rawBodyJoined = rawBodyLines.join("\n");
+    const vttLineMatch = timeLine.match(VTT_TOP_LINE_RE);
+    const alignTop =
+      ASS_TOP_ALIGN_RE.test(rawBodyJoined) ||
+      (vttLineMatch ? Number(vttLineMatch[1]) <= 25 : false);
+    const hasRich = RICH_INLINE_TAG_RE.test(rawBodyJoined);
+
+    const textLines = rawBodyLines
       .map((l) =>
         l
           .replace(/\{\\[^}]+\}/g, "")
@@ -1402,11 +1483,18 @@ export function parseSrtToCues(srtText) {
     if (textLines.length > 0 && end >= start) {
       const normalizedText = normalizeDialogueText(textLines.join("\n"));
       if (normalizedText) {
-        cues.push({
+        const cueObj = {
           start,
           end,
           text: normalizedText,
-        });
+        };
+        if (alignTop) {
+          cueObj.alignTop = true;
+        }
+        if (hasRich) {
+          cueObj.richText = sanitizeRichSubtitleHtml(rawBodyJoined);
+        }
+        cues.push(cueObj);
       }
     }
   }
@@ -1414,17 +1502,31 @@ export function parseSrtToCues(srtText) {
   // Trim only tiny back-to-back boundary rounding overlaps (<= 80ms) after the
   // preceding cue has already been visible for >= 400ms, so genuine simultaneous
   // multi-speaker overlaps and short overlapping interjections are never cut off.
-  for (let i = 0; i < cues.length - 1; i++) {
-    const overlap = cues[i].end - cues[i + 1].start;
-    const preOverlapVisible = cues[i + 1].start - cues[i].start;
-    if (
-      preOverlapVisible >= MIN_PRE_OVERLAP_VISIBLE_SEC &&
-      overlap > 0 &&
-      overlap <= MICRO_OVERLAP_THRESHOLD_SEC
-    ) {
-      cues[i].end = Math.max(cues[i].start, cues[i + 1].start);
+  let isSorted = true;
+  let maxDuration = 0;
+  for (let i = 0; i < cues.length; i++) {
+    const dur = Math.max(0, cues[i].end - cues[i].start);
+    if (dur > maxDuration) maxDuration = dur;
+    if (i < cues.length - 1) {
+      if (cues[i].start > cues[i + 1].start) isSorted = false;
+      const overlap = cues[i].end - cues[i + 1].start;
+      const preOverlapVisible = cues[i + 1].start - cues[i].start;
+      if (
+        preOverlapVisible >= MIN_PRE_OVERLAP_VISIBLE_SEC &&
+        overlap > 0 &&
+        overlap <= MICRO_OVERLAP_THRESHOLD_SEC
+      ) {
+        cues[i].end = Math.max(cues[i].start, cues[i + 1].start);
+      }
     }
   }
+
+  // Attach non-enumerable index hints so binary search in getActiveSubtitleCues is exact & O(log N)
+  Object.defineProperty(cues, "_sortedByStart", { value: isSorted, enumerable: false });
+  Object.defineProperty(cues, "_maxCueDuration", {
+    value: Math.max(10, Math.ceil(maxDuration) + 1),
+    enumerable: false,
+  });
 
   return cues;
 }
@@ -1826,4 +1928,588 @@ export function evaluateVidriftSubtitleState(stateData) {
   }
 
   return { confirmedOff: false, command: null };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WORLD-CLASS SUBTITLE ENGINE: ASS/SSA, RICH MARKUP, NETFLIX QC & PREFERENCES
+// ═══════════════════════════════════════════════════════════════════════════
+
+export function isAssSubtitleText(rawText = "") {
+  const s = String(rawText || "");
+  return (
+    /\[Events\]/i.test(s) &&
+    /^Dialogue:\s*/im.test(s) &&
+    !s.includes("-->")
+  );
+}
+
+function parseAssTimestamp(raw = "") {
+  const m = String(raw || "")
+    .trim()
+    .match(/^(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})$/);
+  if (!m) return 0;
+  const h = Number(m[1]) || 0;
+  const min = Number(m[2]) || 0;
+  const sec = Number(m[3]) || 0;
+  const fracStr = m[4];
+  const frac =
+    fracStr.length === 2
+      ? Number(fracStr) / 100
+      : fracStr.length === 1
+        ? Number(fracStr) / 10
+        : Number(fracStr) / 1000;
+  return Math.max(0, h * 3600 + min * 60 + sec + frac);
+}
+
+/**
+ * Convert SubStation Alpha (.ass / .ssa) files cleanly into SRT while preserving
+ * top-alignment ({\an8}) and italics/bold ({\i1}/{\b1}) tags.
+ */
+export function convertAssToSrt(assText = "") {
+  if (!assText) return "";
+  const lines = String(assText)
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n");
+
+  let inEvents = false;
+  let formatCols = ["Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"];
+  const cues = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^\[Events\]/i.test(line)) {
+      inEvents = true;
+      continue;
+    }
+    if (/^\[[^\]]+\]$/.test(line)) {
+      inEvents = false;
+      continue;
+    }
+    if (!inEvents) continue;
+
+    if (/^Format:/i.test(line)) {
+      formatCols = line
+        .slice(7)
+        .split(",")
+        .map((c) => c.trim().toLowerCase());
+      continue;
+    }
+
+    if (!/^Dialogue:/i.test(line)) continue;
+    const body = line.slice(9).trim();
+    const textColIdx = Math.max(
+      formatCols.indexOf("text"),
+      formatCols.length - 1,
+    );
+    const parts = [];
+    let cursor = 0;
+    for (let i = 0; i < textColIdx; i++) {
+      const comma = body.indexOf(",", cursor);
+      if (comma === -1) break;
+      parts.push(body.slice(cursor, comma).trim());
+      cursor = comma + 1;
+    }
+    parts.push(body.slice(cursor));
+
+    const startIdx = Math.max(0, formatCols.indexOf("start"));
+    const endIdx = Math.max(1, formatCols.indexOf("end"));
+    const startSec = parseAssTimestamp(parts[startIdx] || parts[1]);
+    const endSec = parseAssTimestamp(parts[endIdx] || parts[2]);
+    let rawDialogue = String(parts[parts.length - 1] || "");
+
+    // Skip ASS vector drawing commands ({\p1}...{\p0})
+    if (/\{\\[^}]*\\?p[1-9]\b[^}]*\}/i.test(rawDialogue)) continue;
+
+    const hasTopTag = /\{\\[^}]*\\?an[789]\b[^}]*\}/i.test(rawDialogue);
+    rawDialogue = rawDialogue
+      .replace(/\\N|\\n/g, "\n")
+      .replace(/\\h/g, " ")
+      .replace(/\{\\i1\}/gi, "<i>")
+      .replace(/\{\\i0\}/gi, "</i>")
+      .replace(/\{\\b1\}/gi, "<b>")
+      .replace(/\{\\b0\}/gi, "</b>")
+      .replace(/\{\\u1\}/gi, "<u>")
+      .replace(/\{\\u0\}/gi, "</u>")
+      .replace(/\{\\[^}]+\}/g, "")
+      .trim();
+
+    if (!rawDialogue || endSec < startSec) continue;
+    if (hasTopTag) {
+      rawDialogue = `{\\an8}${rawDialogue}`;
+    }
+    cues.push({ startSec, endSec, text: rawDialogue });
+  }
+
+  cues.sort((a, b) => a.startSec - b.startSec);
+  if (cues.length === 0) return "";
+  return (
+    cues
+      .map(
+        (c, i) =>
+          `${i + 1}\n${formatSrtTimestamp(c.startSec)} --> ${formatSrtTimestamp(c.endSec)}\n${c.text}`,
+      )
+      .join("\n\n") + "\n"
+  );
+}
+
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const NAMED_SAFE_COLORS = {
+  white: "#ffffff",
+  yellow: "#ffd54f",
+  gold: "#ffd54f",
+  cyan: "#7dd3fc",
+  aqua: "#7dd3fc",
+  pink: "#fda4af",
+  red: "#fb7185",
+  green: "#86efac",
+  lime: "#86efac",
+  orange: "#fdba74",
+};
+
+function normalizeSafeSubtitleColor(raw = "") {
+  const clean = String(raw || "").trim().replace(/^["']|["']$/g, "");
+  if (SAFE_HEX_COLOR_RE.test(clean)) return clean;
+  return NAMED_SAFE_COLORS[clean.toLowerCase()] || null;
+}
+
+export function sanitizeRichSubtitleHtml(raw = "") {
+  return String(raw || "")
+    .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/\{\\i1\}/gi, "<i>")
+    .replace(/\{\\i0\}/gi, "</i>")
+    .replace(/\{\\b1\}/gi, "<b>")
+    .replace(/\{\\b0\}/gi, "</b>")
+    .replace(/\{\\u1\}/gi, "<u>")
+    .replace(/\{\\u0\}/gi, "</u>")
+    .replace(/\{\\[^}]+\}/g, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .trim();
+}
+
+/**
+ * Safely tokenize subtitle text containing <i>, <b>, <u>, <font color="...">
+ * into structured React-renderable spans (zero dangerouslySetInnerHTML).
+ */
+export function parseRichSubtitleSegments(raw = "") {
+  const input = sanitizeRichSubtitleHtml(raw);
+  if (!input) return [];
+
+  const tokenRe = /(<\/?(?:i|b|u|font)(?:\s+[^>]*)?>)/gi;
+  const parts = input.split(tokenRe);
+  const segments = [];
+  let italic = 0;
+  let bold = 0;
+  let underline = 0;
+  const colorStack = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    const tagMatch = part.match(/^<(\/?)(i|b|u|font)(?:\s+([^>]*))?>$/i);
+    if (tagMatch) {
+      const closing = tagMatch[1] === "/";
+      const tag = tagMatch[2].toLowerCase();
+      const attrs = tagMatch[3] || "";
+      if (tag === "i") italic = closing ? Math.max(0, italic - 1) : italic + 1;
+      else if (tag === "b") bold = closing ? Math.max(0, bold - 1) : bold + 1;
+      else if (tag === "u") underline = closing ? Math.max(0, underline - 1) : underline + 1;
+      else if (tag === "font") {
+        if (closing) {
+          colorStack.pop();
+        } else {
+          const colorMatch = attrs.match(/color\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i);
+          const safeColor = colorMatch ? normalizeSafeSubtitleColor(colorMatch[1]) : null;
+          colorStack.push(safeColor);
+        }
+      }
+      continue;
+    }
+
+    const cleanedText = part.replace(SUBTITLE_HTML_TAG_RE, "");
+    if (!cleanedText) continue;
+    segments.push({
+      text: cleanedText,
+      italic: italic > 0,
+      bold: bold > 0,
+      underline: underline > 0,
+      color: colorStack.length > 0 ? colorStack[colorStack.length - 1] : null,
+    });
+  }
+
+  return segments;
+}
+
+/**
+ * Analyze a single SRT block against Netflix CPL (<=42 chars/line) and CPS (<=20 chars/sec) readability rules.
+ */
+export function analyzeSubtitleBlockQuality(block) {
+  const text = String(block?.text || "").trim();
+  const plain = text.replace(/\{\\[^}]+\}/g, "").replace(SUBTITLE_HTML_TAG_RE, "");
+  const lines = plain.split("\n").map((l) => l.trim()).filter(Boolean);
+  const start =
+    block?.startStr !== undefined
+      ? parseSrtTimestamp(block.startStr)
+      : Number(block?.startSec || 0);
+  const end =
+    block?.endStr !== undefined
+      ? parseSrtTimestamp(block.endStr)
+      : Number(block?.endSec || 0);
+  const duration = Math.max(0.05, end - start);
+  const charCount = plain.replace(/\s+/g, " ").trim().length;
+  const maxLineLen = lines.reduce((m, l) => Math.max(m, l.length), 0);
+  const cps = Number((charCount / duration).toFixed(1));
+  const issues = [];
+  if (maxLineLen > 42) issues.push("long_line");
+  if (lines.length > 2) issues.push("too_many_lines");
+  if (cps > 22) issues.push("fast_cps");
+  if (duration < 0.8 && charCount > 4) issues.push("too_short");
+
+  return {
+    duration: Number(duration.toFixed(2)),
+    charCount,
+    lineCount: lines.length,
+    maxLineLen,
+    cps,
+    issues,
+  };
+}
+
+function balanceSingleSubtitleLine(line, maxChars = 42) {
+  const clean = String(line || "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .trim();
+  if (clean.length <= maxChars) return clean;
+  const words = clean.split(" ");
+  if (words.length <= 2) return clean;
+
+  // Pick a balanced pyramid split close to midpoint so neither line has an orphan word
+  const mid = clean.length / 2;
+  let bestIdx = -1;
+  let bestScore = Infinity;
+  let running = 0;
+
+  for (let i = 0; i < words.length - 1; i++) {
+    running += (i > 0 ? 1 : 0) + words[i].length;
+    const leftLen = running;
+    const rightLen = clean.length - running - 1;
+    // Slightly favor bottom-heavy pyramid (leftLen <= rightLen) and penalize single-word orphans
+    const orphanPenalty = i === words.length - 2 && words[words.length - 1].length <= 4 ? 14 : 0;
+    const overflowPenalty =
+      (leftLen > maxChars ? (leftLen - maxChars) * 3 : 0) +
+      (rightLen > maxChars ? (rightLen - maxChars) * 3 : 0);
+    const balanceDiff = Math.abs(leftLen - mid) + (leftLen > rightLen ? 1.5 : 0);
+    const score = balanceDiff + orphanPenalty + overflowPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx < 0) return clean;
+  return `${words.slice(0, bestIdx + 1).join(" ")}\n${words.slice(bestIdx + 1).join(" ")}`;
+}
+
+/**
+ * Auto-polish SRT blocks to Netflix-grade readability:
+ * - Balanced 2-line wrapping (<= 42 CPL) for non-dialogue single lines
+ * - Clean stray whitespace & punctuation spacing
+ * - Extend ultra-short blink cues (<0.85s) up to 1.0s without colliding with next cue
+ * - Close micro-overlaps (<= 80ms)
+ */
+export function polishSrtBlocksNetflixQc(
+  blocks = [],
+  { maxCharsPerLine = 42, minDurationSec = 0.9 } = {},
+) {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return { blocks: [], fixedTextCount: 0, fixedTimingCount: 0 };
+  }
+
+  let fixedTextCount = 0;
+  let fixedTimingCount = 0;
+
+  const cloned = blocks.map((b) => {
+    const startSec =
+      b.startStr !== undefined ? parseSrtTimestamp(b.startStr) : Number(b.startSec || 0);
+    const endSec =
+      b.endStr !== undefined ? parseSrtTimestamp(b.endStr) : Number(b.endSec || 0);
+    return { ...b, startSec, endSec };
+  });
+
+  for (let i = 0; i < cloned.length; i++) {
+    const cur = cloned[i];
+    const origText = String(cur.text || "").trim();
+    const rawLines = origText.split("\n").map((l) => l.trim()).filter(Boolean);
+    const hasDialogueDash = rawLines.some((l) => DIALOGUE_LINE_START_RE.test(l));
+    const hasTags = /<[^>]+>|\{\\[^}]+\}/.test(origText);
+
+    let nextText = origText;
+    if (!hasDialogueDash && !hasTags) {
+      const joined = rawLines.join(" ").replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").trim();
+      if (joined.length > maxCharsPerLine) {
+        nextText = balanceSingleSubtitleLine(joined, maxCharsPerLine);
+      } else if (rawLines.length > 2) {
+        nextText = balanceSingleSubtitleLine(joined, maxCharsPerLine);
+      } else {
+        nextText = rawLines
+          .map((l) => l.replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").trim())
+          .join("\n");
+      }
+    }
+    if (nextText !== origText) {
+      cur.text = nextText;
+      fixedTextCount += 1;
+    }
+
+    // Timing QC: extend ultra-short blinks & fix micro-overlaps
+    const nextBlock = cloned[i + 1];
+    const origEnd = cur.endSec;
+    const dur = cur.endSec - cur.startSec;
+    if (dur < minDurationSec && cur.text.length >= 4) {
+      const targetEnd = cur.startSec + minDurationSec;
+      const capEnd = nextBlock ? Math.max(cur.endSec, nextBlock.startSec - 0.05) : targetEnd;
+      if (capEnd > cur.endSec + 0.03) {
+        cur.endSec = Math.min(targetEnd, capEnd);
+      }
+    }
+    if (nextBlock) {
+      const overlap = cur.endSec - nextBlock.startSec;
+      if (overlap > 0 && overlap <= MICRO_OVERLAP_THRESHOLD_SEC && nextBlock.startSec - cur.startSec >= 0.4) {
+        cur.endSec = nextBlock.startSec;
+      }
+    }
+    if (Math.abs(cur.endSec - origEnd) > 0.005) {
+      fixedTimingCount += 1;
+    }
+
+    cur.startStr = formatSrtTimestamp(cur.startSec);
+    cur.endStr = formatSrtTimestamp(cur.endSec);
+    cur.timeLine = `${cur.startStr} --> ${cur.endStr}`;
+  }
+
+  return { blocks: cloned, fixedTextCount, fixedTimingCount };
+}
+
+/**
+ * Find the best cue to replay when the user clicks "Replay Last Line" (or presses R).
+ */
+export function findReplayCueIndex(cues = [], effectiveTime = 0) {
+  if (!Array.isArray(cues) || cues.length === 0) return -1;
+  const t = Number(effectiveTime) || 0;
+  let candidate = -1;
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i];
+    if (!c) continue;
+    if (c.start <= t + 0.15) {
+      candidate = i;
+    } else {
+      break;
+    }
+  }
+  // If we're barely 0.6s into the current cue, jump back one cue so pressing Replay twice steps back
+  if (candidate > 0 && t - cues[candidate].start < 0.6 && t - cues[candidate - 1].end < 8) {
+    return candidate - 1;
+  }
+  return candidate;
+}
+
+// ── Subtitle Visual Preferences & Per-Episode Sync Offset Storage ───────────
+
+export const SUBTITLE_PREFS_STORAGE_KEY = "subtitleCinemaPrefs_v2";
+const SUBTITLE_OFFSET_MAP_KEY = "subtitleEpisodeOffsets_v1";
+
+export const SUBTITLE_FONT_FAMILIES = [
+  { id: "sans", label: "Орчин үе", css: "var(--font-body), 'Inter', 'Noto Sans', system-ui, sans-serif" },
+  { id: "rounded", label: "Бөөрөнхий", css: "'Nunito', 'SF Pro Rounded', ui-rounded, 'Noto Sans', system-ui, sans-serif" },
+  { id: "display", label: "Кино", css: "'Oswald', 'Inter', 'Noto Sans', sans-serif" },
+  { id: "serif", label: "Сонгодог", css: "Georgia, 'Noto Serif', 'Times New Roman', serif" },
+];
+
+export const SUBTITLE_COLOR_SWATCHES = [
+  { id: "#ffffff", label: "Цагаан" },
+  { id: "#ffd54f", label: "Кино шар" },
+  { id: "#7dd3fc", label: "Цэнхэр" },
+  { id: "#fda4af", label: "Ягаан" },
+  { id: "#86efac", label: "Ногоон" },
+];
+
+export const SUBTITLE_STYLE_PRESETS = [
+  {
+    id: "netflix",
+    label: "🎬 Netflix",
+    prefs: {
+      fontSize: "md",
+      color: "#ffffff",
+      fontFamily: "display",
+      edgeStyle: "outline",
+      bgOpacity: 0,
+      bottomOffset: 0,
+    },
+  },
+  {
+    id: "anime_yellow",
+    label: "⚡ Анимэ Шар",
+    prefs: {
+      fontSize: "md",
+      color: "#ffd54f",
+      fontFamily: "sans",
+      edgeStyle: "outline",
+      bgOpacity: 0,
+      bottomOffset: 0,
+    },
+  },
+  {
+    id: "apple_tv",
+    label: "🍎 Apple TV+",
+    prefs: {
+      fontSize: "md",
+      color: "#ffffff",
+      fontFamily: "rounded",
+      edgeStyle: "shadow",
+      bgOpacity: 55,
+      bottomOffset: 0,
+    },
+  },
+  {
+    id: "glass",
+    label: "🧊 Шилэн",
+    prefs: {
+      fontSize: "md",
+      color: "#ffffff",
+      fontFamily: "sans",
+      edgeStyle: "shadow",
+      bgOpacity: 72,
+      bottomOffset: 0,
+    },
+  },
+  {
+    id: "cinema_box",
+    label: "⬛ Тод хар",
+    prefs: {
+      fontSize: "lg",
+      color: "#ffffff",
+      fontFamily: "sans",
+      edgeStyle: "shadow",
+      bgOpacity: 92,
+      bottomOffset: 0,
+    },
+  },
+];
+
+export const DEFAULT_SUBTITLE_PREFS = {
+  fontSize: "md", // "sm" | "md" | "lg" | "xl"
+  color: "#ffffff",
+  fontFamily: "display",
+  edgeStyle: "outline", // "shadow" | "outline" | "none"
+  bgOpacity: 0, // 0..100
+  bottomOffset: 0, // 0..22 (%)
+};
+
+export function loadSubtitlePrefs() {
+  const saved = storage.get(SUBTITLE_PREFS_STORAGE_KEY);
+  if (saved && typeof saved === "object") {
+    return {
+      fontSize: ["sm", "md", "lg", "xl"].includes(saved.fontSize)
+        ? saved.fontSize
+        : DEFAULT_SUBTITLE_PREFS.fontSize,
+      color: normalizeSafeSubtitleColor(saved.color) || DEFAULT_SUBTITLE_PREFS.color,
+      fontFamily: SUBTITLE_FONT_FAMILIES.some((f) => f.id === saved.fontFamily)
+        ? saved.fontFamily
+        : DEFAULT_SUBTITLE_PREFS.fontFamily,
+      edgeStyle: ["shadow", "outline", "none"].includes(saved.edgeStyle)
+        ? saved.edgeStyle
+        : DEFAULT_SUBTITLE_PREFS.edgeStyle,
+      bgOpacity: Math.max(0, Math.min(100, Number(saved.bgOpacity ?? DEFAULT_SUBTITLE_PREFS.bgOpacity))),
+      bottomOffset: Math.max(0, Math.min(22, Number(saved.bottomOffset ?? DEFAULT_SUBTITLE_PREFS.bottomOffset))),
+    };
+  }
+  // Gracefully preserve legacy fontSize while adopting Cinema (display) + Netflix defaults
+  const legacySize = storage.get("subFontSize");
+  return {
+    ...DEFAULT_SUBTITLE_PREFS,
+    fontSize: ["sm", "md", "lg", "xl"].includes(legacySize)
+      ? legacySize
+      : DEFAULT_SUBTITLE_PREFS.fontSize,
+  };
+}
+
+export function saveSubtitlePrefs(prefs) {
+  const clean = {
+    ...DEFAULT_SUBTITLE_PREFS,
+    ...(prefs || {}),
+    bgOpacity: Math.max(0, Math.min(100, Number(prefs?.bgOpacity ?? DEFAULT_SUBTITLE_PREFS.bgOpacity))),
+    bottomOffset: Math.max(0, Math.min(22, Number(prefs?.bottomOffset ?? DEFAULT_SUBTITLE_PREFS.bottomOffset))),
+  };
+  storage.set(SUBTITLE_PREFS_STORAGE_KEY, clean);
+  // Keep legacy keys in sync
+  storage.set("subFontSize", clean.fontSize === "xl" ? "lg" : clean.fontSize);
+  storage.set(
+    "subBgStyle",
+    clean.bgOpacity <= 5 ? "transparent" : clean.bgOpacity >= 90 ? "solid" : "dark",
+  );
+  return clean;
+}
+
+export function loadEpisodeSyncOffset(subKey) {
+  if (!subKey) return 0;
+  const map = storage.get(SUBTITLE_OFFSET_MAP_KEY);
+  const val = Number(map?.[subKey]);
+  return Number.isFinite(val) ? Math.max(-300, Math.min(300, Math.round(val * 10) / 10)) : 0;
+}
+
+export function saveEpisodeSyncOffset(subKey, offsetSec) {
+  if (!subKey) return;
+  const map = { ...(storage.get(SUBTITLE_OFFSET_MAP_KEY) || {}) };
+  const clean = Math.max(-300, Math.min(300, Math.round((Number(offsetSec) || 0) * 10) / 10));
+  if (clean === 0) {
+    delete map[subKey];
+  } else {
+    map[subKey] = clean;
+  }
+  // Cap stored keys to prevent unbounded growth
+  const keys = Object.keys(map);
+  if (keys.length > 200) {
+    for (const k of keys.slice(0, keys.length - 200)) delete map[k];
+  }
+  storage.set(SUBTITLE_OFFSET_MAP_KEY, map);
+}
+
+export function getSubtitleFontCss(fontId = "sans") {
+  return (
+    SUBTITLE_FONT_FAMILIES.find((f) => f.id === fontId)?.css ||
+    SUBTITLE_FONT_FAMILIES[0].css
+  );
+}
+
+export function getSubtitleEdgeShadowCss(edgeStyle = "shadow") {
+  if (edgeStyle === "outline") {
+    return "0 1px 2px #000, 0 -1px 2px #000, 1px 0 2px #000, -1px 0 2px #000, 1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000, 0 3px 8px rgba(0, 0, 0, 0.85)";
+  }
+  if (edgeStyle === "none") {
+    return "none";
+  }
+  return "0 1px 3px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.84), 0 0 14px rgba(0, 0, 0, 0.5)";
+}
+
+/**
+ * Generate dynamic `video::cue` CSS so iOS/Safari native fullscreen captions
+ * mirror the user's chosen color, opacity, font family, and shadow!
+ */
+export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
+  const color = normalizeSafeSubtitleColor(prefs?.color) || DEFAULT_SUBTITLE_PREFS.color;
+  const opacity =
+    Math.max(0, Math.min(100, Number(prefs?.bgOpacity ?? DEFAULT_SUBTITLE_PREFS.bgOpacity))) / 100;
+  const fontCss = getSubtitleFontCss(prefs?.fontFamily || DEFAULT_SUBTITLE_PREFS.fontFamily);
+  const shadow = getSubtitleEdgeShadowCss(prefs?.edgeStyle || DEFAULT_SUBTITLE_PREFS.edgeStyle);
+  const sizePct =
+    prefs?.fontSize === "sm"
+      ? "88%"
+      : prefs?.fontSize === "lg"
+        ? "116%"
+        : prefs?.fontSize === "xl"
+          ? "134%"
+          : "100%";
+  return `video::cue { color: ${color}; background-color: rgba(6, 6, 10, ${opacity.toFixed(2)}); font-family: ${fontCss}; font-size: ${sizePct}; text-shadow: ${shadow}; }`;
 }

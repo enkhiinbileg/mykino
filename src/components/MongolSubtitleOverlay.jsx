@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   loadMongolSubtitleCues,
   hasMongolSubtitle,
@@ -12,8 +13,22 @@ import {
   parseClockInput,
   evaluateVidriftSubtitleState,
   resolveVidriftNativeAudioCommand,
+  parseRichSubtitleSegments,
+  findReplayCueIndex,
+  SUBTITLE_FONT_FAMILIES,
+  SUBTITLE_COLOR_SWATCHES,
+  SUBTITLE_STYLE_PRESETS,
+  DEFAULT_SUBTITLE_PREFS,
+  loadSubtitlePrefs,
+  saveSubtitlePrefs,
+  loadEpisodeSyncOffset,
+  saveEpisodeSyncOffset,
+  getSubtitleFontCss,
+  getSubtitleEdgeShadowCss,
+  buildNativeCueStyleCss,
 } from "../utils/mongolSubtitles";
 import { idbGet, MEDIA_STORES } from "../utils/mediaStorage";
+import { isSupabaseReady } from "../utils/supabase";
 import { storage } from "../utils/storage";
 import {
   applyExplicitFullscreen,
@@ -21,7 +36,12 @@ import {
   getFullscreenElement,
   promoteIframeFullscreenToContainer,
 } from "../utils/playerFullscreen";
-import { SlidersIcon } from "./Icons";
+import {
+  SlidersIcon,
+  SubtitlesIcon,
+  ReplayLineIcon,
+  TranscriptIcon,
+} from "./Icons";
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -34,17 +54,48 @@ function fmtClock(sec) {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
+function RichSubtitleText({ item }) {
+  if (!item?.richText) return item?.text || "";
+  const segments = parseRichSubtitleSegments(item.richText);
+  if (segments.length === 0) return item?.text || "";
+  return (
+    <>
+      {segments.map((seg, i) => {
+        const style = {};
+        if (seg.italic) style.fontStyle = "italic";
+        if (seg.bold) style.fontWeight = 700;
+        if (seg.underline) style.textDecoration = "underline";
+        if (seg.color) style.color = seg.color;
+        return Object.keys(style).length > 0 ? (
+          <span key={i} style={style}>
+            {seg.text}
+          </span>
+        ) : (
+          <span key={i}>{seg.text}</span>
+        );
+      })}
+    </>
+  );
+}
+
 /**
  * Admin-only button to upload / update / delete a Mongolian .srt file.
  * Used ONLY inside AdminPage.jsx!
  */
-export function AdminSrtUploadButton({ subKey, title, compact = false }) {
+export function AdminSrtUploadButton({
+  subKey,
+  title,
+  compact = false,
+  onToast = null,
+}) {
   const fileInputRef = useRef(null);
   const [entry, setEntry] = useState(() => getMongolSubtitleEntry(subKey));
   const [uploading, setUploading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState(null);
 
   useEffect(() => {
     setEntry(getMongolSubtitleEntry(subKey));
+    setStatusMsg(null);
     const sync = () => setEntry(getMongolSubtitleEntry(subKey));
     window.addEventListener("streambert:mongol-subs-changed", sync);
     return () =>
@@ -55,6 +106,7 @@ export function AdminSrtUploadButton({ subKey, title, compact = false }) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
+    setStatusMsg(null);
     try {
       const saved = await uploadMongolSrtFile({
         key: subKey,
@@ -62,6 +114,20 @@ export function AdminSrtUploadButton({ subKey, title, compact = false }) {
         title,
       });
       setEntry(saved);
+      if (isSupabaseReady() && saved && saved.dbOk === false) {
+        const errText = saved.dbError || "Supabase синк амжилтгүй";
+        const msg = `⚠️ Локал орсон ч Supabase алдаа: ${errText}`;
+        setStatusMsg({ ok: false, text: msg });
+        onToast?.(msg);
+      } else {
+        const msg = `✓ Шинэчлэгдлээ: ${file.name}`;
+        setStatusMsg({ ok: true, text: msg });
+        onToast?.(msg);
+      }
+    } catch (err) {
+      const msg = `⚠️ ${err?.message || "Хадмал оруулахад алдаа гарлаа"}`;
+      setStatusMsg({ ok: false, text: msg });
+      onToast?.(msg);
     } finally {
       setUploading(false);
       e.target.value = "";
@@ -69,11 +135,11 @@ export function AdminSrtUploadButton({ subKey, title, compact = false }) {
   };
 
   return (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
       <input
         ref={fileInputRef}
         type="file"
-        accept=".srt,.vtt,text/plain"
+        accept=".srt,.vtt,.ass,.ssa,.txt,text/plain"
         style={{ display: "none" }}
         onChange={handleFileChange}
       />
@@ -117,6 +183,7 @@ export function AdminSrtUploadButton({ subKey, title, compact = false }) {
           onClick={(e) => {
             e.stopPropagation();
             deleteMongolSubtitle(subKey);
+            setStatusMsg(null);
           }}
           style={{
             padding: compact ? "5px 8px" : "8px 10px",
@@ -127,6 +194,17 @@ export function AdminSrtUploadButton({ subKey, title, compact = false }) {
         >
           ×
         </button>
+      )}
+      {statusMsg && (
+        <span
+          style={{
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: statusMsg.ok ? "#6ee7b7" : "#fca5a5",
+          }}
+        >
+          {statusMsg.text}
+        </span>
       )}
     </div>
   );
@@ -143,6 +221,7 @@ export default function MongolSubtitleOverlay({
   webviewLoading = false,
   iframeRef = null,
   playerWrapRef = null,
+  toolbarPortalEl = null,
   playerFullscreen = false,
   setPlayerFullscreen = null,
   mediaTitle = "",
@@ -170,12 +249,7 @@ export default function MongolSubtitleOverlay({
   const [dualSubEnabled, setDualSubEnabled] = useState(
     () => Boolean(storage.get("dualSubEnabled")),
   );
-  const [subFontSize, setSubFontSize] = useState(
-    () => storage.get("subFontSize") || "md",
-  );
-  const [subBgStyle, setSubBgStyle] = useState(
-    () => storage.get("subBgStyle") || "dark",
-  );
+  const [subPrefs, setSubPrefs] = useState(() => loadSubtitlePrefs());
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(3600);
   const [isPaused, setIsPaused] = useState(true);
@@ -186,10 +260,20 @@ export default function MongolSubtitleOverlay({
   const [editingClock, setEditingClock] = useState(false);
   const [clockDraft, setClockDraft] = useState("");
   const [showPauseCard, setShowPauseCard] = useState(false);
-  const [offsetSec, setOffsetSec] = useState(0);
+  const [offsetSec, setOffsetSec] = useState(() => loadEpisodeSyncOffset(subKey));
   const [controlsVisible, setControlsVisible] = useState(false);
   const [subMenuOpen, setSubMenuOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [hudToast, setHudToast] = useState("");
   const [iframeUiState, setIframeUiState] = useState("unknown");
+  const [nativeFsActive, setNativeFsActive] = useState(() =>
+    Boolean(getFullscreenElement()),
+  );
+
+  const hudTimerRef = useRef(null);
+  const customizerHoverRef = useRef(false);
+  const transcriptActiveRef = useRef(null);
 
   const baseTimeRef = useRef(0);
   const basePerfRef = useRef(performance.now());
@@ -264,7 +348,9 @@ export default function MongolSubtitleOverlay({
     prevSubKeyRef.current = subKey;
     prevSourceRef.current = playerSource;
     if (subKeyChanged) {
-      setOffsetSec(0);
+      setOffsetSec(loadEpisodeSyncOffset(subKey));
+      setTranscriptOpen(false);
+      setTranscriptQuery("");
     }
     if (subKeyChanged || sourceChanged) {
       setDismissedSyncHint(false);
@@ -336,6 +422,7 @@ export default function MongolSubtitleOverlay({
       const nextFsElement = getFullscreenElement();
       const prevFsElement = prevFsElementRef.current;
       prevFsElementRef.current = nextFsElement;
+      setNativeFsActive(Boolean(nextFsElement));
 
       promoteIframeFullscreenToContainer({
         fsElement: nextFsElement,
@@ -416,7 +503,12 @@ export default function MongolSubtitleOverlay({
 
   // Auto-collapse mobile subtitle tuning popover when playback resumes and native HUD hides
   useEffect(() => {
-    if (nativePlayback?.active && nativePlayback.controlsVisible === false && !isPaused) {
+    if (
+      nativePlayback?.active &&
+      nativePlayback.controlsVisible === false &&
+      !isPaused &&
+      !customizerHoverRef.current
+    ) {
       setSubMenuOpen(false);
     }
   }, [nativePlayback?.active, nativePlayback?.controlsVisible, isPaused]);
@@ -821,6 +913,30 @@ export default function MongolSubtitleOverlay({
     }
   };
 
+  const showHudToast = useCallback((msg) => {
+    setHudToast(msg);
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = setTimeout(() => {
+      setHudToast("");
+      hudTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    };
+  }, []);
+
+  const updateSubPrefs = useCallback((patch) => {
+    setSubPrefs((prev) => saveSubtitlePrefs({ ...prev, ...patch }));
+  }, []);
+
+  const resetSubPrefs = useCallback(() => {
+    setSubPrefs(saveSubtitlePrefs(DEFAULT_SUBTITLE_PREFS));
+    showHudToast("↺ Хадмалын загвар анхдагч боллоо");
+  }, [showHudToast]);
+
   const effectiveTime = Math.max(0, currentTime + offsetSec);
 
   const activeCues = useMemo(() => {
@@ -840,26 +956,189 @@ export default function MongolSubtitleOverlay({
     return splitSubtitleSlots(activeCues, activeSourceCues);
   }, [hasSub, cues.length, activeCues, activeSourceCues]);
 
-  const adjustOffset = (delta) => {
-    setOffsetSec((prev) => {
-      const next = Math.max(-300, Math.min(300, Math.round((prev + delta) * 10) / 10));
-      return next;
-    });
-  };
+  const adjustOffset = useCallback(
+    (delta, { toast = false } = {}) => {
+      setOffsetSec((prev) => {
+        const next = Math.max(
+          -300,
+          Math.min(300, Math.round((prev + delta) * 10) / 10),
+        );
+        saveEpisodeSyncOffset(subKey, next);
+        if (toast) {
+          showHudToast(
+            `⏱ Синк: ${next > 0 ? `+${next.toFixed(1)}` : next.toFixed(1)}с`,
+          );
+        }
+        return next;
+      });
+    },
+    [subKey, showHudToast],
+  );
 
-  const cycleFontSize = () => {
-    const order = ["sm", "md", "lg"];
-    const next = order[(order.indexOf(subFontSize) + 1) % order.length];
-    setSubFontSize(next);
-    storage.set("subFontSize", next);
-  };
+  const resetOffset = useCallback(() => {
+    setOffsetSec(0);
+    saveEpisodeSyncOffset(subKey, 0);
+    showHudToast("⏱ Синк: 0.0с");
+  }, [subKey, showHudToast]);
 
-  const cycleBgStyle = () => {
-    const order = ["dark", "solid", "transparent"];
-    const next = order[(order.indexOf(subBgStyle) + 1) % order.length];
-    setSubBgStyle(next);
-    storage.set("subBgStyle", next);
-  };
+  const seekPlayerTo = useCallback(
+    (targetSec) => {
+      const clamped = Math.max(0, Number(targetSec) || 0);
+      const wrapEl = playerWrapRefLatest.current?.current;
+      const videoEl =
+        wrapEl?.querySelector?.("video") ||
+        (nativePlayback?.active
+          ? document.querySelector(".native-hls-video")
+          : null);
+      if (videoEl) {
+        try {
+          videoEl.currentTime = clamped;
+        } catch {}
+        baseTimeRef.current = clamped;
+        basePerfRef.current = performance.now();
+        setCurrentTime(clamped);
+        return;
+      }
+      setManualTime(clamped, { startClock: !isPausedRef.current });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [nativePlayback?.active],
+  );
+
+  const cuesRef = useRef(cues);
+  cuesRef.current = cues;
+  const effectiveTimeRef = useRef(effectiveTime);
+  effectiveTimeRef.current = effectiveTime;
+  const offsetSecRef = useRef(offsetSec);
+  offsetSecRef.current = offsetSec;
+  const subMenuOpenRef = useRef(subMenuOpen);
+  subMenuOpenRef.current = subMenuOpen;
+  const transcriptOpenRef = useRef(transcriptOpen);
+  transcriptOpenRef.current = transcriptOpen;
+
+  const handleReplayLastCue = useCallback(() => {
+    const idx = findReplayCueIndex(cuesRef.current, effectiveTimeRef.current);
+    if (idx < 0) return;
+    const cue = cuesRef.current[idx];
+    const targetVideoSec = Math.max(0, cue.start - offsetSecRef.current - 0.08);
+    seekPlayerTo(targetVideoSec);
+    showHudToast(`⟲ Давтах · ${fmtClock(cue.start)}`);
+  }, [seekPlayerTo, showHudToast]);
+
+  // Cinema keyboard shortcuts: C (toggle CC), G/H (±0.1s sync), R (replay last line), Escape (close drawer)
+  useEffect(() => {
+    if (!hasSub || cues.length === 0) return;
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = String(e.target?.tagName || "").toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        e.target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = String(e.key || "").toLowerCase();
+      if (key === "c") {
+        e.preventDefault();
+        setSubEnabled((v) => {
+          const next = !v;
+          showHudToast(next ? "CC Асаалттай" : "CC Унтарсан");
+          return next;
+        });
+      } else if (key === "g") {
+        e.preventDefault();
+        adjustOffset(-0.1, { toast: true });
+      } else if (key === "h") {
+        e.preventDefault();
+        adjustOffset(0.1, { toast: true });
+      } else if (key === "r") {
+        e.preventDefault();
+        handleReplayLastCue();
+      } else if (e.key === "Escape") {
+        if (transcriptOpenRef.current || subMenuOpenRef.current) {
+          setTranscriptOpen(false);
+          setSubMenuOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasSub, cues.length, adjustOffset, handleReplayLastCue, showHudToast]);
+
+  // Auto-scroll active transcript cue into view when drawer is open
+  const activeTranscriptIdx = useMemo(() => {
+    if (!transcriptOpen || cues.length === 0) return -1;
+    const active = activeCues[0];
+    if (!active) return -1;
+    return cues.findIndex(
+      (c) => c.start === active.start && c.end === active.end && c.text === active.text,
+    );
+  }, [transcriptOpen, cues, activeCues]);
+
+  useEffect(() => {
+    if (!transcriptOpen || activeTranscriptIdx < 0) return;
+    try {
+      transcriptActiveRef.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    } catch {}
+  }, [transcriptOpen, activeTranscriptIdx]);
+
+  const filteredTranscript = useMemo(() => {
+    if (!transcriptOpen) return [];
+    const q = transcriptQuery.trim().toLowerCase();
+    return cues
+      .map((cue, idx) => ({ cue, idx }))
+      .filter(({ cue }) => {
+        if (!q) return true;
+        return (
+          cue.text.toLowerCase().includes(q) ||
+          fmtClock(cue.start).includes(q)
+        );
+      });
+  }, [transcriptOpen, cues, transcriptQuery]);
+
+  const bgAlpha = Math.max(0, Math.min(100, Number(subPrefs.bgOpacity ?? 74))) / 100;
+  const isTransparentBg = bgAlpha <= 0.02;
+  const legacyBgClass = isTransparentBg
+    ? "transparent"
+    : bgAlpha >= 0.9
+      ? "solid"
+      : "dark";
+
+  const pillStyle = useMemo(
+    () => ({
+      color: subPrefs.color,
+      fontFamily: getSubtitleFontCss(subPrefs.fontFamily),
+      backgroundColor: isTransparentBg
+        ? "transparent"
+        : `rgba(6, 6, 10, ${bgAlpha.toFixed(2)})`,
+      borderColor: isTransparentBg
+        ? "transparent"
+        : `rgba(255, 255, 255, ${(bgAlpha * 0.16).toFixed(2)})`,
+      boxShadow: isTransparentBg ? "none" : undefined,
+      ...(subPrefs.edgeStyle === "outline"
+        ? {}
+        : { textShadow: getSubtitleEdgeShadowCss(subPrefs.edgeStyle) }),
+    }),
+    [subPrefs.color, subPrefs.fontFamily, subPrefs.edgeStyle, isTransparentBg, bgAlpha],
+  );
+
+  const bottomContainerStyle = useMemo(
+    () =>
+      subPrefs.bottomOffset > 0
+        ? { "--mn-sub-lift": `${subPrefs.bottomOffset}%` }
+        : undefined,
+    [subPrefs.bottomOffset],
+  );
+
+  const nativeCueCss = useMemo(
+    () => buildNativeCueStyleCss(subPrefs),
+    [subPrefs],
+  );
 
   const canShowPauseCard =
     (hasAutoSync || Boolean(nativePlayback?.active)) &&
@@ -894,75 +1173,178 @@ export default function MongolSubtitleOverlay({
   const isNativeVideoOverlay = Boolean(
     nativePlayback?.active && nativePlayback?.isNativeVideo,
   );
-  const toolbarVisible = nativePlayback?.active
-    ? nativePlayback.controlsVisible !== false || isPaused || subMenuOpen || showToolbarAlert
-    : controlsVisible || subMenuOpen || showToolbarAlert;
+  const dockedAbove = Boolean(
+    toolbarPortalEl && !playerFullscreen && !nativeFsActive,
+  );
+  const toolbarVisible = dockedAbove
+    ? true
+    : nativePlayback?.active
+      ? nativePlayback.controlsVisible !== false ||
+        isPaused ||
+        subMenuOpen ||
+        transcriptOpen ||
+        showToolbarAlert
+      : controlsVisible || subMenuOpen || transcriptOpen || showToolbarAlert;
   const toolsExpanded = subMenuOpen || showToolbarAlert;
 
-  return (
+  const toolbarAndTranscriptNodes = hasSub ? (
     <>
-      {hasSub && (
+      {(subMenuOpen || transcriptOpen) && (
         <div
-          className={`mn-sub-toolbar${toolbarVisible ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}${toolsExpanded ? " expanded" : ""}${isNativeVideoOverlay ? " mn-sub-toolbar--native" : ""}`}
-          hidden
-          style={{ display: "none" }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {showToolbarAlert && (
-            <div className="mn-sub-sync-row">
-              <span className="mn-sub-sync-text">
-                {showSyncNotice
-                  ? isForeignDub
-                    ? `⚠ ${syncModeLabel} (өөр хэл) — монгол хадмал авто-синкгүй`
-                    : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`
-                  : `⚠ ${syncModeLabel} — давхар хадмал гарвал CC унтраах эсвэл ${syncTargetLabel} ашиглана уу`}
-              </span>
-              {onSwitchToSyncSource && (
-                <button
-                  type="button"
-                  className="mn-sub-sync-cta"
-                  onClick={onSwitchToSyncSource}
-                >
-                  {syncTargetLabel} рүү буцах
-                </button>
-              )}
+          className="mn-sub-sheet-backdrop"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSubMenuOpen(false);
+            setTranscriptOpen(false);
+          }}
+          aria-hidden="true"
+        />
+      )}
+
+      <div
+        className={`mn-sub-toolbar${dockedAbove ? " mn-sub-toolbar--docked" : ""}${toolbarVisible ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}${toolsExpanded ? " expanded" : ""}${isNativeVideoOverlay ? " mn-sub-toolbar--native" : ""}`}
+        onClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => {
+          customizerHoverRef.current = true;
+        }}
+        onMouseLeave={() => {
+          customizerHoverRef.current = false;
+        }}
+      >
+        <div className="mn-sub-sheet-handle" aria-hidden="true" />
+        {showToolbarAlert && (
+          <div className="mn-sub-sync-row">
+            <span className="mn-sub-sync-text">
+              {showSyncNotice
+                ? isForeignDub
+                  ? `⚠ ${syncModeLabel} (өөр хэл) — монгол хадмал авто-синкгүй`
+                  : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`
+                : `⚠ ${syncModeLabel} — давхар хадмал гарвал CC унтраах эсвэл ${syncTargetLabel} ашиглана уу`}
+            </span>
+            {onSwitchToSyncSource && (
               <button
                 type="button"
-                className="mn-sub-tool-btn"
-                onClick={() => setDismissedSyncHint(true)}
-                title="Анхааруулга нуух"
+                className="mn-sub-sync-cta"
+                onClick={onSwitchToSyncSource}
               >
-                ✕
+                {syncTargetLabel} рүү буцах
               </button>
-            </div>
-          )}
-          <div className="mn-sub-tools-row">
-            <div className="mn-sub-primary-group">
+            )}
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={() => setDismissedSyncHint(true)}
+              title="Анхааруулга нуух"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        <div className="mn-sub-tools-row">
+          <div className="mn-sub-primary-group">
+            {dockedAbove && (
+              <span className="mn-sub-dock-brand">
+                <span
+                  className={`mn-sub-dock-dot${subEnabled ? " active" : ""}`}
+                  aria-hidden="true"
+                />
+                Хадмал
+                {offsetSec !== 0 && (
+                  <span className="mn-sub-dock-offset">
+                    {offsetSec > 0
+                      ? `+${offsetSec.toFixed(1)}с`
+                      : `${offsetSec.toFixed(1)}с`}
+                  </span>
+                )}
+              </span>
+            )}
+            <span className="mn-sub-sheet-title">Хадмалын тохиргоо</span>
+            <div className="mn-sub-primary-btns">
               <button
                 type="button"
                 className={`mn-sub-tool-btn mn-sub-cc-btn${subEnabled ? " active" : ""}`}
-                onClick={() => setSubEnabled((v) => !v)}
-                title="Монгол хадмал асаах/унтраах"
+                onClick={() => {
+                  setSubEnabled((v) => {
+                    const next = !v;
+                    showHudToast(next ? "CC Асаалттай" : "CC Унтарсан");
+                    return next;
+                  });
+                }}
+                title="Монгол хадмал асаах/унтраах (C)"
               >
-                CC {subEnabled ? "ON" : "OFF"}
+                <SubtitlesIcon size={14} />
+                <span>
+                  CC <span className="mn-sub-cc-state">{subEnabled ? "ON" : "OFF"}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="mn-sub-tool-btn mn-sub-icon-btn mn-sub-secondary-icon"
+                onClick={handleReplayLastCue}
+                title="Өмнөх мөрийг давтаж сонсох (R)"
+                aria-label="Өмнөх мөрийг давтах"
+              >
+                <ReplayLineIcon size={14} />
+                {dockedAbove && <span className="mn-sub-dock-btn-label">Давтах</span>}
+              </button>
+              <button
+                type="button"
+                className={`mn-sub-tool-btn mn-sub-icon-btn mn-sub-secondary-icon${transcriptOpen ? " active" : ""}`}
+                onClick={() => {
+                  setTranscriptOpen((v) => !v);
+                  setSubMenuOpen(false);
+                }}
+                title="Хадмалын бүрэн бичвэр (дарж үсрэх)"
+                aria-label="Хадмалын бичвэр"
+                aria-expanded={transcriptOpen}
+              >
+                <TranscriptIcon size={14} />
+                {dockedAbove && <span className="mn-sub-dock-btn-label">Бичвэр</span>}
               </button>
               <button
                 type="button"
                 className={`mn-sub-tool-btn mn-sub-more-btn${subMenuOpen ? " active" : ""}${offsetSec !== 0 ? " has-offset" : ""}`}
-                onClick={() => setSubMenuOpen((v) => !v)}
-                title="Хадмалын тохиргоо (синк, хэмжээ, дэвсгэр)"
+                onClick={() => {
+                  setSubMenuOpen((v) => !v);
+                  setTranscriptOpen(false);
+                }}
+                title="Хадмалын тохиргоо (загвар, хэмжээ, өнгө, синк)"
                 aria-label="Хадмалын тохиргоо"
                 aria-expanded={toolsExpanded}
               >
-                <SlidersIcon size={13} />
+                <SlidersIcon size={14} />
+                {dockedAbove && (
+                  <span className="mn-sub-dock-btn-label mn-sub-dock-btn-label--always">
+                    Загвар
+                  </span>
+                )}
                 {offsetSec !== 0 && (
                   <span className="mn-sub-offset-dot" aria-hidden="true" />
                 )}
               </button>
             </div>
-            <div className={`mn-sub-tools-extra${toolsExpanded ? " open" : ""}`}>
+          </div>
+
+          <div className={`mn-sub-tools-extra${toolsExpanded ? " open" : ""}`}>
+            {dockedAbove && (
+              <div className="mn-sub-dock-sheet-head">
+                <div className="mn-sub-sheet-handle" aria-hidden="true" />
+                <div className="mn-sub-dock-sheet-head-row">
+                  <span className="mn-sub-dock-sheet-title">Хадмалын тохиргоо</span>
+                  <button
+                    type="button"
+                    className="mn-sub-tool-btn"
+                    onClick={() => setSubMenuOpen(false)}
+                    title="Хаах"
+                    aria-label="Тохиргоо хаах"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            )}
               {!nativePlayback?.active && (
-                <>
+                <div className="mn-sub-manual-bar">
                   <button
                     type="button"
                     className={`mn-sub-tool-btn${!isPaused ? " active" : ""}`}
@@ -1049,68 +1431,323 @@ export default function MongolSubtitleOverlay({
                   >
                     ↺
                   </button>
-                </>
+                </div>
               )}
-              <button
-                type="button"
-                className="mn-sub-tool-btn"
-                onClick={() => adjustOffset(-0.5)}
-                title="Хадмал -0.5с урагшлуулах"
-              >
-                -0.5с
-              </button>
-              <button
-                type="button"
-                className="mn-sub-tool-btn"
-                onClick={() => setOffsetSec(0)}
-                title="Синк 0с болгох"
-              >
-                {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
-              </button>
-              <button
-                type="button"
-                className="mn-sub-tool-btn"
-                onClick={() => adjustOffset(0.5)}
-                title="Хадмал +0.5с хойшлуулах"
-              >
-                +0.5с
-              </button>
-              <button
-                type="button"
-                className="mn-sub-tool-btn"
-                onClick={cycleFontSize}
-                title="Хадмалын хэмжээ"
-              >
-                {subFontSize === "sm" ? "А-" : subFontSize === "lg" ? "А+" : "А"}
-              </button>
-              <button
-                type="button"
-                className="mn-sub-tool-btn"
-                onClick={cycleBgStyle}
-                title="Хадмалын дэвсгэр"
-              >
-                {subBgStyle === "solid" ? "Хар" : subBgStyle === "transparent" ? "Сүүдэр" : "Дэвсгэр"}
-              </button>
-              {sourceCues.length > 0 && (
-                <button
-                  type="button"
-                  className={`mn-sub-tool-btn${dualSubEnabled ? " active" : ""}`}
-                  onClick={() => {
-                    setDualSubEnabled((v) => {
-                      const next = !v;
-                      storage.set("dualSubEnabled", next);
-                      return next;
-                    });
-                  }}
-                  title="Хос хадмал (MN + Эх хэл)"
-                >
-                  Хос хэл
-                </button>
-              )}
+
+              {/* Netflix-grade Live Preview Subtitle Customizer */}
+              <div className="mn-sub-customizer">
+                <div className="mn-sub-preview-stage">
+                  <div
+                    className={`mn-sub-preview-pill mn-sub-preview--${subPrefs.fontSize} mn-sub-edge--${subPrefs.edgeStyle}`}
+                    style={pillStyle}
+                  >
+                    — Сайн байна уу? Өнөөдөр сайхан өдөр байна.
+                  </div>
+                </div>
+
+                {/* Cinema Style Presets */}
+                <div className="mn-sub-cust-section">
+                  <span className="mn-sub-cust-label">Загвар</span>
+                  <div className="mn-sub-cust-chips">
+                    {SUBTITLE_STYLE_PRESETS.map((preset) => {
+                      const isActive =
+                        subPrefs.color === preset.prefs.color &&
+                        subPrefs.edgeStyle === preset.prefs.edgeStyle &&
+                        subPrefs.bgOpacity === preset.prefs.bgOpacity &&
+                        subPrefs.fontFamily === preset.prefs.fontFamily;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`mn-sub-chip${isActive ? " active" : ""}`}
+                          onClick={() => updateSubPrefs(preset.prefs)}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Size + Edge Row */}
+                <div className="mn-sub-cust-grid">
+                  <div className="mn-sub-cust-section">
+                    <span className="mn-sub-cust-label">Хэмжээ</span>
+                    <div className="mn-sub-cust-chips">
+                      {[
+                        { id: "sm", label: "А-" },
+                        { id: "md", label: "А" },
+                        { id: "lg", label: "А+" },
+                        { id: "xl", label: "XL" },
+                      ].map((sz) => (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          className={`mn-sub-chip${subPrefs.fontSize === sz.id ? " active" : ""}`}
+                          onClick={() => updateSubPrefs({ fontSize: sz.id })}
+                        >
+                          {sz.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mn-sub-cust-section">
+                    <span className="mn-sub-cust-label">Хүрээ</span>
+                    <div className="mn-sub-cust-chips">
+                      {[
+                        { id: "shadow", label: "Сүүдэр" },
+                        { id: "outline", label: "Хүрээ" },
+                        { id: "none", label: "Үгүй" },
+                      ].map((edge) => (
+                        <button
+                          key={edge.id}
+                          type="button"
+                          className={`mn-sub-chip${subPrefs.edgeStyle === edge.id ? " active" : ""}`}
+                          onClick={() => updateSubPrefs({ edgeStyle: edge.id })}
+                        >
+                          {edge.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Colors + Cyrillic Font */}
+                <div className="mn-sub-cust-grid">
+                  <div className="mn-sub-cust-section">
+                    <span className="mn-sub-cust-label">Өнгө</span>
+                    <div className="mn-sub-swatches">
+                      {SUBTITLE_COLOR_SWATCHES.map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          className={`mn-sub-swatch${subPrefs.color === sw.id ? " active" : ""}`}
+                          style={{ background: sw.id }}
+                          onClick={() => updateSubPrefs({ color: sw.id })}
+                          title={sw.label}
+                          aria-label={sw.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mn-sub-cust-section">
+                    <span className="mn-sub-cust-label">Фонт</span>
+                    <div className="mn-sub-cust-chips">
+                      {SUBTITLE_FONT_FAMILIES.map((ff) => (
+                        <button
+                          key={ff.id}
+                          type="button"
+                          className={`mn-sub-chip${subPrefs.fontFamily === ff.id ? " active" : ""}`}
+                          onClick={() => updateSubPrefs({ fontFamily: ff.id })}
+                        >
+                          {ff.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Opacity + Vertical Position Sliders */}
+                <div className="mn-sub-cust-grid">
+                  <label className="mn-sub-slider-field">
+                    <span className="mn-sub-cust-label">
+                      Дэвсгэр <b>{subPrefs.bgOpacity}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={subPrefs.bgOpacity}
+                      onChange={(e) =>
+                        updateSubPrefs({ bgOpacity: Number(e.target.value) })
+                      }
+                      aria-label="Хадмалын дэвсгэрийн тунгалагшил"
+                    />
+                  </label>
+                  <label className="mn-sub-slider-field">
+                    <span className="mn-sub-cust-label">
+                      Өндөр <b>+{subPrefs.bottomOffset}%</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={22}
+                      step={1}
+                      value={subPrefs.bottomOffset}
+                      onChange={(e) =>
+                        updateSubPrefs({ bottomOffset: Number(e.target.value) })
+                      }
+                      aria-label="Хадмалын босоо байрлал"
+                    />
+                  </label>
+                </div>
+
+                {/* Per-episode Sync Offset + Dual Sub + Reset */}
+                <div className="mn-sub-cust-footer">
+                  <div className="mn-sub-sync-group">
+                    <span className="mn-sub-cust-label">Синк</span>
+                    <button
+                      type="button"
+                      className="mn-sub-chip"
+                      onClick={() => adjustOffset(-0.5, { toast: true })}
+                      title="Хадмал -0.5с урагшлуулах"
+                    >
+                      -0.5
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-chip"
+                      onClick={() => adjustOffset(-0.1, { toast: true })}
+                      title="Хадмал -0.1с урагшлуулах (G)"
+                    >
+                      -0.1
+                    </button>
+                    <button
+                      type="button"
+                      className={`mn-sub-chip mn-sub-chip--mono${offsetSec !== 0 ? " active" : ""}`}
+                      onClick={resetOffset}
+                      title="Энэ ангийн синк тэглэх"
+                    >
+                      {offsetSec > 0
+                        ? `+${offsetSec.toFixed(1)}с`
+                        : `${offsetSec.toFixed(1)}с`}
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-chip"
+                      onClick={() => adjustOffset(0.1, { toast: true })}
+                      title="Хадмал +0.1с хойшлуулах (H)"
+                    >
+                      +0.1
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-chip"
+                      onClick={() => adjustOffset(0.5, { toast: true })}
+                      title="Хадмал +0.5с хойшлуулах"
+                    >
+                      +0.5
+                    </button>
+                  </div>
+
+                  <div className="mn-sub-cust-actions">
+                    {sourceCues.length > 0 && (
+                      <button
+                        type="button"
+                        className={`mn-sub-chip${dualSubEnabled ? " active" : ""}`}
+                        onClick={() => {
+                          setDualSubEnabled((v) => {
+                            const next = !v;
+                            storage.set("dualSubEnabled", next);
+                            return next;
+                          });
+                        }}
+                        title="Хос хадмал (MN + Эх хэл)"
+                      >
+                        Хос хэл
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="mn-sub-chip"
+                      onClick={resetSubPrefs}
+                      title="Хадмалын загварыг анхны байдалд оруулах"
+                    >
+                      ↺ Анхдагч
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mn-sub-hotkeys-hint">
+                  <span><kbd>C</kbd> CC</span>
+                  <span><kbd>G</kbd>/<kbd>H</kbd> ±0.1с</span>
+                  <span><kbd>R</kbd> Давтах</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+
+      {/* Clickable & Searchable Transcript Drawer */}
+      {transcriptOpen && (
+        <div
+          className={`mn-sub-transcript${dockedAbove ? " mn-sub-transcript--docked" : ""}`}
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-label="Хадмалын бичвэр"
+        >
+          <div className="mn-sub-sheet-handle" aria-hidden="true" />
+          <div className="mn-sub-transcript-head">
+            <span className="mn-sub-transcript-title">
+              ☰ Хадмалын бичвэр ({cues.length})
+            </span>
+            <button
+              type="button"
+              className="mn-sub-tool-btn"
+              onClick={() => setTranscriptOpen(false)}
+              title="Хаах"
+            >
+              ✕
+            </button>
+          </div>
+          <input
+            type="text"
+            className="mn-sub-transcript-search"
+            placeholder="🔍 Хадмалаас хайх..."
+            value={transcriptQuery}
+            onChange={(e) => setTranscriptQuery(e.target.value)}
+          />
+          <div className="mn-sub-transcript-list">
+            {filteredTranscript.length === 0 ? (
+              <div className="mn-sub-transcript-empty">
+                Тохирох мөр олдсонгүй
+              </div>
+            ) : (
+              filteredTranscript.map(({ cue, idx }) => {
+                const isCur = idx === activeTranscriptIdx;
+                return (
+                  <button
+                    key={`${cue.start}_${idx}`}
+                    ref={isCur ? transcriptActiveRef : null}
+                    type="button"
+                    className={`mn-sub-transcript-row${isCur ? " active" : ""}`}
+                    onClick={() => {
+                      seekPlayerTo(Math.max(0, cue.start - offsetSec));
+                      showHudToast(`▶ ${fmtClock(cue.start)}`);
+                    }}
+                  >
+                    <span className="mn-sub-transcript-time">
+                      {fmtClock(cue.start)}
+                    </span>
+                    <span className="mn-sub-transcript-text">{cue.text}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
       )}
+    </>
+  ) : null;
+
+  return (
+    <>
+      {hasSub && subEnabled && (
+        <style data-mn-native-cue="1">{nativeCueCss}</style>
+      )}
+
+      {hasSub && hudToast && (
+        <div className="mn-sub-hud-toast" role="status" aria-live="polite">
+          {hudToast}
+        </div>
+      )}
+
+      {dockedAbove && toolbarAndTranscriptNodes
+        ? createPortal(toolbarAndTranscriptNodes, toolbarPortalEl)
+        : toolbarAndTranscriptNodes}
 
       {/* Mongolian Pause Card (covers VidRift's English pause card while passing clicks through) */}
       {canShowPauseCard && (
@@ -1118,14 +1755,12 @@ export default function MongolSubtitleOverlay({
           className={`mn-pause-overlay${isNativeVideoOverlay ? " mn-pause-overlay--native" : ""}`}
         >
           <div className="mn-pause-status">
-            <span style={{ color: "var(--red)" }}>ТҮР ЗОГСООСОН</span>
+            <span className="mn-pause-live-pill">
+              <span className="mn-pause-dot" aria-hidden="true" />
+              ТҮР ЗОГСООСОН
+            </span>
             {episodeLabel && (
-              <>
-                <span style={{ color: "rgba(255,255,255,0.35)" }}>—</span>
-                <span style={{ color: "rgba(255,255,255,0.75)" }}>
-                  {episodeLabel}
-                </span>
-              </>
+              <span className="mn-pause-ep-pill">{episodeLabel}</span>
             )}
           </div>
 
@@ -1151,7 +1786,7 @@ export default function MongolSubtitleOverlay({
         </div>
       )}
 
-      {/* Top-of-screen Subtitle Slot (2nd simultaneous / split speaker) */}
+      {/* Top-of-screen Subtitle Slot (2nd simultaneous / split speaker / ASS {\an8}) */}
       {topItems.length > 0 && (
         <div
           className={`mn-sub-top-container${isPlayerControlsHidden ? " mn-sub-top-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-top-container--native" : ""}`}
@@ -1159,9 +1794,10 @@ export default function MongolSubtitleOverlay({
           {topItems.map((item) => (
             <div
               key={item.id}
-              className={`mn-sub-pill mn-sub-pill--dialogue mn-sub-pill--top mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}`}
+              className={`mn-sub-pill mn-sub-pill--dialogue mn-sub-pill--top mn-sub--${subPrefs.fontSize} mn-sub-bg--${legacyBgClass} mn-sub-edge--${subPrefs.edgeStyle}`}
+              style={pillStyle}
             >
-              {item.text}
+              <RichSubtitleText item={item} />
               {item.secondaryText && (
                 <div className="mn-sub-secondary">{item.secondaryText}</div>
               )}
@@ -1174,13 +1810,15 @@ export default function MongolSubtitleOverlay({
       {bottomItems.length > 0 && (
         <div
           className={`mn-sub-container${topItems.length > 0 || bottomItems.length > 1 ? " mn-sub-container--multi" : ""}${isPlayerControlsHidden ? " mn-sub-container--controls-hidden" : ""}${isNativeVideoOverlay ? " mn-sub-container--native" : ""}`}
+          style={bottomContainerStyle}
         >
           {bottomItems.map((item, idx) => (
             <div
               key={item.id}
-              className={`mn-sub-pill mn-sub--${subFontSize} mn-sub-bg--${subBgStyle}${topItems.length > 0 || bottomItems.length > 1 ? ` mn-sub-pill--dialogue mn-sub-pill--speaker-${topItems.length > 0 ? 2 : (idx % 2) + 1}` : ""}`}
+              className={`mn-sub-pill mn-sub--${subPrefs.fontSize} mn-sub-bg--${legacyBgClass} mn-sub-edge--${subPrefs.edgeStyle}${topItems.length > 0 || bottomItems.length > 1 ? ` mn-sub-pill--dialogue mn-sub-pill--speaker-${topItems.length > 0 ? 2 : (idx % 2) + 1}` : ""}`}
+              style={pillStyle}
             >
-              {item.text}
+              <RichSubtitleText item={item} />
               {item.secondaryText && (
                 <div className="mn-sub-secondary">{item.secondaryText}</div>
               )}

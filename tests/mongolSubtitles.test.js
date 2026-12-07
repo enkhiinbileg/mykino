@@ -19,6 +19,8 @@ import {
   shiftSrtBlocksTimestamps,
   replaceTextInSrtBlocks,
   parseSrtToCues,
+  readSrtFileText,
+  uploadMongolSrtText,
   normalizeDialogueText,
   splitCueToSpeakerTurns,
   getActiveSubtitleCues,
@@ -1694,5 +1696,29 @@ describe("Two-speaker dialogue stacking & simultaneous cues", () => {
       localStorage.removeItem(`mongolSrt_${subKey}`);
       vi.useRealTimers();
     }
+  });
+
+  it("decodes UTF-16 LE BOM edited SRT files and validates SRT timestamps on upload", async () => {
+    const sample = "1\r\n00:00:01,000 --> 00:00:03,000\r\nЗассан хадмал\r\n";
+    // Encode sample as UTF-16 LE with BOM (FF FE) as Windows Notepad often produces
+    const buf = new ArrayBuffer(2 + sample.length * 2);
+    const view = new Uint8Array(buf);
+    view[0] = 0xff;
+    view[1] = 0xfe;
+    for (let i = 0; i < sample.length; i++) {
+      const code = sample.charCodeAt(i);
+      view[2 + i * 2] = code & 0xff;
+      view[2 + i * 2 + 1] = (code >> 8) & 0xff;
+    }
+    const fakeFile = { arrayBuffer: async () => buf };
+    const decoded = await readSrtFileText(fakeFile);
+    expect(decoded).toContain("00:00:01,000 --> 00:00:03,000");
+    expect(decoded).toContain("Зассан хадмал");
+    expect(decoded).not.toContain("\u0000");
+    expect(parseSrtToCues(decoded)).toHaveLength(1);
+
+    await expect(
+      uploadMongolSrtText({ key: "tv_999_s1e1", srtContent: "Invalid text without arrows" }),
+    ).rejects.toThrow(/-->/);
   });
 });

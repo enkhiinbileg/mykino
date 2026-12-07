@@ -1,4 +1,118 @@
+const crypto = require("crypto");
 const { createClient } = require("@supabase/supabase-js");
+
+function isAssText(raw = "") {
+  const s = String(raw || "");
+  return /\[Events\]/i.test(s) && /^Dialogue:\s*/im.test(s) && !s.includes("-->");
+}
+
+function formatServerSrtTs(sec) {
+  const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalS = Math.floor(totalMs / 1000);
+  const s = totalS % 60;
+  const totalM = Math.floor(totalS / 60);
+  const m = totalM % 60;
+  const h = Math.floor(totalM / 60);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)},${String(ms).padStart(3, "0")}`;
+}
+
+function parseServerAssTs(raw = "") {
+  const m = String(raw || "")
+    .trim()
+    .match(/^(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})$/);
+  if (!m) return 0;
+  const frac =
+    m[4].length === 2
+      ? Number(m[4]) / 100
+      : m[4].length === 1
+        ? Number(m[4]) / 10
+        : Number(m[4]) / 1000;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + frac;
+}
+
+function convertAssToSrtServer(assText = "") {
+  const lines = String(assText || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n");
+  let inEvents = false;
+  let cols = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"];
+  const cues = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^\[Events\]/i.test(line)) {
+      inEvents = true;
+      continue;
+    }
+    if (/^\[[^\]]+\]$/.test(line)) {
+      inEvents = false;
+      continue;
+    }
+    if (!inEvents) continue;
+    if (/^Format:/i.test(line)) {
+      cols = line.slice(7).split(",").map((c) => c.trim().toLowerCase());
+      continue;
+    }
+    if (!/^Dialogue:/i.test(line)) continue;
+    const body = line.slice(9).trim();
+    const textCol = Math.max(cols.indexOf("text"), cols.length - 1);
+    const parts = [];
+    let cursor = 0;
+    for (let i = 0; i < textCol; i++) {
+      const comma = body.indexOf(",", cursor);
+      if (comma === -1) break;
+      parts.push(body.slice(cursor, comma).trim());
+      cursor = comma + 1;
+    }
+    parts.push(body.slice(cursor));
+    const startSec = parseServerAssTs(parts[Math.max(0, cols.indexOf("start"))] || parts[1]);
+    const endSec = parseServerAssTs(parts[Math.max(1, cols.indexOf("end"))] || parts[2]);
+    let text = String(parts[parts.length - 1] || "");
+    if (/\{\\[^}]*\\?p[1-9]\b[^}]*\}/i.test(text)) continue;
+    const isTop = /\{\\[^}]*\\?an[789]\b[^}]*\}/i.test(text);
+    text = text
+      .replace(/\\N|\\n/g, "\n")
+      .replace(/\\h/g, " ")
+      .replace(/\{\\i1\}/gi, "<i>")
+      .replace(/\{\\i0\}/gi, "</i>")
+      .replace(/\{\\b1\}/gi, "<b>")
+      .replace(/\{\\b0\}/gi, "</b>")
+      .replace(/\{\\u1\}/gi, "<u>")
+      .replace(/\{\\u0\}/gi, "</u>")
+      .replace(/\{\\[^}]+\}/g, "")
+      .trim();
+    if (!text || endSec < startSec) continue;
+    cues.push({
+      startSec,
+      endSec,
+      text: isTop ? `{\\an8}${text}` : text,
+    });
+  }
+  cues.sort((a, b) => a.startSec - b.startSec);
+  return cues
+    .map(
+      (c, i) =>
+        `${i + 1}\n${formatServerSrtTs(c.startSec)} --> ${formatServerSrtTs(c.endSec)}\n${c.text}`,
+    )
+    .join("\n\n");
+}
+
+function sanitizeVttInlineMarkup(raw = "") {
+  return String(raw || "")
+    .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/\{\\i1\}/gi, "<i>")
+    .replace(/\{\\i0\}/gi, "</i>")
+    .replace(/\{\\b1\}/gi, "<b>")
+    .replace(/\{\\b0\}/gi, "</b>")
+    .replace(/\{\\u1\}/gi, "<u>")
+    .replace(/\{\\u0\}/gi, "</u>")
+    .replace(/\{\\[^}]+\}/g, "")
+    .replace(/<(?!\/?(?:i|b|u)\b)[^>]+>/gi, "");
+}
 
 const VTT_DIALOGUE_START_RE = /^[-–—](?![-–—])\s*\S/;
 const VTT_DIALOGUE_SLASH_RE =
@@ -129,7 +243,10 @@ function normalizeVttDialogueText(rawText = "") {
 }
 
 function convertSrtToWebVtt(rawText = "") {
-  const clean = String(rawText || "")
+  const sourceText = isAssText(rawText)
+    ? convertAssToSrtServer(rawText)
+    : rawText;
+  const clean = String(sourceText || "")
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -152,9 +269,7 @@ function convertSrtToWebVtt(rawText = "") {
     .replace(
       /(^|\n)(\d):(\d{2}:\d{2}\.\d{3})\s*-->\s*(\d):(\d{2}:\d{2}\.\d{3})/g,
       "$10$2:$3 --> 0$4:$5",
-    )
-    // Strip ASS/SSA inline formatting tags like {\an8}
-    .replace(/\{\\[^}]+\}/g, "");
+    );
 
   const rawBlocks = normalized.split(/\n\s*\n/);
   const outBlocks = [];
@@ -173,7 +288,10 @@ function convertSrtToWebVtt(rawText = "") {
     const [startRaw, endRaw] = timeLine.split("-->");
     const startSec = parseVttTimestampSec(startRaw);
     const endSec = parseVttTimestampSec(String(endRaw || "").trim().split(/\s+/)[0]);
-    const turns = splitVttSpeakerTurns(lines.slice(timeIdx + 1).join("\n"));
+    const rawCueBody = lines.slice(timeIdx + 1).join("\n");
+    const hasExplicitTopAlign = /\{\\[^}]*\\?an[789]\b[^}]*\}/i.test(rawCueBody);
+    const sanitizedBody = sanitizeVttInlineMarkup(rawCueBody);
+    const turns = splitVttSpeakerTurns(sanitizedBody);
 
     if (turns.length === 0) {
       outBlocks.push(lines.slice(0, timeIdx + 1).join("\n"));
@@ -211,8 +329,8 @@ function convertSrtToWebVtt(rawText = "") {
     const overlapsActiveBottom =
       activeBottom && activeBottom.endSec - startSec > 0.08;
 
-    let placeOnTop = false;
-    if (overlapsActiveBottom) {
+    let placeOnTop = hasExplicitTopAlign;
+    if (!placeOnTop && overlapsActiveBottom) {
       const prevIsCaption = isTopVttCaptionText(activeBottom.text);
       const prevLen = activeBottom.text.replace(/\s+/g, " ").trim().length;
       const curLen = cueText.replace(/\s+/g, " ").trim().length;
@@ -322,9 +440,24 @@ async function handleSubtitleVtt(req, res, envSource = process.env) {
       } catch {}
     }
 
+    const hasVersionParam = Boolean(
+      req.query?.v || parsedUrl.searchParams.get("v"),
+    );
     const vtt = convertSrtToWebVtt(rawSrt);
+    const etag = `W/"${crypto.createHash("sha1").update(vtt).digest("hex").slice(0, 16)}"`;
     res.setHeader("Content-Type", "text/vtt; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=300");
+    res.setHeader("ETag", etag);
+    res.setHeader("Access-Control-Expose-Headers", "ETag");
+    res.setHeader(
+      "Cache-Control",
+      hasVersionParam
+        ? "public, max-age=300, stale-while-revalidate=600"
+        : "public, max-age=0, must-revalidate, stale-while-revalidate=300",
+    );
+    const ifNoneMatch = String(req.headers?.["if-none-match"] || "").trim();
+    if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
+      return res.status(304).end();
+    }
     return res.status(200).end(vtt);
   } catch {
     res.setHeader("Content-Type", "text/vtt; charset=utf-8");

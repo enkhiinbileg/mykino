@@ -1,5 +1,11 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import Hls from "hls.js";
+import {
+  getMongolSubtitleEntry,
+  loadMongolSubtitleCues,
+  getActiveSubtitleCues,
+} from "../utils/mongolSubtitles";
+import { storage } from "../utils/storage";
 import {
   getFullscreenElement,
   toggleContainerFullscreen,
@@ -12,6 +18,7 @@ import {
   PlayIcon,
   PauseIcon,
   VolumeOnIcon,
+  VolumeLowIcon,
   VolumeMuteIcon,
   SkipBack10Icon,
   SkipForward10Icon,
@@ -118,24 +125,82 @@ export default function NativeHlsPlayer({
   const subEnabledRef = useRef(subEnabled);
   subEnabledRef.current = subEnabled;
 
+  const [subVersion, setSubVersion] = useState(
+    () => (subKey ? getMongolSubtitleEntry(subKey)?.updatedAt || 0 : 0),
+  );
+
+  useEffect(() => {
+    const syncVer = () => {
+      setSubVersion(subKey ? getMongolSubtitleEntry(subKey)?.updatedAt || 0 : 0);
+    };
+    syncVer();
+    if (typeof window !== "undefined") {
+      window.addEventListener("streambert:mongol-subs-changed", syncVer);
+      return () =>
+        window.removeEventListener("streambert:mongol-subs-changed", syncVer);
+    }
+    return undefined;
+  }, [subKey]);
+
   const nativeVttUrl =
     subKey && subEnabled
-      ? `/api/subtitles/vtt?key=${encodeURIComponent(subKey)}`
+      ? `/api/subtitles/vtt?key=${encodeURIComponent(subKey)}${subVersion ? `&v=${subVersion}` : ""}`
       : "";
 
   const [paused, setPaused] = useState(true);
+  const [buffering, setBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedPct, setBufferedPct] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(() => {
+    const raw = storage.get("playerVolume");
+    if (raw === null || raw === undefined || raw === "") return 1;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 1;
+  });
+  const [muted, setMuted] = useState(() => Boolean(storage.get("playerMuted")));
   const [playbackRate, setPlaybackRate] = useState(1);
   const [levels, setLevels] = useState([]);
   const [currentLevel, setCurrentLevel] = useState(-1); // -1 = Auto
   const [uiVisible, setUiVisible] = useState(true);
-  const [seekBadge, setSeekBadge] = useState(null); // { label: "-10с" | "+10с", side: "left" | "right" | "center" }
+  const [seekBadge, setSeekBadge] = useState(null); // { label: "-10с" | "+10с" | "🔊 80%", side: "left" | "right" | "center" }
   const [streamError, setStreamError] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showRemaining, setShowRemaining] = useState(false);
+  const [openMenu, setOpenMenu] = useState(null); // null | "speed" | "quality"
+  const [hoverScrub, setHoverScrub] = useState(null); // { pct: 0..100, sec: number }
+  const [previewCues, setPreviewCues] = useState([]);
+  const lastNonZeroVolRef = useRef(volume > 0 ? volume : 0.8);
+  const controlsHoverRef = useRef(false);
+  const openMenuRef = useRef(openMenu);
+  openMenuRef.current = openMenu;
+
+  // Load subtitle cues for timeline hover-scrub dialogue previews
+  useEffect(() => {
+    let cancelled = false;
+    if (!subKey) {
+      setPreviewCues([]);
+      return undefined;
+    }
+    loadMongolSubtitleCues(subKey)
+      .then((parsed) => {
+        if (!cancelled) setPreviewCues(Array.isArray(parsed) ? parsed : []);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewCues([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subKey, subVersion]);
+
+  // Apply persisted volume/mute to video element
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.volume = Math.max(0, Math.min(1, volume));
+    v.muted = Boolean(muted);
+  }, [src, volume, muted]);
 
   const syncVideoTextTracks = useCallback(() => {
     const video = videoRef.current;
@@ -218,10 +283,21 @@ export default function NativeHlsPlayer({
     setUiVisible(true);
     if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
     hideUiTimerRef.current = setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused) {
+      if (
+        videoRef.current &&
+        !videoRef.current.paused &&
+        !controlsHoverRef.current &&
+        !openMenuRef.current
+      ) {
         setUiVisible(false);
       }
     }, 3200);
+  }, []);
+
+  const flashHudBadge = useCallback((label, side = "center", durationMs = 750) => {
+    setSeekBadge({ label, side });
+    if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
+    seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), durationMs);
   }, []);
 
   const updateBuffered = useCallback((v) => {
@@ -444,13 +520,63 @@ export default function NativeHlsPlayer({
     };
   }, []);
 
-  const togglePlay = useCallback(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
-    revealUi();
-  }, [revealUi]);
+  const togglePlay = useCallback(
+    ({ showBadge = false } = {}) => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.paused) {
+        v.play().catch(() => {});
+        if (showBadge) flashHudBadge("▶ Тоглуулж байна", "center", 600);
+      } else {
+        v.pause();
+        if (showBadge) flashHudBadge("⏸ Түр зогсоов", "center", 600);
+      }
+      revealUi();
+    },
+    [revealUi, flashHudBadge],
+  );
+
+  const applyVolume = useCallback(
+    (nextVol, { showBadge = false } = {}) => {
+      const clamped = Math.max(0, Math.min(1, Math.round(nextVol * 100) / 100));
+      setVolume(clamped);
+      const nextMuted = clamped === 0;
+      setMuted(nextMuted);
+      if (clamped > 0) lastNonZeroVolRef.current = clamped;
+      storage.set("playerVolume", clamped);
+      storage.set("playerMuted", nextMuted);
+      if (videoRef.current) {
+        videoRef.current.volume = clamped;
+        videoRef.current.muted = nextMuted;
+      }
+      if (showBadge) {
+        flashHudBadge(
+          nextMuted ? "🔇 Дуу хаалаа" : `🔊 ${Math.round(clamped * 100)}%`,
+          "center",
+          750,
+        );
+      }
+      revealUi();
+    },
+    [flashHudBadge, revealUi],
+  );
+
+  const toggleMute = useCallback(
+    ({ showBadge = false } = {}) => {
+      if (muted || volume === 0) {
+        const restore = Math.max(0.2, lastNonZeroVolRef.current || 1);
+        applyVolume(restore, { showBadge });
+      } else {
+        lastNonZeroVolRef.current = volume;
+        setMuted(true);
+        storage.set("playerMuted", true);
+        if (videoRef.current) videoRef.current.muted = true;
+        if (showBadge) flashHudBadge("🔇 Дуу хаалаа", "center", 750);
+        revealUi();
+      }
+    },
+    [muted, volume, applyVolume, flashHudBadge, revealUi],
+  );
 
   const seekBy = useCallback(
     (delta) => {
@@ -462,16 +588,78 @@ export default function NativeHlsPlayer({
       syncOverlay(v);
       emitProgress(next, v.duration, { force: true });
       const side = delta < 0 ? "left" : "right";
-      setSeekBadge({
-        label: delta > 0 ? `+${delta}с` : `${delta}с`,
-        side,
-      });
-      if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
-      seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), 650);
+      flashHudBadge(delta > 0 ? `+${delta}с` : `${delta}с`, side, 650);
       revealUi();
     },
-    [revealUi, syncOverlay, emitProgress],
+    [revealUi, syncOverlay, emitProgress, flashHudBadge],
   );
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!playerWrapRef) return;
+    toggleContainerFullscreen({
+      wrapEl: playerWrapRef.current,
+      videoEl: videoRef.current,
+      isCssFullscreen:
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-player-fullscreen") === "1",
+      setCssFullscreen: setPlayerFullscreen,
+      onBeforeNativeVideoFullscreen: () => {
+        nativeVideoFsRef.current = true;
+        syncVideoTextTracks();
+      },
+    });
+    revealUi();
+  }, [playerWrapRef, setPlayerFullscreen, syncVideoTextTracks, revealUi]);
+
+  // Cinema keyboard shortcuts: Space/K (play/pause), ←/→ (±5s), J/L (±10s), ↑/↓ (volume), M (mute), F (fullscreen)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = String(e.target?.tagName || "").toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        e.target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = String(e.key || "");
+      const lower = key.toLowerCase();
+      if (key === " " || lower === "k") {
+        e.preventDefault();
+        togglePlay({ showBadge: true });
+      } else if (key === "ArrowLeft") {
+        e.preventDefault();
+        seekBy(-5);
+      } else if (key === "ArrowRight") {
+        e.preventDefault();
+        seekBy(5);
+      } else if (lower === "j") {
+        e.preventDefault();
+        seekBy(-10);
+      } else if (lower === "l") {
+        e.preventDefault();
+        seekBy(10);
+      } else if (key === "ArrowUp") {
+        e.preventDefault();
+        applyVolume((muted ? 0 : volume) + 0.1, { showBadge: true });
+      } else if (key === "ArrowDown") {
+        e.preventDefault();
+        applyVolume((muted ? 0 : volume) - 0.1, { showBadge: true });
+      } else if (lower === "m") {
+        e.preventDefault();
+        toggleMute({ showBadge: true });
+      } else if (lower === "f") {
+        e.preventDefault();
+        handleToggleFullscreen();
+      } else if (key === "Escape" && openMenuRef.current) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [togglePlay, seekBy, applyVolume, toggleMute, handleToggleFullscreen, muted, volume]);
 
   const handleSurfaceClick = (e) => {
     const now = Date.now();
@@ -516,14 +704,15 @@ export default function NativeHlsPlayer({
     if (hlsRef.current) {
       hlsRef.current.currentLevel = idx;
     }
+    setOpenMenu(null);
     revealUi();
   };
 
-  const handleRateChange = () => {
-    const rates = [0.75, 1, 1.25, 1.5, 2];
-    const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
-    setPlaybackRate(next);
-    if (videoRef.current) videoRef.current.playbackRate = next;
+  const handleSelectRate = (rate) => {
+    setPlaybackRate(rate);
+    if (videoRef.current) videoRef.current.playbackRate = rate;
+    setOpenMenu(null);
+    flashHudBadge(`${rate}x хурд`, "center", 650);
     revealUi();
   };
 
@@ -540,13 +729,34 @@ export default function NativeHlsPlayer({
     revealUi();
   };
 
-  const hudVisible = uiVisible || paused;
+  const handleProgressHover = (e) => {
+    if (!duration || duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    setHoverScrub({ pct: rel * 100, sec: rel * duration });
+  };
+
+  const hoverCueText = useMemo(() => {
+    if (!hoverScrub || previewCues.length === 0) return "";
+    const active = getActiveSubtitleCues(previewCues, hoverScrub.sec);
+    if (active.length === 0) return "";
+    const raw = active[0].text.replace(/\s+/g, " ").trim();
+    return raw.length > 54 ? `${raw.slice(0, 52)}…` : raw;
+  }, [hoverScrub, previewCues]);
+
+  const activeQualityLabel = useMemo(() => {
+    if (currentLevel === -1) return "Авто";
+    return levels.find((l) => l.idx === currentLevel)?.label || "Авто";
+  }, [levels, currentLevel]);
+
+  const hudVisible = uiVisible || paused || Boolean(openMenu);
   const progressPct =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const remainingSec = Math.max(0, (duration || 0) - (currentTime || 0));
 
   return (
     <div
-      className={`native-hls-player${hudVisible ? " hud-visible" : ""}${paused ? " is-paused" : ""}`}
+      className={`native-hls-player${hudVisible ? " hud-visible" : " native-hls-player--idle"}${paused ? " is-paused" : ""}`}
       onMouseMove={() => {
         if (!touchActiveRef.current) revealUi();
       }}
@@ -560,7 +770,21 @@ export default function NativeHlsPlayer({
         poster={poster || undefined}
         playsInline
         preload="auto"
-        onClick={handleSurfaceClick}
+        onClick={(e) => {
+          if (openMenu) {
+            setOpenMenu(null);
+            return;
+          }
+          handleSurfaceClick(e);
+        }}
+        onDoubleClick={() => {
+          if (!isTouchMobileDevice()) {
+            handleToggleFullscreen();
+          }
+        }}
+        onWaiting={() => setBuffering(true)}
+        onPlaying={() => setBuffering(false)}
+        onCanPlay={() => setBuffering(false)}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
@@ -572,14 +796,19 @@ export default function NativeHlsPlayer({
         onProgress={(e) => updateBuffered(e.currentTarget)}
         onPlay={(e) => {
           setPaused(false);
+          setBuffering(false);
           syncOverlay(e.currentTarget);
           revealUi();
         }}
-        onSeeked={(e) => syncOverlay(e.currentTarget)}
+        onSeeked={(e) => {
+          setBuffering(false);
+          syncOverlay(e.currentTarget);
+        }}
         onRateChange={(e) => syncOverlay(e.currentTarget)}
         onPause={(e) => {
           const v = e.currentTarget;
           setPaused(true);
+          setBuffering(false);
           syncOverlay(v);
           setUiVisible(true);
           if (metadataReadyRef.current && Number.isFinite(v.duration) && v.duration > 0) {
@@ -609,12 +838,14 @@ export default function NativeHlsPlayer({
         }}
         onEnded={(e) => {
           setPaused(true);
+          setBuffering(false);
           syncOverlay(e.currentTarget);
           onEnded?.();
         }}
       >
         {nativeVttUrl && (
           <track
+            key={`${subKey}_${subVersion}`}
             ref={mnTrackRef}
             kind="subtitles"
             srcLang="mn"
@@ -627,6 +858,10 @@ export default function NativeHlsPlayer({
 
       <div className={`native-hls-top-scrim${hudVisible ? " visible" : ""}`} />
 
+      {buffering && !paused && !streamError && (
+        <div className="native-hls-spinner" aria-label="Ачааллаж байна" />
+      )}
+
       {!streamError && (
         <div
           className={`native-hls-center-controls${hudVisible ? " visible" : ""}`}
@@ -636,7 +871,7 @@ export default function NativeHlsPlayer({
             type="button"
             className="native-hls-center-btn native-hls-center-btn--skip"
             onClick={() => seekBy(-10)}
-            title="-10 секунд"
+            title="-10 секунд (J)"
             aria-label="10 секунд ухраах"
           >
             <SkipBack10Icon size={24} />
@@ -644,8 +879,8 @@ export default function NativeHlsPlayer({
           <button
             type="button"
             className="native-hls-center-btn native-hls-center-btn--play"
-            onClick={togglePlay}
-            title={paused ? "Тоглуулах" : "Түр зогсоох"}
+            onClick={() => togglePlay()}
+            title={paused ? "Тоглуулах (Space)" : "Түр зогсоох (Space)"}
             aria-label={paused ? "Тоглуулах" : "Түр зогсоох"}
           >
             {paused ? <PlayIcon /> : <PauseIcon size={26} />}
@@ -654,7 +889,7 @@ export default function NativeHlsPlayer({
             type="button"
             className="native-hls-center-btn native-hls-center-btn--skip"
             onClick={() => seekBy(10)}
-            title="+10 секунд"
+            title="+10 секунд (L)"
             aria-label="10 секунд урагшлуулах"
           >
             <SkipForward10Icon size={24} />
@@ -686,16 +921,61 @@ export default function NativeHlsPlayer({
         </div>
       )}
 
+      {openMenu && (
+        <div
+          className="native-hls-sheet-backdrop"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenMenu(null);
+          }}
+          aria-hidden="true"
+        />
+      )}
+
       <div
-        className={`native-hls-controls${hudVisible ? " visible" : ""}`}
+        className={`native-hls-controls${hudVisible ? " visible" : ""}${openMenu ? " menu-open" : ""}`}
         onClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => {
+          controlsHoverRef.current = true;
+          revealUi();
+        }}
+        onMouseLeave={() => {
+          controlsHoverRef.current = false;
+          setHoverScrub(null);
+          revealUi();
+        }}
       >
-        <div className="native-hls-progress-wrap">
+        <div
+          className="native-hls-progress-wrap"
+          onMouseMove={handleProgressHover}
+          onMouseLeave={() => setHoverScrub(null)}
+        >
+          {hoverScrub && duration > 0 && (
+            <div
+              className="native-hls-scrub-tip"
+              style={{
+                left: `${Math.max(7, Math.min(93, hoverScrub.pct))}%`,
+              }}
+            >
+              {hoverCueText && (
+                <div className="native-hls-scrub-cue">{hoverCueText}</div>
+              )}
+              <span className="native-hls-scrub-time">
+                {fmtDuration(hoverScrub.sec)}
+              </span>
+            </div>
+          )}
           <div className="native-hls-track">
             <div
               className="native-hls-buffered"
               style={{ width: `${bufferedPct}%` }}
             />
+            {hoverScrub && (
+              <div
+                className="native-hls-hover-fill"
+                style={{ width: `${hoverScrub.pct}%` }}
+              />
+            )}
             <div
               className="native-hls-fill"
               style={{ width: `${progressPct}%` }}
@@ -727,81 +1007,150 @@ export default function NativeHlsPlayer({
             <button
               type="button"
               className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
-              onClick={togglePlay}
-              title={paused ? "Тоглуулах" : "Түр зогсоох"}
+              onClick={() => togglePlay()}
+              title={paused ? "Тоглуулах (Space)" : "Түр зогсоох (Space)"}
               aria-label={paused ? "Тоглуулах" : "Түр зогсоох"}
             >
-              {paused ? <PlayIcon /> : <PauseIcon size={16} />}
+              {paused ? <PlayIcon /> : <PauseIcon size={17} />}
             </button>
             <button
               type="button"
               className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
               onClick={() => seekBy(-10)}
-              title="-10 секунд"
+              title="-10 секунд (J)"
               aria-label="10 секунд ухраах"
             >
-              <SkipBack10Icon size={17} />
+              <SkipBack10Icon size={18} />
             </button>
             <button
               type="button"
               className="native-hls-btn native-hls-btn--icon native-hls-desktop-only"
               onClick={() => seekBy(10)}
-              title="+10 секунд"
+              title="+10 секунд (L)"
               aria-label="10 секунд урагшлуулах"
             >
-              <SkipForward10Icon size={17} />
+              <SkipForward10Icon size={18} />
             </button>
+
+            <div className="native-hls-volume-wrap">
+              <button
+                type="button"
+                className="native-hls-btn native-hls-btn--icon"
+                onClick={() => toggleMute()}
+                title={muted || volume === 0 ? "Дуу нээх (M)" : "Дуу хаах (M)"}
+                aria-label={muted || volume === 0 ? "Дуу нээх" : "Дуу хаах"}
+              >
+                {muted || volume === 0 ? (
+                  <VolumeMuteIcon size={18} />
+                ) : volume < 0.5 ? (
+                  <VolumeLowIcon size={18} />
+                ) : (
+                  <VolumeOnIcon size={18} />
+                )}
+              </button>
+              <div className="native-hls-volume-slider-box">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => applyVolume(Number(e.target.value))}
+                  className="native-hls-volume-slider"
+                  aria-label="Дууны түвшин"
+                />
+              </div>
+            </div>
+
             <button
               type="button"
-              className="native-hls-btn native-hls-btn--icon"
-              onClick={() => {
-                const nextMuted = !muted;
-                setMuted(nextMuted);
-                if (videoRef.current) videoRef.current.muted = nextMuted;
-                revealUi();
-              }}
-              title={muted ? "Дуу нээх" : "Дуу хаах"}
-              aria-label={muted ? "Дуу нээх" : "Дуу хаах"}
+              className="native-hls-time native-hls-time-btn"
+              onClick={() => setShowRemaining((v) => !v)}
+              title="Үлдсэн хугацаа харах"
             >
-              {muted || volume === 0 ? (
-                <VolumeMuteIcon size={17} />
-              ) : (
-                <VolumeOnIcon size={17} />
-              )}
-            </button>
-            <span className="native-hls-time">
               <span className="native-hls-time-cur">{fmtDuration(currentTime)}</span>
               <span className="native-hls-time-sep">/</span>
-              <span className="native-hls-time-dur">{fmtDuration(duration)}</span>
-            </span>
+              <span className="native-hls-time-dur">
+                {showRemaining ? `-${fmtDuration(remainingSec)}` : fmtDuration(duration)}
+              </span>
+            </button>
           </div>
 
           <div className="native-hls-right">
-            <button
-              type="button"
-              className="native-hls-btn native-hls-btn--pill"
-              onClick={handleRateChange}
-              title="Хурд өөрчлөх"
-              aria-label="Тоглуулах хурд"
-            >
-              {playbackRate}x
-            </button>
-            {levels.length > 0 && (
-              <select
-                className="native-hls-quality"
-                value={currentLevel}
-                onChange={(e) => handleQualityChange(Number(e.target.value))}
-                title="Дүрсний чанар"
-                aria-label="Дүрсний чанар"
+            <div className="native-hls-menu-anchor">
+              <button
+                type="button"
+                className={`native-hls-btn native-hls-btn--pill${openMenu === "speed" || playbackRate !== 1 ? " active" : ""}`}
+                onClick={() =>
+                  setOpenMenu((prev) => (prev === "speed" ? null : "speed"))
+                }
+                title="Тоглуулах хурд"
+                aria-label="Тоглуулах хурд"
+                aria-expanded={openMenu === "speed"}
               >
-                <option value={-1}>Авто</option>
-                {levels.map((l) => (
-                  <option key={l.idx} value={l.idx}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
+                {playbackRate}x
+              </button>
+              {openMenu === "speed" && (
+                <div className="native-hls-popover" role="menu" aria-label="Хурд сонгох">
+                  <div className="mn-sub-sheet-handle" aria-hidden="true" />
+                  <div className="native-hls-popover-title">Хурд</div>
+                  {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className={`native-hls-popover-item${playbackRate === r ? " active" : ""}`}
+                      onClick={() => handleSelectRate(r)}
+                    >
+                      <span>{r === 1 ? "1x (Энгийн)" : `${r}x`}</span>
+                      {playbackRate === r && <span className="native-hls-check">✓</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {levels.length > 0 && (
+              <div className="native-hls-menu-anchor">
+                <button
+                  type="button"
+                  className={`native-hls-btn native-hls-btn--pill${openMenu === "quality" ? " active" : ""}`}
+                  onClick={() =>
+                    setOpenMenu((prev) => (prev === "quality" ? null : "quality"))
+                  }
+                  title="Дүрсний чанар"
+                  aria-label="Дүрсний чанар"
+                  aria-expanded={openMenu === "quality"}
+                >
+                  {activeQualityLabel}
+                </button>
+                {openMenu === "quality" && (
+                  <div className="native-hls-popover" role="menu" aria-label="Чанар сонгох">
+                    <div className="mn-sub-sheet-handle" aria-hidden="true" />
+                    <div className="native-hls-popover-title">Дүрсний чанар</div>
+                    <button
+                      type="button"
+                      className={`native-hls-popover-item${currentLevel === -1 ? " active" : ""}`}
+                      onClick={() => handleQualityChange(-1)}
+                    >
+                      <span>Авто (HD)</span>
+                      {currentLevel === -1 && <span className="native-hls-check">✓</span>}
+                    </button>
+                    {levels.map((l) => (
+                      <button
+                        key={l.idx}
+                        type="button"
+                        className={`native-hls-popover-item${currentLevel === l.idx ? " active" : ""}`}
+                        onClick={() => handleQualityChange(l.idx)}
+                      >
+                        <span>{l.label}</span>
+                        {currentLevel === l.idx && <span className="native-hls-check">✓</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
+
             {typeof document !== "undefined" && document.pictureInPictureEnabled && (
               <button
                 type="button"
@@ -810,7 +1159,7 @@ export default function NativeHlsPlayer({
                 title="Жижиг цонх (PiP)"
                 aria-label="Жижиг цонх"
               >
-                <PipIcon size={16} />
+                <PipIcon size={17} />
               </button>
             )}
             {playerWrapRef &&
@@ -856,29 +1205,14 @@ export default function NativeHlsPlayer({
               <button
                 type="button"
                 className="native-hls-btn native-hls-btn--icon"
-                onClick={() =>
-                  toggleContainerFullscreen({
-                    wrapEl: playerWrapRef.current,
-                    videoEl: videoRef.current,
-                    isCssFullscreen:
-                      typeof document !== "undefined" &&
-                      document.documentElement.getAttribute(
-                        "data-player-fullscreen",
-                      ) === "1",
-                    setCssFullscreen: setPlayerFullscreen,
-                    onBeforeNativeVideoFullscreen: () => {
-                      nativeVideoFsRef.current = true;
-                      syncVideoTextTracks();
-                    },
-                  })
-                }
-                title={isFullscreen ? "Жижгэрүүлэх" : "Бүтэн дэлгэц"}
+                onClick={handleToggleFullscreen}
+                title={isFullscreen ? "Жижгэрүүлэх (F)" : "Бүтэн дэлгэц (F)"}
                 aria-label={isFullscreen ? "Бүтэн дэлгэцээс гарах" : "Бүтэн дэлгэц"}
               >
                 {isFullscreen ? (
-                  <FullscreenExitIcon size={17} />
+                  <FullscreenExitIcon size={18} />
                 ) : (
-                  <FullscreenEnterIcon size={17} />
+                  <FullscreenEnterIcon size={18} />
                 )}
               </button>
             )}
