@@ -1,17 +1,26 @@
 import { useState, useEffect, useCallback } from "react";
 import { getSupabase } from "../utils/supabase";
-import { adminReconcileQpayPayments } from "../utils/auth";
+import {
+  adminReconcileQpayPayments,
+  adminTestTelegramAlert,
+  checkQpayStatus,
+} from "../utils/auth";
 
 /**
- * Admin operations sub-panel for QPay Transactions & Reconciliation, Promo Codes, and User Broken-Link Reports.
+ * Admin operations sub-panel for QPay Transactions & Reconciliation, Telegram Alerts, Promo Codes, and User Reports.
  */
 export default function AdminOpsTab({ onToast }) {
   const [promos, setPromos] = useState([]);
   const [reports, setReports] = useState([]);
   const [qpayRows, setQpayRows] = useState([]);
   const [qpayFilter, setQpayFilter] = useState("all"); // "all" | "completed" | "pending" | "expired"
+  const [qpayQuery, setQpayQuery] = useState("");
   const [reconciling, setReconciling] = useState(false);
+  const [checkingRowId, setCheckingRowId] = useState(null);
   const [reconcileResult, setReconcileResult] = useState(null);
+  const [telegramConfigured, setTelegramConfigured] = useState(false);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [telegramResult, setTelegramResult] = useState(null);
   const [paymentStats, setPaymentStats] = useState({
     count: 0,
     totalAmount: 0,
@@ -104,6 +113,11 @@ export default function AdminOpsTab({ onToast }) {
 
   useEffect(() => {
     loadAll();
+    checkQpayStatus().then((st) => {
+      if (st && typeof st.telegramConfigured === "boolean") {
+        setTelegramConfigured(st.telegramConfigured);
+      }
+    });
   }, [loadAll]);
 
   const handleCreatePromo = async (e) => {
@@ -185,9 +199,56 @@ export default function AdminOpsTab({ onToast }) {
     }
   };
 
-  const filteredQpayRows = qpayRows.filter((row) =>
-    qpayFilter === "all" ? true : row.status === qpayFilter,
-  );
+  const handleCheckSingleQpay = async (row) => {
+    if (!row?.id || checkingRowId) return;
+    setCheckingRowId(row.id);
+    try {
+      const res = await adminReconcileQpayPayments({ paymentId: row.id });
+      if (!res?.ok) {
+        onToast?.(`⚠️ ${res?.error || "Шалгахад алдаа гарлаа."}`);
+        return;
+      }
+      if (res.fulfilled > 0) {
+        const msg = `🎉 ${row.profile?.full_name || row.profile?.email || "Хэрэглэгч"}-ийн ${Number(row.amount || 0).toLocaleString()}₮ төлбөр баталгаажиж эрх орлоо!`;
+        setReconcileResult({ ok: true, text: msg });
+        onToast?.(msg);
+        await loadAll();
+      } else {
+        onToast?.("ℹ️ Энэ нэхэмжлэх QPay дээр хараахан төлөгдөөгүй байна.");
+      }
+    } finally {
+      setCheckingRowId(null);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    if (testingTelegram) return;
+    setTestingTelegram(true);
+    setTelegramResult(null);
+    try {
+      const res = await adminTestTelegramAlert();
+      if (res?.ok) {
+        setTelegramConfigured(true);
+        const msg = "✓ Telegram тест мэдэгдэл амжилттай илгээгдлээ!";
+        setTelegramResult({ ok: true, text: msg });
+        onToast?.(msg);
+      } else {
+        const msg = res?.error || "Telegram мэдэгдэл илгээж чадсангүй.";
+        setTelegramResult({ ok: false, text: `⚠️ ${msg}` });
+        onToast?.(`⚠️ ${msg}`);
+      }
+    } finally {
+      setTestingTelegram(false);
+    }
+  };
+
+  const normalizedQ = qpayQuery.trim().toLowerCase();
+  const filteredQpayRows = qpayRows.filter((row) => {
+    if (qpayFilter !== "all" && row.status !== qpayFilter) return false;
+    if (!normalizedQ) return true;
+    const hay = `${row.profile?.full_name || ""} ${row.profile?.email || ""} ${row.profile?.unique_id || ""} ${row.transaction_id || ""} ${row.plan?.title || ""} ${row.plan_id || ""}`.toLowerCase();
+    return hay.includes(normalizedQ);
+  });
 
   if (loading) {
     return (
@@ -335,40 +396,59 @@ export default function AdminOpsTab({ onToast }) {
           </div>
         )}
 
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-          {[
-            { id: "all", label: `Бүгд (${qpayRows.length})` },
-            { id: "completed", label: `✓ Амжилттай (${paymentStats.count})` },
-            { id: "pending", label: `⏳ Хүлээгдэж буй (${paymentStats.pendingCount})` },
-            {
-              id: "expired",
-              label: `Хугацаа дууссан (${qpayRows.filter((r) => r.status === "expired").length})`,
-            },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setQpayFilter(tab.id)}
-              style={{
-                padding: "4px 10px",
-                borderRadius: 999,
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: "pointer",
-                border:
-                  qpayFilter === tab.id
-                    ? "1px solid var(--gold)"
-                    : "1px solid var(--border)",
-                background:
-                  qpayFilter === tab.id
-                    ? "rgba(245, 197, 24, 0.14)"
-                    : "var(--surface2)",
-                color: qpayFilter === tab.id ? "var(--gold)" : "var(--text2)",
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
+            marginBottom: 10,
+          }}
+        >
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {[
+              { id: "all", label: `Бүгд (${qpayRows.length})` },
+              { id: "completed", label: `✓ Амжилттай (${paymentStats.count})` },
+              { id: "pending", label: `⏳ Хүлээгдэж буй (${paymentStats.pendingCount})` },
+              {
+                id: "expired",
+                label: `Хугацаа дууссан (${qpayRows.filter((r) => r.status === "expired").length})`,
+              },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setQpayFilter(tab.id)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  border:
+                    qpayFilter === tab.id
+                      ? "1px solid var(--gold)"
+                      : "1px solid var(--border)",
+                  background:
+                    qpayFilter === tab.id
+                      ? "rgba(245, 197, 24, 0.14)"
+                      : "var(--surface2)",
+                  color: qpayFilter === tab.id ? "var(--gold)" : "var(--text2)",
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="search"
+            className="kat-auth-input"
+            placeholder="🔍 И-мэйл, нэр, ID, KAT-... хайх"
+            value={qpayQuery}
+            onChange={(e) => setQpayQuery(e.target.value)}
+            style={{ width: 220, padding: "5px 10px", fontSize: 12 }}
+          />
         </div>
 
         {filteredQpayRows.length === 0 ? (
@@ -431,17 +511,113 @@ export default function AdminOpsTab({ onToast }) {
                       {row.transaction_id ? ` • ${row.transaction_id}` : ""}
                     </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <strong style={{ color: "var(--gold)", fontSize: 13 }}>
                       {Number(row.amount || 0).toLocaleString()}₮
                     </strong>
                     <span style={{ color: statusColor, fontWeight: 700, fontSize: 11.5 }}>
                       {statusText}
                     </span>
+                    {row.status === "pending" && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={checkingRowId === row.id || reconciling}
+                        onClick={() => handleCheckSingleQpay(row)}
+                        style={{ padding: "3px 8px", fontSize: 11 }}
+                      >
+                        {checkingRowId === row.id ? "…" : "🔄 Шалгах"}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
             })}
+          </div>
+        )}
+      </div>
+
+      {/* Telegram Admin Notification Status & Test */}
+      <div
+        style={{
+          background: "var(--surface)",
+          border: "1px solid var(--border)",
+          borderRadius: 10,
+          padding: 16,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 14,
+                fontWeight: 700,
+              }}
+            >
+              <span>📲 Telegram төлбөрийн мэдэгдэл</span>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: telegramConfigured
+                    ? "rgba(62, 207, 142, 0.16)"
+                    : "rgba(251, 191, 36, 0.15)",
+                  color: telegramConfigured ? "#6ee7b7" : "#fcd34d",
+                }}
+              >
+                {telegramConfigured ? "✓ Холбогдсон" : "Тохируулаагүй"}
+              </span>
+            </div>
+            <div style={{ fontSize: 11.5, color: "var(--text3)", marginTop: 4 }}>
+              QPay төлбөр ормогц болон алдаа гармагц админы Telegram руу шууд мэдэгдэнэ.
+              {!telegramConfigured && (
+                <>
+                  {" "}
+                  Идэвхжүүлэхдээ Vercel Environment Variables дээр{" "}
+                  <code>TELEGRAM_BOT_TOKEN</code> ба{" "}
+                  <code>TELEGRAM_ADMIN_CHAT_ID</code> нэмээд redeploy хийнэ үү.
+                </>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={testingTelegram}
+            onClick={handleTestTelegram}
+            style={{ padding: "7px 12px", fontSize: 12 }}
+          >
+            {testingTelegram ? "⏳ Илгээж байна…" : "📨 Тест мэдэгдэл илгээх"}
+          </button>
+        </div>
+        {telegramResult && (
+          <div
+            style={{
+              marginTop: 10,
+              padding: "7px 10px",
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 600,
+              background: telegramResult.ok
+                ? "rgba(62, 207, 142, 0.12)"
+                : "rgba(239, 68, 68, 0.14)",
+              color: telegramResult.ok ? "#6ee7b7" : "#fca5a5",
+            }}
+          >
+            {telegramResult.text}
           </div>
         )}
       </div>

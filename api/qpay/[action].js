@@ -4,6 +4,7 @@ const {
   handleQpayCheck,
   handleQpayCallback,
   handleQpayReconcileAll,
+  handleQpayTelegramTest,
 } = require("../_shared/qpay");
 
 function resolveAction(req) {
@@ -23,5 +24,6 @@ module.exports = async function handler(req, res) {
   if (action === "check") return handleQpayCheck(req, res);
   if (action === "callback") return handleQpayCallback(req, res);
   if (action === "reconcile") return handleQpayReconcileAll(req, res);
+  if (action === "telegram-test") return handleQpayTelegramTest(req, res);
   return res.status(404).json({ ok: false, error: "Unknown QPay endpoint" });
 };

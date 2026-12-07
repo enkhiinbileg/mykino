@@ -16,6 +16,7 @@ const {
   handleQpayCheck,
   handleQpayCallback,
   handleQpayReconcileAll,
+  handleQpayTelegramTest,
 } = requireCjs("./api/_shared/qpay.js");
 const {
   handleSubtitleVtt,
@@ -1092,6 +1093,9 @@ function qpayServerPlugin(env) {
       }
       if (urlPath === "/api/qpay/reconcile") {
         return handleQpayReconcileAll(adaptedReq, adaptedRes, mergedEnv);
+      }
+      if (urlPath === "/api/qpay/telegram-test") {
+        return handleQpayTelegramTest(adaptedReq, adaptedRes, mergedEnv);
       }
 
       return adaptedRes.status(404).json({ ok: false, error: "Not found" });

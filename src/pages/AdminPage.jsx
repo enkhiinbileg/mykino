@@ -839,7 +839,7 @@ export default function AdminPage({
                   label: `📜 Эрх олгосон түүх (${grantHistory.length})`,
                 },
                 { id: "bank", label: "🏦 Данс & Төлбөрийн тохиргоо" },
-                { id: "ops", label: "🎟 Промо, Мэдэгдэл & Орлого" },
+                { id: "ops", label: "💳 QPay, Промо & Мэдэгдэл" },
               ].map((tab) => {
                 const active = vipSubTab === tab.id;
                 return (

@@ -8,6 +8,9 @@ import {
 } from "react";
 import { getSupabase, getSupabaseAuthHeaders } from "./supabase";
 import { applyPromoToPlan } from "./qpayHelpers";
+import { setCurrentUserAnimeAccess } from "./adminCatalog";
+
+export const ANIME_ACCESS_CONFIG_KEY = "private_anime_access_v1";
 
 const AuthContext = createContext(null);
 
@@ -44,6 +47,115 @@ export function hasActiveSecretVip(profile, nowMs = Date.now()) {
   if (!profile?.is_secret_vip) return false;
   if (!profile.secret_vip_expiration) return true;
   return new Date(profile.secret_vip_expiration).getTime() > nowMs;
+}
+
+export function hasActiveAnimeAccess(profile, nowMs = Date.now()) {
+  if (!profile?.is_anime_vip) return false;
+  if (!profile.anime_vip_expiration) return true;
+  const expMs = new Date(profile.anime_vip_expiration).getTime();
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function isMissingAnimeColumnError(error) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const text = `${error.message || ""} ${error.details || ""} ${error.hint || ""}`;
+  if (
+    (code === "PGRST204" || code === "42703") &&
+    /is_anime_vip|anime_vip_expiration/i.test(text)
+  ) {
+    return true;
+  }
+  return (
+    /is_anime_vip|anime_vip_expiration/i.test(text) &&
+    /(column|schema cache|does not exist)/i.test(text)
+  );
+}
+
+export function mergeAnimeAccessIntoProfile(row, configMap = null) {
+  if (!row || !row.id) return row;
+  const hasNativeCol = Object.prototype.hasOwnProperty.call(row, "is_anime_vip");
+  const entry =
+    configMap && typeof configMap === "object" ? configMap[row.id] : null;
+  if (hasNativeCol) {
+    if (row.is_anime_vip) return row;
+    if (entry?.active) {
+      const exp = entry.expiration || null;
+      if (!exp || new Date(exp).getTime() > Date.now()) {
+        return {
+          ...row,
+          is_anime_vip: true,
+          anime_vip_expiration: exp,
+        };
+      }
+    }
+    return row;
+  }
+  if (entry?.active) {
+    return {
+      ...row,
+      is_anime_vip: true,
+      anime_vip_expiration: entry.expiration || null,
+    };
+  }
+  return {
+    ...row,
+    is_anime_vip: false,
+    anime_vip_expiration: null,
+  };
+}
+
+async function fetchAnimeAccessConfigMap(sb) {
+  if (!sb) return {};
+  try {
+    const { data, error } = await sb
+      .from("streambert_app_config")
+      .select("config_value")
+      .eq("config_key", ANIME_ACCESS_CONFIG_KEY)
+      .maybeSingle();
+    if (error || !data?.config_value || typeof data.config_value !== "object") {
+      return {};
+    }
+    return data.config_value;
+  } catch {
+    return {};
+  }
+}
+
+async function writeAnimeAccessConfigEntry(sb, userId, entryOrNull) {
+  if (!sb || !userId) return { ok: false, error: "Supabase холболт алга." };
+  try {
+    const existing = await fetchAnimeAccessConfigMap(sb);
+    const nextMap = { ...(existing || {}) };
+    if (entryOrNull && entryOrNull.active) {
+      nextMap[userId] = {
+        active: true,
+        expiration: entryOrNull.expiration || null,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(nextMap, userId)) {
+        return { ok: true };
+      }
+      delete nextMap[userId];
+    }
+    const { error } = await sb
+      .from("streambert_app_config")
+      .upsert(
+        {
+          config_key: ANIME_ACCESS_CONFIG_KEY,
+          config_value: nextMap,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "config_key" },
+      );
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Хадгалахад алдаа гарлаа." };
+  }
 }
 
 export const FALLBACK_PRICING_PLANS = [
@@ -233,14 +345,21 @@ export function AuthProvider({ children }) {
       }
 
       if (data) {
-        setProfile(data);
-        writeCachedProfile(data);
+        const needsConfigFallback =
+          !Object.prototype.hasOwnProperty.call(data, "is_anime_vip") ||
+          !data.is_anime_vip;
+        const animeMap = needsConfigFallback
+          ? await fetchAnimeAccessConfigMap(sb)
+          : null;
+        const merged = mergeAnimeAccessIntoProfile(data, animeMap);
+        setProfile(merged);
+        writeCachedProfile(merged);
         sb.from("streambert_profiles")
           .update({ last_seen: new Date().toISOString() })
           .eq("id", authUser.id)
           .then(() => {})
           .catch(() => {});
-        return data;
+        return merged;
       }
 
       // First time logging into KATDRAMA -> create a fresh KATDRAMA profile with is_vip = false!
@@ -279,7 +398,9 @@ export function AuthProvider({ children }) {
         .select("*")
         .maybeSingle();
 
-      const resolved = inserted || newRow;
+      const resolvedBase = inserted || newRow;
+      const animeMap = await fetchAnimeAccessConfigMap(sb);
+      const resolved = mergeAnimeAccessIntoProfile(resolvedBase, animeMap);
       setProfile(resolved);
       writeCachedProfile(resolved);
       return resolved;
@@ -586,6 +707,7 @@ export function AuthProvider({ children }) {
     setUser(null);
     setProfile(null);
     writeCachedProfile(null);
+    setCurrentUserAnimeAccess(false);
   }, []);
 
   // ── Update Profile ─────────────────────────────────────────────────────────
@@ -629,6 +751,8 @@ export function AuthProvider({ children }) {
 
   const isNsfwVip = isSecretVip;
 
+  const isAnimeVip = useMemo(() => hasActiveAnimeAccess(profile), [profile]);
+
   const vipDaysLeft = useMemo(() => {
     if (!isVip) return 0;
     if (!profile?.vip_expiration) return null;
@@ -644,12 +768,29 @@ export function AuthProvider({ children }) {
     return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
   }, [isSecretVip, profile]);
 
+  const animeVipDaysLeft = useMemo(() => {
+    if (!isAnimeVip) return 0;
+    if (!profile?.anime_vip_expiration) return null;
+    const diffMs =
+      new Date(profile.anime_vip_expiration).getTime() - Date.now();
+    return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+  }, [isAnimeVip, profile]);
+
   const isOwner = useMemo(() => isOwnerEmail(user?.email), [user]);
 
   const isAdmin = useMemo(
     () => isOwner || Boolean(profile?.is_admin),
     [isOwner, profile],
   );
+
+  const canAccessAnime = useMemo(
+    () => Boolean(user && (isAdmin || isAnimeVip)),
+    [user, isAdmin, isAnimeVip],
+  );
+
+  useEffect(() => {
+    setCurrentUserAnimeAccess(canAccessAnime);
+  }, [canAccessAnime]);
 
   const value = useMemo(
     () => ({
@@ -659,8 +800,11 @@ export function AuthProvider({ children }) {
       isVip,
       isSecretVip,
       isNsfwVip,
+      isAnimeVip,
+      canAccessAnime,
       vipDaysLeft,
       secretVipDaysLeft,
+      animeVipDaysLeft,
       isAdmin,
       isOwner,
       passwordRecoveryPending,
@@ -681,8 +825,11 @@ export function AuthProvider({ children }) {
       isVip,
       isSecretVip,
       isNsfwVip,
+      isAnimeVip,
+      canAccessAnime,
       vipDaysLeft,
       secretVipDaysLeft,
+      animeVipDaysLeft,
       isAdmin,
       isOwner,
       passwordRecoveryPending,
@@ -1152,14 +1299,27 @@ export async function checkQpayPayment({
   );
 }
 
-export async function adminReconcileQpayPayments() {
+export async function adminReconcileQpayPayments({ paymentId } = {}) {
   const sb = getSupabase();
   if (!sb) return { ok: false, error: "Supabase холболт алга." };
-  const localData = await callLocalQpayApi("/api/qpay/reconcile", {}, sb);
+  const payload = paymentId ? { paymentId } : {};
+  const localData = await callLocalQpayApi("/api/qpay/reconcile", payload, sb);
   return (
     localData || {
       ok: false,
       error: "QPay нөхөн шалгах сервертэй холбогдож чадсангүй.",
+    }
+  );
+}
+
+export async function adminTestTelegramAlert() {
+  const sb = getSupabase();
+  if (!sb) return { ok: false, error: "Supabase холболт алга." };
+  const localData = await callLocalQpayApi("/api/qpay/telegram-test", {}, sb);
+  return (
+    localData || {
+      ok: false,
+      error: "Telegram тест илгээх сервертэй холбогдож чадсангүй.",
     }
   );
 }
@@ -1194,9 +1354,12 @@ export async function adminSearchUsers(opts = "") {
       );
     }
 
-    const { data, error } = await builder;
+    const [{ data, error }, animeMap] = await Promise.all([
+      builder,
+      fetchAnimeAccessConfigMap(sb),
+    ]);
     if (error || !Array.isArray(data)) return [];
-    return data;
+    return data.map((row) => mergeAnimeAccessIntoProfile(row, animeMap));
   } catch {
     return [];
   }
@@ -1208,6 +1371,7 @@ export async function adminFetchUserStats() {
     totalUsers: 0,
     activeVipCount: 0,
     activeSecretCount: 0,
+    activeAnimeCount: 0,
     expiringSoonCount: 0,
     expiredVipCount: 0,
     adminCount: 0,
@@ -1215,9 +1379,10 @@ export async function adminFetchUserStats() {
   if (!sb) return empty;
 
   try {
-    const { data, error } = await sb
-      .from("streambert_profiles")
-      .select("*");
+    const [{ data, error }, animeMap] = await Promise.all([
+      sb.from("streambert_profiles").select("*"),
+      fetchAnimeAccessConfigMap(sb),
+    ]);
 
     if (error || !Array.isArray(data)) return empty;
 
@@ -1225,11 +1390,13 @@ export async function adminFetchUserStats() {
     const soonThresholdMs = 5 * 24 * 60 * 60 * 1000;
     let activeVipCount = 0;
     let activeSecretCount = 0;
+    let activeAnimeCount = 0;
     let expiringSoonCount = 0;
     let expiredVipCount = 0;
     let adminCount = 0;
 
-    for (const row of data) {
+    for (const rawRow of data) {
+      const row = mergeAnimeAccessIntoProfile(rawRow, animeMap);
       const expTime = row.vip_expiration
         ? new Date(row.vip_expiration).getTime()
         : null;
@@ -1252,6 +1419,10 @@ export async function adminFetchUserStats() {
         activeSecretCount++;
       }
 
+      if (hasActiveAnimeAccess(row, now)) {
+        activeAnimeCount++;
+      }
+
       if (row.is_admin || isOwnerEmail(row.email)) {
         adminCount++;
       }
@@ -1261,6 +1432,7 @@ export async function adminFetchUserStats() {
       totalUsers: data.length,
       activeVipCount,
       activeSecretCount,
+      activeAnimeCount,
       expiringSoonCount,
       expiredVipCount,
       adminCount,
@@ -1285,17 +1457,23 @@ export async function adminGrantVip({
     return { ok: false, error: "Хэрэглэгч сонгогдоогүй байна." };
   }
 
+  const isAnimeTier = tier === "anime";
   const isSecretTier =
-    tier === "secret" || (tier !== "vip" && isSecretPlan(plan));
-  const tierLabel = isSecretTier ? "Secret" : "VIP";
+    !isAnimeTier &&
+    (tier === "secret" || (tier !== "vip" && isSecretPlan(plan)));
+  const tierLabel = isAnimeTier ? "Анимэ" : isSecretTier ? "Secret" : "VIP";
 
   try {
-    const currentExp = isSecretTier
-      ? targetUser.secret_vip_expiration
-      : targetUser.vip_expiration;
-    const currentlyActive = isSecretTier
-      ? Boolean(targetUser.is_secret_vip)
-      : Boolean(targetUser.is_vip);
+    const currentExp = isAnimeTier
+      ? targetUser.anime_vip_expiration
+      : isSecretTier
+        ? targetUser.secret_vip_expiration
+        : targetUser.vip_expiration;
+    const currentlyActive = isAnimeTier
+      ? Boolean(targetUser.is_anime_vip)
+      : isSecretTier
+        ? Boolean(targetUser.is_secret_vip)
+        : Boolean(targetUser.is_vip);
     const baseDate =
       currentlyActive &&
       currentExp &&
@@ -1308,7 +1486,10 @@ export async function adminGrantVip({
     let baseTitle = "";
     let grantPrice = 0;
 
-    if (isLifetime) {
+    if (
+      isLifetime ||
+      (isAnimeTier && !customExpirationDate && !(customDays && Number(customDays) > 0) && !plan)
+    ) {
       newExp = null;
       durationDays = 36500;
       baseTitle = `♾️ Хугацаагүй ${tierLabel}`;
@@ -1343,8 +1524,10 @@ export async function adminGrantVip({
         } else {
           durationDays = Number(plan.duration_value) || 30;
         }
-        baseTitle = plan.title || `${durationDays} хоног ${tierLabel}`;
-        grantPrice = Number(plan.price) || 0;
+        baseTitle = isAnimeTier
+          ? `${durationDays} хоног ${tierLabel}`
+          : plan.title || `${durationDays} хоног ${tierLabel}`;
+        grantPrice = isAnimeTier ? 0 : Number(plan.price) || 0;
       } else {
         durationDays = 30;
         baseTitle = `30 хоног ${tierLabel}`;
@@ -1357,17 +1540,23 @@ export async function adminGrantVip({
     const cleanNote = String(note || "").trim();
     const packageLabel = cleanNote ? `${baseTitle} • ${cleanNote}` : baseTitle;
 
-    const profileUpdates = isSecretTier
+    const profileUpdates = isAnimeTier
       ? {
-          is_secret_vip: true,
-          secret_vip_expiration: newExp,
+          is_anime_vip: true,
+          anime_vip_expiration: newExp,
           updated_at: new Date().toISOString(),
         }
-      : {
-          is_vip: true,
-          vip_expiration: newExp,
-          updated_at: new Date().toISOString(),
-        };
+      : isSecretTier
+        ? {
+            is_secret_vip: true,
+            secret_vip_expiration: newExp,
+            updated_at: new Date().toISOString(),
+          }
+        : {
+            is_vip: true,
+            vip_expiration: newExp,
+            updated_at: new Date().toISOString(),
+          };
 
     const { data: updatedProfile, error: updateErr } = await sb
       .from("streambert_profiles")
@@ -1376,16 +1565,36 @@ export async function adminGrantVip({
       .select("*")
       .maybeSingle();
 
+    let usedAnimeFallback = false;
     if (updateErr) {
-      const msg = String(updateErr.message || "");
-      if (isSecretTier && msg.includes("is_secret_vip")) {
-        return {
-          ok: false,
-          error:
-            "Supabase дээр 003_secret_vip_tier.sql миграци ажиллаагүй байна (is_secret_vip багана алга).",
-        };
+      if (isAnimeTier && isMissingAnimeColumnError(updateErr)) {
+        const fbRes = await writeAnimeAccessConfigEntry(sb, targetUser.id, {
+          active: true,
+          expiration: newExp,
+        });
+        if (!fbRes.ok) {
+          return {
+            ok: false,
+            error:
+              fbRes.error ||
+              "Анимэ эрх хадгалахад алдаа гарлаа. Админ эрхээ шалгана уу.",
+          };
+        }
+        usedAnimeFallback = true;
+      } else {
+        const msg = String(updateErr.message || "");
+        if (isSecretTier && msg.includes("is_secret_vip")) {
+          return {
+            ok: false,
+            error:
+              "Supabase дээр 003_secret_vip_tier.sql миграци ажиллаагүй байна (is_secret_vip багана алга).",
+          };
+        }
+        return { ok: false, error: msg };
       }
-      return { ok: false, error: msg };
+    } else if (isAnimeTier) {
+      // Native column succeeded — clear any older zero-migration fallback entry cleanly
+      await writeAnimeAccessConfigEntry(sb, targetUser.id, null).catch(() => {});
     }
 
     await sb
@@ -1402,8 +1611,11 @@ export async function adminGrantVip({
 
     return {
       ok: true,
-      tier: isSecretTier ? "secret" : "vip",
-      profile: updatedProfile || { ...targetUser, ...profileUpdates },
+      tier: isAnimeTier ? "anime" : isSecretTier ? "secret" : "vip",
+      usedFallback: usedAnimeFallback,
+      profile: usedAnimeFallback
+        ? { ...targetUser, ...profileUpdates }
+        : updatedProfile || { ...targetUser, ...profileUpdates },
       newExpiration: newExp,
       packageTitle: packageLabel,
     };
@@ -1419,6 +1631,34 @@ export async function adminRevokeVip(targetUserId, { tier = "vip" } = {}) {
   const sb = getSupabase();
   if (!sb || !targetUserId) return { ok: false, error: "Хэрэглэгч олдсонгүй." };
   try {
+    if (tier === "anime") {
+      const animePatch = {
+        is_anime_vip: false,
+        anime_vip_expiration: null,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await sb
+        .from("streambert_profiles")
+        .update(animePatch)
+        .eq("id", targetUserId)
+        .select("*")
+        .maybeSingle();
+
+      const fbRes = await writeAnimeAccessConfigEntry(sb, targetUserId, null);
+      if (error && !isMissingAnimeColumnError(error)) {
+        return { ok: false, error: error.message };
+      }
+      if (error && isMissingAnimeColumnError(error) && !fbRes.ok) {
+        return { ok: false, error: fbRes.error || error.message };
+      }
+      return {
+        ok: true,
+        profile: data
+          ? { ...data, is_anime_vip: false, anime_vip_expiration: null }
+          : { id: targetUserId, is_anime_vip: false, anime_vip_expiration: null },
+      };
+    }
+
     const patch =
       tier === "secret"
         ? {

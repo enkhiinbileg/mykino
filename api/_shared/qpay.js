@@ -243,22 +243,40 @@ async function fetchQpayPaymentCheck(cfg, qpayInvoiceId) {
 async function sendTelegramQpayAlert(envSource, text) {
   const botToken = String(envSource?.TELEGRAM_BOT_TOKEN || "").trim();
   const chatId = String(envSource?.TELEGRAM_ADMIN_CHAT_ID || "").trim();
-  if (!botToken || !chatId || !text) return;
+  if (!botToken || !chatId || !text) {
+    return { ok: false, configured: false, error: "Telegram env тохируулаагүй." };
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: String(text).slice(0, 3800),
-        disable_web_page_preview: true,
-      }),
-    });
-  } catch {
-    // Non-blocking alert — never break payment flow
+    const res = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: String(text).slice(0, 3800),
+          disable_web_page_preview: true,
+        }),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      return {
+        ok: false,
+        configured: true,
+        error: data?.description || `Telegram HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, configured: true };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      error: err?.message || "Telegram холболтын алдаа.",
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -542,10 +560,15 @@ function buildCallbackUrl(req, cfg, senderInvoiceNo) {
 
 async function handleQpayStatus(req, res, envSource = process.env) {
   const cfg = getQpayRuntimeConfig(envSource);
+  const telegramConfigured = Boolean(
+    String(envSource?.TELEGRAM_BOT_TOKEN || "").trim() &&
+      String(envSource?.TELEGRAM_ADMIN_CHAT_ID || "").trim(),
+  );
   return res.status(200).json({
     ok: true,
     configured: cfg.configured && !cfg.projectMismatch,
     projectMismatch: cfg.projectMismatch,
+    telegramConfigured,
     mode: "api",
   });
 }
@@ -1031,19 +1054,29 @@ async function handleQpayReconcileAll(req, res, envSource = process.env) {
   }
 
   try {
+    const body = parseJsonBody(req);
+    const singlePaymentId = String(body?.paymentId || "").trim();
     const cutoffIso = new Date(
       Date.now() - 14 * 24 * 60 * 60 * 1000,
     ).toISOString();
     const expireBeforeMs = Date.now() - 24 * 60 * 60 * 1000;
 
-    const { data: pendingRows, error: fetchErr } = await adminDb
+    let q = adminDb
       .from("payments")
       .select("*")
       .eq("access_type", "katdrama_vip")
-      .eq("status", "pending")
-      .gte("created_at", cutoffIso)
-      .order("created_at", { ascending: false })
-      .limit(30);
+      .eq("status", "pending");
+
+    if (singlePaymentId) {
+      q = q.eq("id", singlePaymentId).limit(1);
+    } else {
+      q = q
+        .gte("created_at", cutoffIso)
+        .order("created_at", { ascending: false })
+        .limit(30);
+    }
+
+    const { data: pendingRows, error: fetchErr } = await q;
 
     if (fetchErr) {
       return res.status(500).json({ ok: false, error: fetchErr.message });
@@ -1065,6 +1098,12 @@ async function handleQpayReconcileAll(req, res, envSource = process.env) {
         const st = evaluateQpayPaid(check.data, Number(row.amount));
         if (st.isPaid) {
           const result = await fulfillPayment(adminDb, row, st.qpayPaymentId);
+          if (result.granted) {
+            await sendTelegramQpayAlert(
+              envSource,
+              `💰 UZVERSE QPay төлбөр баталгаажлаа (Админ нөхөн шалгалт)\nНэхэмжлэх: ${row.transaction_id || row.id}\nБагц: ${result.planTitle || row.plan_id}\nДүн: ${Number(row.amount).toLocaleString()}₮`,
+            );
+          }
           fulfilledList.push({
             paymentId: row.id,
             userId: row.user_id,
@@ -1076,7 +1115,11 @@ async function handleQpayReconcileAll(req, res, envSource = process.env) {
           });
         } else {
           const createdMs = new Date(row.created_at).getTime();
-          if (Number.isFinite(createdMs) && createdMs < expireBeforeMs) {
+          if (
+            !singlePaymentId &&
+            Number.isFinite(createdMs) &&
+            createdMs < expireBeforeMs
+          ) {
             await adminDb
               .from("payments")
               .update({
@@ -1112,6 +1155,52 @@ async function handleQpayReconcileAll(req, res, envSource = process.env) {
   }
 }
 
+async function handleQpayTelegramTest(req, res, envSource = process.env) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ ok: false, error: "Method not allowed" });
+  }
+  const cfg = getQpayRuntimeConfig(envSource);
+  if (!cfg.supabaseServiceKey) {
+    return res.status(400).json({
+      ok: false,
+      error: "SUPABASE_SERVICE_ROLE_KEY тохируулагдаагүй байна.",
+    });
+  }
+
+  const auth = await verifyBearerUser(cfg, String(req.headers.authorization || ""));
+  if (!auth.ok) {
+    return res.status(auth.status).json({ ok: false, error: auth.error });
+  }
+
+  const adminDb = createAdminSupabase(cfg);
+  const adminOk = await isAdminUser(adminDb, auth.user);
+  if (!adminOk) {
+    return res
+      .status(403)
+      .json({ ok: false, error: "Зөвхөн админ эрхтэй хэрэглэгч ашиглана." });
+  }
+
+  const nowStr = new Date().toLocaleString("mn-MN", {
+    timeZone: "Asia/Ulaanbaatar",
+  });
+  const sent = await sendTelegramQpayAlert(
+    envSource,
+    `✅ UZVERSE Telegram мэдэгдэл амжилттай холбогдлоо!\nЦаг: ${nowStr}\nАдмин: ${auth.user.email || auth.user.id}`,
+  );
+  if (!sent.configured) {
+    return res.status(400).json({
+      ok: false,
+      notConfigured: true,
+      error:
+        "TELEGRAM_BOT_TOKEN болон TELEGRAM_ADMIN_CHAT_ID хувьсагчуудыг Vercel (.env.local) дээр нэмнэ үү.",
+    });
+  }
+  if (!sent.ok) {
+    return res.status(400).json({ ok: false, error: sent.error });
+  }
+  return res.status(200).json({ ok: true, sent: true });
+}
+
 module.exports = {
   FALLBACK_PLANS,
   buildQpayCheckPayload,
@@ -1125,5 +1214,7 @@ module.exports = {
   handleQpayCheck,
   handleQpayCallback,
   handleQpayReconcileAll,
+  handleQpayTelegramTest,
   resetQpayTokenCache,
+  sendTelegramQpayAlert,
 };

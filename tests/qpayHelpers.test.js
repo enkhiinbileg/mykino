@@ -440,5 +440,19 @@ describe("api/_shared/qpay runtime config", () => {
       getReconcileRes,
     );
     expect(getReconcileRes.statusCode).toBe(405);
+
+    const getTgRes = makeRes();
+    await qpayRouter(
+      { method: "GET", query: { action: "telegram-test" }, url: "/api/qpay/telegram-test", headers: {} },
+      getTgRes,
+    );
+    expect(getTgRes.statusCode).toBe(405);
+
+    const tgUnconfigured = await qpay.sendTelegramQpayAlert({}, "hello");
+    expect(tgUnconfigured).toMatchObject({ ok: false, configured: false });
+
+    const statusRes = makeRes();
+    await qpay.handleQpayStatus({}, statusRes, {});
+    expect(statusRes.body?.telegramConfigured).toBe(false);
   });
 });

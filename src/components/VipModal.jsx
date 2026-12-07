@@ -1228,10 +1228,26 @@ export default function VipModal({
                         style={{
                           fontSize: 11,
                           color: "var(--text3)",
-                          marginTop: 3,
+                          marginTop: 4,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          flexWrap: "wrap",
+                          justifyContent: "center",
                         }}
                       >
-                        Нэхэмжлэх: {qpayInvoice.senderInvoiceNo}
+                        <span>Нэхэмжлэх: {qpayInvoice.senderInvoiceNo}</span>
+                        {qpayInvoice.senderInvoiceNo && (
+                          <button
+                            type="button"
+                            className="kat-copy-mini"
+                            onClick={() =>
+                              copyText(qpayInvoice.senderInvoiceNo, "inv")
+                            }
+                          >
+                            {copiedField === "inv" ? "✓" : "Хуулах"}
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1473,6 +1489,12 @@ export default function VipModal({
                         {copiedField === "price" ? "✓" : "Хуулах"}
                       </button>
                     </div>
+                    {promoApplied && promoApplied.discountAmount > 0 && (
+                      <div style={{ fontSize: 11, color: "#3ecf8e", marginTop: 2 }}>
+                        ✓ {promoApplied.promo?.code}: -
+                        {promoApplied.discountAmount.toLocaleString()}₮ хөнгөлөгдсөн
+                      </div>
+                    )}
                   </div>
                 </div>
 
