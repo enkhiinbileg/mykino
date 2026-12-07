@@ -143,6 +143,48 @@ function getQpayRuntimeConfig(envSource = process.env) {
   };
 }
 
+function formatQpayErrorMessage(data, fallback = "QPay алдаа гарлаа.") {
+  if (!data) return fallback;
+  if (typeof data.message === "string" && data.message.trim()) {
+    return data.message.trim();
+  }
+  if (typeof data.error === "string" && data.error.trim()) {
+    return data.error.trim();
+  }
+  if (data.message && typeof data.message === "object") {
+    try {
+      return JSON.stringify(data.message);
+    } catch {}
+  }
+  if (data.error && typeof data.error === "object") {
+    try {
+      return JSON.stringify(data.error);
+    } catch {}
+  }
+  return fallback;
+}
+
+function buildQpayCheckPayload(qpayInvoiceId) {
+  return {
+    object_type: "INVOICE",
+    object_id: String(qpayInvoiceId || ""),
+    offset: { page_number: 1, page_limit: 100 },
+  };
+}
+
+async function fetchQpayPaymentCheck(cfg, token, qpayInvoiceId) {
+  const checkRes = await fetch(`${cfg.qpayBaseUrl}/payment/check`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(buildQpayCheckPayload(qpayInvoiceId)),
+  });
+  const checkData = await checkRes.json().catch(() => ({}));
+  return { ok: checkRes.ok, status: checkRes.status, data: checkData };
+}
+
 async function getQpayToken(cfg) {
   const now = Date.now();
   if (cachedQpayToken && cachedQpayExpiry > now + 30_000) {
@@ -389,30 +431,30 @@ async function fulfillPayment(adminDb, payment, qpayPaymentId = null) {
     );
   }
 
-  await adminDb
-    .from("streambert_vip_grants")
-    .insert({
+  try {
+    await adminDb.from("streambert_vip_grants").insert({
       user_id: payment.user_id,
       granted_by: payment.user_id,
       package_type: `${planTitle} (QPay)`,
       price: Number(payment.amount) || 0,
       duration_days: durationDays,
-    })
-    .catch(() => {});
+    });
+  } catch {}
 
   if (payment.promo_code) {
-    const { data: promo } = await adminDb
-      .from("streambert_promo_codes")
-      .select("used_count")
-      .eq("code", payment.promo_code)
-      .maybeSingle();
-    if (promo) {
-      await adminDb
+    try {
+      const { data: promo } = await adminDb
         .from("streambert_promo_codes")
-        .update({ used_count: Number(promo.used_count || 0) + 1 })
+        .select("used_count")
         .eq("code", payment.promo_code)
-        .catch(() => {});
-    }
+        .maybeSingle();
+      if (promo) {
+        await adminDb
+          .from("streambert_promo_codes")
+          .update({ used_count: Number(promo.used_count || 0) + 1 })
+          .eq("code", payment.promo_code);
+      }
+    } catch {}
   }
 
   return { granted: true, isSecret, newExpiration: newExp, planTitle };
@@ -638,13 +680,60 @@ async function handleQpayCheck(req, res, envSource = process.env) {
     const body = parseJsonBody(req);
     const paymentId = String(body.paymentId || "");
     const qpayInvoiceId = String(body.qpayInvoiceId || "");
-    if (!paymentId && !qpayInvoiceId) {
+    const reconcilePending = Boolean(body.reconcilePending);
+    if (!paymentId && !qpayInvoiceId && !reconcilePending) {
       return res
         .status(400)
         .json({ ok: false, error: "Төлбөрийн мэдээлэл дутуу байна." });
     }
 
     const adminDb = createAdminSupabase(cfg);
+
+    const reconcileRecentPending = async (excludePaymentId = null, existingToken = null) => {
+      const cutoffIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      const { data: pendingRows } = await adminDb
+        .from("payments")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("access_type", "katdrama_vip")
+        .eq("status", "pending")
+        .gte("created_at", cutoffIso)
+        .order("created_at", { ascending: false })
+        .limit(6);
+
+      const candidates = (pendingRows || []).filter(
+        (row) => row.qpay_invoice_id && row.id !== excludePaymentId,
+      );
+      if (candidates.length === 0) return null;
+
+      const token = existingToken || (await getQpayToken(cfg));
+      for (const row of candidates) {
+        const check = await fetchQpayPaymentCheck(cfg, token, row.qpay_invoice_id);
+        if (!check.ok) continue;
+        const st = evaluateQpayPaid(check.data, Number(row.amount));
+        if (st.isPaid) {
+          const result = await fulfillPayment(adminDb, row, st.qpayPaymentId);
+          return {
+            ok: true,
+            paid: true,
+            reconciled: true,
+            isSecret: Boolean(result.isSecret),
+            newExpiration: result.newExpiration,
+            planTitle: result.planTitle,
+          };
+        }
+      }
+      return null;
+    };
+
+    if (!paymentId && !qpayInvoiceId && reconcilePending) {
+      const reconciled = await reconcileRecentPending(null, null);
+      if (reconciled) {
+        return res.status(200).json(reconciled);
+      }
+      return res.status(200).json({ ok: true, paid: false });
+    }
+
     let q = adminDb
       .from("payments")
       .select("*")
@@ -685,27 +774,25 @@ async function handleQpayCheck(req, res, envSource = process.env) {
     }
 
     const token = await getQpayToken(cfg);
-    const checkRes = await fetch(`${cfg.qpayBaseUrl}/payment/check`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        object_type: "INVOICE",
-        object_id: payment.qpay_invoice_id,
-        offset: { page_number: 1, page_size: 100 },
-      }),
-    });
-    const checkData = await checkRes.json().catch(() => ({}));
-    if (!checkRes.ok) {
-      return res
-        .status(400)
-        .json({ ok: false, error: checkData?.message || "QPay шалгах алдаа" });
+    const check = await fetchQpayPaymentCheck(cfg, token, payment.qpay_invoice_id);
+    if (!check.ok) {
+      const errMsg = formatQpayErrorMessage(
+        check.data,
+        `QPay шалгах алдаа (${check.status})`,
+      );
+      console.error("[QPay check] QPay API error:", check.status, errMsg);
+      return res.status(400).json({ ok: false, error: errMsg });
     }
 
-    const st = evaluateQpayPaid(checkData, Number(payment.amount));
+    const st = evaluateQpayPaid(check.data, Number(payment.amount));
     if (!st.isPaid) {
+      // Also check if user paid an earlier recent pending invoice (e.g. regenerated QR after paying)
+      if (reconcilePending) {
+        const reconciled = await reconcileRecentPending(payment.id, token);
+        if (reconciled) {
+          return res.status(200).json(reconciled);
+        }
+      }
       return res.status(200).json({
         ok: true,
         paid: false,
@@ -722,6 +809,7 @@ async function handleQpayCheck(req, res, envSource = process.env) {
       planTitle: result.planTitle,
     });
   } catch (err) {
+    console.error("[QPay check] Unexpected error:", err);
     return res
       .status(500)
       .json({ ok: false, error: err?.message || "QPay шалгахад алдаа гарлаа." });
@@ -751,33 +839,33 @@ async function handleQpayCallback(req, res, envSource = process.env) {
 
     if (payment && payment.status === "pending" && payment.qpay_invoice_id) {
       const token = await getQpayToken(cfg);
-      const checkRes = await fetch(`${cfg.qpayBaseUrl}/payment/check`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          object_type: "INVOICE",
-          object_id: payment.qpay_invoice_id,
-          offset: { page_number: 1, page_size: 100 },
-        }),
-      });
-      const checkData = await checkRes.json().catch(() => ({}));
-      if (checkRes.ok) {
-        const st = evaluateQpayPaid(checkData, Number(payment.amount));
+      const check = await fetchQpayPaymentCheck(cfg, token, payment.qpay_invoice_id);
+      if (check.ok) {
+        const st = evaluateQpayPaid(check.data, Number(payment.amount));
         if (st.isPaid) {
           await fulfillPayment(adminDb, payment, st.qpayPaymentId);
         }
+      } else {
+        console.error(
+          "[QPay callback] QPay check failed:",
+          invoiceNo,
+          check.status,
+          formatQpayErrorMessage(check.data),
+        );
       }
     }
-  } catch {}
+  } catch (err) {
+    console.error("[QPay callback] Error:", invoiceNo, err);
+  }
 
   return res.status(200).send("SUCCESS");
 }
 
 module.exports = {
   FALLBACK_PLANS,
+  buildQpayCheckPayload,
+  evaluateQpayPaid,
+  fulfillPayment,
   getQpayRuntimeConfig,
   handleQpayStatus,
   handleQpayCreate,

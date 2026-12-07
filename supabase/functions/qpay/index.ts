@@ -218,15 +218,19 @@ async function checkQpayInvoiceStatus(
     body: JSON.stringify({
       object_type: "INVOICE",
       object_id: qpayInvoiceId,
-      offset: { page_number: 1, page_size: 100 },
+      offset: { page_number: 1, page_limit: 100 },
     }),
   });
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(
-      String(data?.message || `QPay check failed (${res.status})`),
-    );
+    const msg =
+      typeof data?.message === "string"
+        ? data.message
+        : data?.message
+          ? JSON.stringify(data.message)
+          : `QPay check failed (${res.status})`;
+    throw new Error(msg);
   }
 
   const status = isQpayDataPaid(data, expectedAmount);
@@ -638,12 +642,81 @@ Deno.serve(async (req: Request) => {
   if (action === "check_payment") {
     const paymentId = String(body.paymentId || "");
     const qpayInvoiceId = String(body.qpayInvoiceId || "");
+    const reconcilePending = Boolean(body.reconcilePending);
 
-    if (!paymentId && !qpayInvoiceId) {
+    if (!paymentId && !qpayInvoiceId && !reconcilePending) {
       return jsonResponse(
         { ok: false, error: "Төлбөрийн мэдээлэл дутуу байна." },
         400,
       );
+    }
+
+    const reconcileRecentPending = async (
+      excludePaymentId: string | null = null,
+      existingToken: string | null = null,
+    ) => {
+      const cutoffIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      const { data: pendingRows } = await adminDb
+        .from("payments")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("access_type", "katdrama_vip")
+        .eq("status", "pending")
+        .gte("created_at", cutoffIso)
+        .order("created_at", { ascending: false })
+        .limit(6);
+
+      const candidates = (pendingRows || []).filter(
+        (row) => row.qpay_invoice_id && row.id !== excludePaymentId,
+      );
+      if (candidates.length === 0) return null;
+
+      const token = existingToken || (await getQpayToken(qpayCfg));
+      for (const row of candidates) {
+        try {
+          const st = await checkQpayInvoiceStatus(
+            qpayCfg,
+            token,
+            row.qpay_invoice_id,
+            Number(row.amount),
+          );
+          if (st.isPaid) {
+            const result = await fulfillKatdramaPayment(
+              adminDb,
+              row,
+              st.qpayPaymentId,
+            );
+            return {
+              ok: true,
+              paid: true,
+              reconciled: true,
+              isSecret: Boolean(result.isSecret),
+              newExpiration: result.newExpiration,
+              planTitle: result.planTitle,
+            };
+          }
+        } catch {}
+      }
+      return null;
+    };
+
+    if (!paymentId && !qpayInvoiceId && reconcilePending) {
+      try {
+        const reconciled = await reconcileRecentPending(null, null);
+        if (reconciled) return jsonResponse(reconciled);
+        return jsonResponse({ ok: true, paid: false });
+      } catch (err) {
+        return jsonResponse(
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : "QPay төлбөр шалгахад алдаа гарлаа.",
+          },
+          500,
+        );
+      }
     }
 
     let query = adminDb
@@ -699,6 +772,10 @@ Deno.serve(async (req: Request) => {
       );
 
       if (!status.isPaid) {
+        if (reconcilePending) {
+          const reconciled = await reconcileRecentPending(payment.id, token);
+          if (reconciled) return jsonResponse(reconciled);
+        }
         return jsonResponse({
           ok: true,
           paid: false,

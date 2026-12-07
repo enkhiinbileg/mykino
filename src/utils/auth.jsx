@@ -1099,13 +1099,17 @@ export async function createQpayInvoice(planId, promoCode = "") {
   );
 }
 
-export async function checkQpayPayment({ paymentId, qpayInvoiceId }) {
+export async function checkQpayPayment({
+  paymentId,
+  qpayInvoiceId,
+  reconcilePending = false,
+} = {}) {
   const sb = getSupabase();
   if (!sb) return { ok: false, paid: false, error: "Supabase холболт алга." };
 
   const localData = await callLocalQpayApi(
     "/api/qpay/check",
-    { paymentId, qpayInvoiceId },
+    { paymentId, qpayInvoiceId, reconcilePending },
     sb,
   );
   if (localData && (localData.ok || !localData.notConfigured)) {
@@ -1116,7 +1120,12 @@ export async function checkQpayPayment({ paymentId, qpayInvoiceId }) {
   try {
     const token = await getFreshAccessToken(sb);
     const { data, error } = await sb.functions.invoke("qpay", {
-      body: { action: "check_payment", paymentId, qpayInvoiceId },
+      body: {
+        action: "check_payment",
+        paymentId,
+        qpayInvoiceId,
+        reconcilePending,
+      },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!error && data?.ok) {

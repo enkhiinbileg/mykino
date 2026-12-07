@@ -217,51 +217,34 @@ export async function pushLocalSubtitlesToSupabase() {
   return { ok: true, count: pushed };
 }
 
-export async function syncMongolSubsManifest() {
-  // 1. Sync from local Vite server if available
-  let serverManifest = {};
-  try {
-    const r = await fetch("/api/subtitles/manifest");
-    if (r.ok) {
-      const parsed = await r.json();
-      if (parsed && typeof parsed === "object") {
-        serverManifest = parsed;
-        memoryManifest = mergeManifestByUpdatedAt(memoryManifest, serverManifest);
-      }
-    }
-  } catch {}
+let _syncManifestInFlight = null;
+let _lastManifestSyncAt = 0;
 
-  // 2. Sync from Supabase streambert_subtitles table
-  const sb = getSupabase();
-  if (sb) {
+function getManifestSignature(manifest) {
+  if (!manifest || typeof manifest !== "object") return "";
+  return Object.keys(manifest)
+    .sort()
+    .map((k) => {
+      const m = manifest[k];
+      return `${k}:${Number(m?.updatedAt) || 0}:${m?.srtUrl || ""}`;
+    })
+    .join("|");
+}
+
+export async function syncMongolSubsManifest({ forceNotify = false } = {}) {
+  if (_syncManifestInFlight) return _syncManifestInFlight;
+
+  _syncManifestInFlight = (async () => {
+    const prevSignature = getManifestSignature(memoryManifest);
+
+    // 1. Sync from local Vite server if available
+    let serverManifest = {};
     try {
-      const { data, error } = await sb
-        .from("streambert_subtitles")
-        .select("sub_key, file_name, title, srt_url, updated_at")
-        .not("sub_key", "like", "__config_%");
-
-      if (!error && Array.isArray(data)) {
-        if (data.length === 0 && Object.keys(memoryManifest).length > 0) {
-          await pushLocalSubtitlesToSupabase();
-        } else {
-          const remoteManifest = {};
-          for (const row of data) {
-            if (!row.sub_key || String(row.sub_key).startsWith("__config_")) {
-              continue;
-            }
-            remoteManifest[row.sub_key] = {
-              key: row.sub_key,
-              fileName: row.file_name || `${row.sub_key}.srt`,
-              title: row.title || "",
-              updatedAt: Number(row.updated_at) || Date.now(),
-              srtUrl: row.srt_url || `/subtitles/${row.sub_key}.srt`,
-            };
-          }
-          memoryManifest = mergeManifestByUpdatedAt(
-            memoryManifest,
-            remoteManifest,
-          );
-          // Re-apply serverManifest entries that are strictly newer than remoteManifest
+      const r = await fetch("/api/subtitles/manifest");
+      if (r.ok) {
+        const parsed = await r.json();
+        if (parsed && typeof parsed === "object") {
+          serverManifest = parsed;
           memoryManifest = mergeManifestByUpdatedAt(
             memoryManifest,
             serverManifest,
@@ -269,13 +252,68 @@ export async function syncMongolSubsManifest() {
         }
       }
     } catch {}
-  }
 
-  storage.set(MANIFEST_STORAGE_KEY, memoryManifest);
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("streambert:mongol-subs-changed"));
+    // 2. Sync from Supabase streambert_subtitles table
+    const sb = getSupabase();
+    if (sb) {
+      try {
+        const { data, error } = await sb
+          .from("streambert_subtitles")
+          .select("sub_key, file_name, title, srt_url, updated_at")
+          .not("sub_key", "like", "__config_%");
+
+        if (!error && Array.isArray(data)) {
+          if (data.length === 0 && Object.keys(memoryManifest).length > 0) {
+            await pushLocalSubtitlesToSupabase();
+          } else {
+            const remoteManifest = {};
+            for (const row of data) {
+              if (!row.sub_key || String(row.sub_key).startsWith("__config_")) {
+                continue;
+              }
+              remoteManifest[row.sub_key] = {
+                key: row.sub_key,
+                fileName: row.file_name || `${row.sub_key}.srt`,
+                title: row.title || "",
+                updatedAt: Number(row.updated_at) || Date.now(),
+                srtUrl: row.srt_url || `/subtitles/${row.sub_key}.srt`,
+              };
+            }
+            memoryManifest = mergeManifestByUpdatedAt(
+              memoryManifest,
+              remoteManifest,
+            );
+            // Re-apply serverManifest entries that are strictly newer than remoteManifest
+            memoryManifest = mergeManifestByUpdatedAt(
+              memoryManifest,
+              serverManifest,
+            );
+          }
+        }
+      } catch {}
+    }
+
+    _lastManifestSyncAt = Date.now();
+    const nextSignature = getManifestSignature(memoryManifest);
+    const changed = nextSignature !== prevSignature;
+    if (changed) {
+      storage.set(MANIFEST_STORAGE_KEY, memoryManifest);
+    }
+    if (typeof window !== "undefined" && (changed || forceNotify)) {
+      window.dispatchEvent(
+        new CustomEvent("streambert:mongol-subs-changed", {
+          detail: { source: "sync", changed },
+        }),
+      );
+    }
+    return memoryManifest;
+  })();
+
+  try {
+    return await _syncManifestInFlight;
+  } finally {
+    _syncManifestInFlight = null;
   }
-  return memoryManifest;
 }
 
 // Sync manifest on startup & when Supabase config changes
@@ -819,7 +857,7 @@ export async function loadMongolSubtitleText(key, { forceRemote = false } = {}) 
     return cachedLocal;
   }
 
-  if (!memoryManifest[key]) {
+  if (!memoryManifest[key] && Date.now() - _lastManifestSyncAt > 15_000) {
     await syncMongolSubsManifest();
   }
 

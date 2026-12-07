@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { isSupabaseReady } from "../utils/supabase";
 import {
   hasMongolSubtitle,
+  getMongolSubtitleEntry,
   loadMongolSubtitleText,
   loadSourceSubtitleText,
   uploadMongolSrtText,
@@ -22,6 +23,7 @@ export default function AdminSrtEditorPanel({
   subKey,
   mediaTitle = "",
   episodeLabel = "",
+  embedded = false,
   onShowToast,
 }) {
   const [loading, setLoading] = useState(false);
@@ -45,10 +47,26 @@ export default function AdminSrtEditorPanel({
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const savingSelfRef = useRef(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const lastLoadedSigRef = useRef("");
+
+  const getSubEntrySig = (key) => {
+    const entry = getMongolSubtitleEntry(key);
+    return entry ? `${key}:${Number(entry.updatedAt) || 1}:${entry.srtUrl || ""}` : `${key}:none`;
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadSubtitles = async ({ forceReload = false, forceRemote = true } = {}) => {
     if (!subKey) return;
     if (!forceReload && dirtyRef.current) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setConfirmDelete(false);
     setSaveError("");
@@ -57,17 +75,21 @@ export default function AdminSrtEditorPanel({
         loadMongolSubtitleText(subKey, { forceRemote }),
         loadSourceSubtitleText(subKey),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const parsedMn = mnRaw ? parseSrtBlocksDetailed(mnRaw) : [];
       const parsedSrc = srcRaw ? parseSrtBlocksDetailed(srcRaw) : [];
       setBlocks(parsedMn);
       setSourceBlocks(parsedSrc);
       setRawText(mnRaw || "");
       setHasEntry(Boolean(mnRaw) || hasMongolSubtitle(subKey));
+      lastLoadedSigRef.current = getSubEntrySig(subKey);
       dirtyRef.current = false;
       setDirty(false);
       setPage(1);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -82,14 +104,20 @@ export default function AdminSrtEditorPanel({
 
   useEffect(() => {
     const onSubChanged = (e) => {
-      setHasEntry(hasMongolSubtitle(subKey));
+      const existsNow = hasMongolSubtitle(subKey);
+      setHasEntry(existsNow);
       if (savingSelfRef.current) return;
       const changedKey = e?.detail?.key;
       if (changedKey && changedKey === subKey) {
         // External file upload/replacement for THIS exact episode -> always reload fresh cues
         loadSubtitles({ forceReload: true, forceRemote: false });
-      } else if (!dirtyRef.current) {
-        loadSubtitles({ forceReload: false, forceRemote: false });
+        return;
+      }
+      if (!changedKey && !dirtyRef.current) {
+        const nextSig = getSubEntrySig(subKey);
+        if (nextSig !== lastLoadedSigRef.current) {
+          loadSubtitles({ forceReload: false, forceRemote: false });
+        }
       }
     };
     window.addEventListener("streambert:mongol-subs-changed", onSubChanged);
@@ -329,12 +357,12 @@ export default function AdminSrtEditorPanel({
   return (
     <div
       style={{
-        marginTop: 14,
+        marginTop: embedded ? 0 : 14,
         background: "rgba(15, 23, 42, 0.55)",
         border: dirty
           ? "1px solid rgba(245, 197, 24, 0.5)"
           : "1px solid var(--border)",
-        borderRadius: 10,
+        borderRadius: 12,
         padding: "13px 15px",
       }}
     >
@@ -607,7 +635,7 @@ export default function AdminSrtEditorPanel({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
             gap: 6,
             alignItems: "center",
           }}
@@ -615,7 +643,7 @@ export default function AdminSrtEditorPanel({
           <input
             className="apikey-input"
             style={{ marginBottom: 0, padding: "5px 9px", fontSize: 11.5 }}
-            placeholder="🔍 Мөр хайх (текст, цаг, дугаар)..."
+            placeholder="🔍 Мөр хайх..."
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -675,7 +703,20 @@ export default function AdminSrtEditorPanel({
 
       {/* Main Content */}
       {loading ? (
-        <div style={{ padding: "18px 0", textAlign: "center", fontSize: 12.5, color: "var(--text3)" }}>
+        <div
+          style={{
+            minHeight: 74,
+            padding: "16px 14px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            textAlign: "center",
+            borderRadius: 8,
+            border: "1px dashed rgba(255,255,255,0.08)",
+            fontSize: 12.5,
+            color: "var(--text3)",
+          }}
+        >
           Хадмалын мөрүүдийг ачааллаж байна…
         </div>
       ) : mode === "raw" ? (
@@ -702,12 +743,17 @@ export default function AdminSrtEditorPanel({
       ) : visibleEntries.length === 0 ? (
         <div
           style={{
-            padding: "20px 14px",
+            minHeight: 74,
+            padding: "16px 14px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
             textAlign: "center",
             borderRadius: 8,
             border: "1px dashed var(--border)",
             color: "var(--text3)",
             fontSize: 12.5,
+            lineHeight: 1.5,
           }}
         >
           {blocks.length === 0

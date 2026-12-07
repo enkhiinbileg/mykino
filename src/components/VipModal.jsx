@@ -169,8 +169,27 @@ export default function VipModal({
     window.addEventListener("streambert:pricing-plans-changed", reloadPlans);
 
     if (user?.id) {
-      fetchUserPayments(user.id).then((rows) => {
-        if (mounted) setPayments(rows);
+      fetchUserPayments(user.id).then(async (rows) => {
+        if (!mounted) return;
+        setPayments(rows);
+        const hasPending = Array.isArray(rows)
+          ? rows.some((r) => r.status === "pending")
+          : false;
+        if (hasPending) {
+          const reconciled = await checkQpayPayment({ reconcilePending: true });
+          if (mounted && reconciled?.ok && reconciled.paid) {
+            await refreshProfile();
+            const refreshedPayments = await fetchUserPayments(user.id);
+            if (!mounted) return;
+            setPayments(refreshedPayments);
+            const tierLabel = reconciled.isSecret ? "Secret (18+)" : "VIP";
+            setStatusMsg({
+              type: "success",
+              text: `🎉 Өмнөх QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
+            });
+            onToast?.(`🎉 QPay төлбөр баталгаажиж ${tierLabel} эрх идэвхжлээ!`);
+          }
+        }
       });
     }
 
@@ -335,15 +354,36 @@ export default function VipModal({
         const qRes = await checkQpayPayment({
           paymentId: qpayInvoice.paymentId,
           qpayInvoiceId: qpayInvoice.qpayInvoiceId,
+          reconcilePending: true,
         });
         if (qRes?.ok && qRes.paid) {
           await refreshProfile();
           const latestPayments = await fetchUserPayments(user.id);
           setPayments(latestPayments);
           setQpayInvoice(null);
+          const resolvedTierLabel =
+            qRes.isSecret !== undefined
+              ? qRes.isSecret
+                ? "Secret (18+)"
+                : "VIP"
+              : tierLabel;
           setStatusMsg({
             type: "success",
-            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
+            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${resolvedTierLabel} эрх амжилттай идэвхжлээ!`,
+          });
+          onToast?.(`🎉 QPay төлбөр баталгаажлаа!`);
+          return;
+        }
+      } else if (payMethod === "qpay") {
+        const qRes = await checkQpayPayment({ reconcilePending: true });
+        if (qRes?.ok && qRes.paid) {
+          await refreshProfile();
+          const latestPayments = await fetchUserPayments(user.id);
+          setPayments(latestPayments);
+          const resolvedTierLabel = qRes.isSecret ? "Secret (18+)" : "VIP";
+          setStatusMsg({
+            type: "success",
+            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${resolvedTierLabel} эрх амжилттай идэвхжлээ!`,
           });
           onToast?.(`🎉 QPay төлбөр баталгаажлаа!`);
           return;

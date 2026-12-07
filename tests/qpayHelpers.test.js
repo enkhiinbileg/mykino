@@ -286,4 +286,51 @@ describe("api/_shared/qpay runtime config", () => {
     const fnCount = walk(path.resolve("api")).length;
     expect(fnCount).toBeLessThanOrEqual(12);
   });
+
+  it("sends QPay v2 required offset.page_limit (never page_size) in both Vercel API and Supabase Edge Function", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const mod = await import("../api/_shared/qpay.js");
+    const qpay = mod.default || mod;
+
+    const payload = qpay.buildQpayCheckPayload("inv_abc_123");
+    expect(payload).toEqual({
+      object_type: "INVOICE",
+      object_id: "inv_abc_123",
+      offset: { page_number: 1, page_limit: 100 },
+    });
+    expect(payload.offset).not.toHaveProperty("page_size");
+
+    // Verify exact live QPay v2 response format (string payment_amount like "6500.00")
+    const paidRes = qpay.evaluateQpayPaid(
+      {
+        count: 1,
+        paid_amount: 6500,
+        rows: [
+          {
+            payment_id: "490652034649884",
+            payment_status: "PAID",
+            payment_amount: "6500.00",
+          },
+        ],
+      },
+      6500,
+    );
+    expect(paidRes).toEqual({
+      isPaid: true,
+      qpayPaymentId: "490652034649884",
+      paidAmount: 6500,
+    });
+
+    // Guard against regression in both backend implementations
+    const sharedSrc = fs.readFileSync(path.resolve("api/_shared/qpay.js"), "utf8");
+    const edgeSrc = fs.readFileSync(
+      path.resolve("supabase/functions/qpay/index.ts"),
+      "utf8",
+    );
+    expect(sharedSrc).not.toContain("page_size");
+    expect(edgeSrc).not.toContain("page_size");
+    expect(sharedSrc).toContain("page_limit");
+    expect(edgeSrc).toContain("page_limit");
+  });
 });
