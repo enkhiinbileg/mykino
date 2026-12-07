@@ -51,6 +51,19 @@ export const DISCOVER_SORT_OPTIONS = [
   { id: "vote_count.desc", label: "💬 Их үнэлэгдсэн" },
 ];
 
+const CARD_SIZE_PRESETS = [
+  { id: "sm", label: "Жижиг", minWidth: 165, posterSize: "w342" },
+  { id: "md", label: "Дунд", minWidth: 210, posterSize: "w342" },
+  { id: "lg", label: "Том", minWidth: 265, posterSize: "w500" },
+];
+
+const EPISODE_FILTER_OPTIONS = [
+  { id: "all", label: "Бүгд" },
+  { id: "2", label: "2+ анги" },
+  { id: "6", label: "6+ анги" },
+  { id: "12", label: "12+ анги" },
+];
+
 const PAGES_PER_BATCH = 3;
 
 function getTodayIsoDate() {
@@ -300,6 +313,24 @@ export default function AdminAddTab({
   );
   const [discoverYear, setDiscoverYear] = useState("all");
   const [discoverMinRating, setDiscoverMinRating] = useState("all");
+  const [mediaTypeFilter, setMediaTypeFilter] = useState("all");
+  const [minEpisodeFilter, setMinEpisodeFilter] = useState("all");
+  const [cardSize, setCardSize] = useState(() => {
+    const saved = storage.get("adminAddCardSize");
+    return CARD_SIZE_PRESETS.some((p) => p.id === saved) ? saved : "md";
+  });
+  const cardSizeObj = useMemo(
+    () =>
+      CARD_SIZE_PRESETS.find((p) => p.id === cardSize) || CARD_SIZE_PRESETS[1],
+    [cardSize],
+  );
+  const handleChangeCardSize = (nextSize) => {
+    setCardSize(nextSize);
+    storage.set("adminAddCardSize", nextSize);
+  };
+  const [previewItem, setPreviewItem] = useState(null);
+  const [previewDetails, setPreviewDetails] = useState(null);
+  const [loadingPreviewDetails, setLoadingPreviewDetails] = useState(false);
   const [discoverSort, setDiscoverSort] = useState("popularity.desc");
   const [includeEcchi, setIncludeEcchi] = useState(false);
   const [onlyWithPoster, setOnlyWithPoster] = useState(false);
@@ -890,23 +921,44 @@ export default function AdminAddTab({
     [query],
   );
   const rawDisplayList = query.trim() ? searchResults : discoverItems;
-  const displayList = useMemo(() => {
+
+  const { hasMovieInRaw, hasTvInRaw } = useMemo(() => {
+    let hasMovie = false;
+    let hasTv = false;
+    for (const item of rawDisplayList) {
+      if (item.media_type === "tv") hasTv = true;
+      else hasMovie = true;
+      if (hasMovie && hasTv) break;
+    }
+    return { hasMovieInRaw: hasMovie, hasTvInRaw: hasTv };
+  }, [rawDisplayList]);
+
+  useEffect(() => {
+    setMediaTypeFilter("all");
+    setMinEpisodeFilter("all");
+  }, [discoverPreset]);
+
+  const baseDisplayList = useMemo(() => {
     return rawDisplayList.filter((item) => {
       if (hideAdded && catalogMap.has(getCatalogItemKey(item))) return false;
       if (onlyWithPoster && !item.poster_path) return false;
-      if (
-        discoverYear !== "all" &&
-        !directLookupActive &&
-        !matchesYearFilter(item, discoverYear)
-      ) {
-        return false;
-      }
-      if (
-        discoverMinRating !== "all" &&
-        !directLookupActive &&
-        !matchesRatingFilter(item, discoverMinRating)
-      ) {
-        return false;
+      if (!directLookupActive) {
+        if (mediaTypeFilter !== "all") {
+          const mt = item.media_type === "tv" ? "tv" : "movie";
+          if (mt !== mediaTypeFilter) return false;
+        }
+        if (
+          discoverYear !== "all" &&
+          !matchesYearFilter(item, discoverYear)
+        ) {
+          return false;
+        }
+        if (
+          discoverMinRating !== "all" &&
+          !matchesRatingFilter(item, discoverMinRating)
+        ) {
+          return false;
+        }
       }
       return true;
     });
@@ -915,6 +967,7 @@ export default function AdminAddTab({
     hideAdded,
     onlyWithPoster,
     catalogMap,
+    mediaTypeFilter,
     discoverYear,
     discoverMinRating,
     directLookupActive,
@@ -977,7 +1030,7 @@ export default function AdminAddTab({
 
     const queue = [];
     let hasImmediate = false;
-    for (const item of displayList) {
+    for (const item of baseDisplayList) {
       if (item.media_type !== "tv" || !/^\d+$/.test(String(item.id))) continue;
       const k = `tv-${item.id}`;
       if (episodeCountCacheRef.current.has(k)) continue;
@@ -1030,7 +1083,90 @@ export default function AdminAddTab({
     return () => {
       cancelled = true;
     };
-  }, [displayList, apiKey]);
+  }, [baseDisplayList, apiKey]);
+
+  const pendingEpisodeCount = useMemo(() => {
+    if (!apiKey) return 0;
+    let count = 0;
+    for (const item of baseDisplayList) {
+      if (item.media_type === "tv" && /^\d+$/.test(String(item.id))) {
+        if (!episodeCounts[`tv-${item.id}`]) count++;
+      }
+    }
+    return count;
+  }, [baseDisplayList, episodeCounts, apiKey]);
+
+  const displayList = useMemo(() => {
+    if (minEpisodeFilter === "all" || directLookupActive) {
+      return baseDisplayList;
+    }
+    const minEp = Number(minEpisodeFilter) || 0;
+    return baseDisplayList.filter((item) => {
+      if (item.media_type !== "tv") return false;
+      const info = episodeCounts[`tv-${item.id}`];
+      return Boolean(info && info.episodes >= minEp);
+    });
+  }, [baseDisplayList, minEpisodeFilter, episodeCounts, directLookupActive]);
+
+  // Fetch full TMDB details lazily when Quick Preview modal is opened
+  useEffect(() => {
+    if (!previewItem || !apiKey || !/^\d+$/.test(String(previewItem.id))) {
+      setPreviewDetails(null);
+      setLoadingPreviewDetails(false);
+      return;
+    }
+    const mt = previewItem.media_type === "tv" ? "tv" : "movie";
+    let cancelled = false;
+    setLoadingPreviewDetails(true);
+    setPreviewDetails(null);
+    tmdbFetch(`/${mt}/${previewItem.id}`, apiKey)
+      .then((data) => {
+        if (!cancelled) setPreviewDetails(data || null);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewDetails(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPreviewDetails(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewItem, apiKey]);
+
+  // Keyboard navigation (Escape / Left / Right) inside Quick Preview modal
+  useEffect(() => {
+    if (!previewItem) return;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPreviewItem(null);
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        const curKey = getCatalogItemKey(previewItem);
+        const idx = displayList.findIndex(
+          (it) =>
+            getCatalogItemKey({
+              ...it,
+              media_type: it.media_type === "tv" ? "tv" : "movie",
+            }) === curKey,
+        );
+        if (idx === -1) return;
+        const nextIdx = e.key === "ArrowRight" ? idx + 1 : idx - 1;
+        if (nextIdx >= 0 && nextIdx < displayList.length) {
+          e.preventDefault();
+          const target = displayList[nextIdx];
+          setPreviewItem({
+            ...target,
+            media_type: target.media_type === "tv" ? "tv" : "movie",
+          });
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [previewItem, displayList]);
 
   const addSingleItemNow = (
     item,
@@ -2476,13 +2612,18 @@ export default function AdminAddTab({
               {opt.label}
             </button>
           ))}
-          {(discoverYear !== "all" || discoverMinRating !== "all") && (
+          {(discoverYear !== "all" ||
+            discoverMinRating !== "all" ||
+            mediaTypeFilter !== "all" ||
+            minEpisodeFilter !== "all") && (
             <button
               type="button"
               className="btn btn-ghost"
               onClick={() => {
                 setDiscoverYear("all");
                 setDiscoverMinRating("all");
+                setMediaTypeFilter("all");
+                setMinEpisodeFilter("all");
               }}
               style={{ padding: "3px 8px", fontSize: 11.5 }}
             >
@@ -2490,6 +2631,105 @@ export default function AdminAddTab({
             </button>
           )}
         </div>
+
+        {((hasMovieInRaw && hasTvInRaw) ||
+          mediaTypeFilter !== "all" ||
+          hasTvInRaw) && (
+          <div
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+              paddingTop: 6,
+              borderTop: "1px solid rgba(255, 255, 255, 0.06)",
+            }}
+          >
+            {((hasMovieInRaw && hasTvInRaw) || mediaTypeFilter !== "all") && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--text3)",
+                    fontWeight: 600,
+                  }}
+                >
+                  🎞️ Төрөл:
+                </span>
+                {[
+                  { id: "all", label: "Бүгд" },
+                  { id: "movie", label: "🎬 Кино" },
+                  { id: "tv", label: "📺 Цуврал" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`kat-year-pill${mediaTypeFilter === opt.id ? " active" : ""}`}
+                    onClick={() => {
+                      const next =
+                        opt.id !== "all" && mediaTypeFilter === opt.id
+                          ? "all"
+                          : opt.id;
+                      setMediaTypeFilter(next);
+                      if (next === "movie") setMinEpisodeFilter("all");
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {hasTvInRaw && mediaTypeFilter !== "movie" && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--text3)",
+                    fontWeight: 600,
+                  }}
+                >
+                  📺 Анги:
+                </span>
+                {EPISODE_FILTER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`kat-year-pill${minEpisodeFilter === opt.id ? " active" : ""}`}
+                    onClick={() =>
+                      setMinEpisodeFilter((prev) =>
+                        opt.id !== "all" && prev === opt.id ? "all" : opt.id,
+                      )
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                {minEpisodeFilter !== "all" && pendingEpisodeCount > 0 && (
+                  <span style={{ fontSize: 11, color: "var(--text3)" }}>
+                    ⏳ {pendingEpisodeCount} анги шалгаж байна…
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Sticky Bulk Selection Bar */}
@@ -2567,28 +2807,53 @@ export default function AdminAddTab({
           )}
         </div>
 
-        {selectedMap.size > 0 && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleBulkAddSelected}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <div
             style={{
-              padding: "7px 15px",
-              fontSize: 12.5,
-              fontWeight: 700,
-              background: bulkAdding
-                ? "#d97706"
-                : "linear-gradient(135deg, #10b981, #059669)",
-              border: "none",
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
             }}
+            title="Картын хэмжээ өөрчлөх"
           >
-            {bulkAdding
-              ? "⏹ Зогсоох"
-              : publishImmediatelyOnAdd
-                ? `➕ Сонгосон ${selectedMap.size} киног сайтад нэмэх`
-                : `🙈 Сонгосон ${selectedMap.size} киног нооргоор нэмэх`}
-          </button>
-        )}
+            <span style={{ fontSize: 11.5, color: "var(--text3)", fontWeight: 600 }}>
+              🖼️ Хэмжээ:
+            </span>
+            {CARD_SIZE_PRESETS.map((sz) => (
+              <button
+                key={sz.id}
+                type="button"
+                className={`kat-year-pill${cardSize === sz.id ? " active" : ""}`}
+                onClick={() => handleChangeCardSize(sz.id)}
+              >
+                {sz.label}
+              </button>
+            ))}
+          </div>
+
+          {selectedMap.size > 0 && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleBulkAddSelected}
+              style={{
+                padding: "7px 15px",
+                fontSize: 12.5,
+                fontWeight: 700,
+                background: bulkAdding
+                  ? "#d97706"
+                  : "linear-gradient(135deg, #10b981, #059669)",
+                border: "none",
+              }}
+            >
+              {bulkAdding
+                ? "⏹ Зогсоох"
+                : publishImmediatelyOnAdd
+                  ? `➕ Сонгосон ${selectedMap.size} киног сайтад нэмэх`
+                  : `🙈 Сонгосон ${selectedMap.size} киног нооргоор нэмэх`}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Results Grid */}
@@ -2609,41 +2874,59 @@ export default function AdminAddTab({
           }}
         >
           <span>
-            {query.trim()
-              ? `«${query}» хайлтаар${
-                  discoverYear !== "all" || discoverMinRating !== "all"
-                    ? ` (${[
-                        discoverYear !== "all"
-                          ? formatYearFilterLabel(discoverYear)
+            {minEpisodeFilter !== "all" && pendingEpisodeCount > 0
+              ? `⏳ ${minEpisodeFilter}+ ангитай цувралуудыг шалгаж байна… (${pendingEpisodeCount} үлдсэн)`
+              : query.trim()
+                ? `«${query}» хайлтаар${
+                    discoverYear !== "all" || discoverMinRating !== "all"
+                      ? ` (${[
+                          discoverYear !== "all"
+                            ? formatYearFilterLabel(discoverYear)
+                            : null,
+                          discoverMinRating !== "all"
+                            ? formatRatingFilterLabel(discoverMinRating)
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(", ")})`
+                      : ""
+                  } илэрц олдсонгүй.`
+                : discoverYear !== "all" ||
+                    discoverMinRating !== "all" ||
+                    mediaTypeFilter !== "all" ||
+                    minEpisodeFilter !== "all"
+                  ? `${[
+                      discoverYear !== "all"
+                        ? formatYearFilterLabel(discoverYear)
+                        : null,
+                      discoverMinRating !== "all"
+                        ? formatRatingFilterLabel(discoverMinRating)
+                        : null,
+                      mediaTypeFilter === "movie"
+                        ? "Зөвхөн кино"
+                        : mediaTypeFilter === "tv"
+                          ? "Зөвхөн цуврал"
                           : null,
-                        discoverMinRating !== "all"
-                          ? formatRatingFilterLabel(discoverMinRating)
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(", ")})`
-                    : ""
-                } илэрц олдсонгүй.`
-              : discoverYear !== "all" || discoverMinRating !== "all"
-                ? `${[
-                    discoverYear !== "all"
-                      ? formatYearFilterLabel(discoverYear)
-                      : null,
-                    discoverMinRating !== "all"
-                      ? formatRatingFilterLabel(discoverMinRating)
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")} шүүлтээр нэмээгүй кино олдсонгүй.`
-                : "Одоогийн шүүлтээр нэмээгүй кино үлдсэнгүй."}
+                      minEpisodeFilter !== "all"
+                        ? `${minEpisodeFilter}+ ангитай`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")} шүүлтээр илэрц олдсонгүй.`
+                  : "Одоогийн шүүлтээр нэмээгүй кино үлдсэнгүй."}
           </span>
-          {(discoverYear !== "all" || discoverMinRating !== "all") && (
+          {(discoverYear !== "all" ||
+            discoverMinRating !== "all" ||
+            mediaTypeFilter !== "all" ||
+            minEpisodeFilter !== "all") && (
             <button
               type="button"
               className="btn btn-ghost"
               onClick={() => {
                 setDiscoverYear("all");
                 setDiscoverMinRating("all");
+                setMediaTypeFilter("all");
+                setMinEpisodeFilter("all");
               }}
               style={{ padding: "4px 10px", fontSize: 12 }}
             >
@@ -2672,8 +2955,8 @@ export default function AdminAddTab({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))",
-            gap: 14,
+            gridTemplateColumns: `repeat(auto-fill, minmax(${cardSizeObj.minWidth}px, 1fr))`,
+            gap: cardSizeObj.id === "lg" ? 16 : 14,
           }}
         >
           {displayList.map((item) => {
@@ -2681,13 +2964,14 @@ export default function AdminAddTab({
             const key = getCatalogItemKey({ ...item, media_type: mt });
             const existingEntry = catalogMap.get(key);
             const isAdded = Boolean(existingEntry);
+            const isHiddenAdded = isAdded && isCatalogItemHidden(existingEntry);
             const isSelected = selectedMap.has(key);
             const isQuickBusy = quickAddingKey === key;
             const epInfo =
               mt === "tv" ? episodeCounts[`tv-${item.id}`] : null;
             const poster = imgUrl(
               existingEntry?.poster_path || item.poster_path,
-              "w342",
+              cardSizeObj.posterSize,
             );
             const title =
               existingEntry?.customTitle || item.title || item.name;
@@ -2696,6 +2980,13 @@ export default function AdminAddTab({
               item.first_air_date ||
               ""
             ).slice(0, 4);
+            const voteAvg = Number(item.vote_average) || 0;
+            const ratingColor =
+              voteAvg >= 7.5
+                ? "#4ade80"
+                : voteAvg >= 6
+                  ? "#facc15"
+                  : "#cbd5e1";
 
             return (
               <div
@@ -2709,15 +3000,20 @@ export default function AdminAddTab({
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
+                  height: "100%",
                   background: isSelected
-                    ? "rgba(16, 185, 129, 0.12)"
-                    : "var(--surface2)",
+                    ? "rgba(16, 185, 129, 0.14)"
+                    : isAdded
+                      ? isHiddenAdded
+                        ? "rgba(245, 158, 11, 0.06)"
+                        : "rgba(16, 185, 129, 0.05)"
+                      : "var(--surface2)",
                   border: isAdded
-                    ? isCatalogItemHidden(existingEntry)
-                      ? "1px dashed rgba(245, 158, 11, 0.6)"
+                    ? isHiddenAdded
+                      ? "1px dashed rgba(245, 158, 11, 0.65)"
                       : "1px solid rgba(72, 199, 116, 0.55)"
                     : isSelected
-                      ? "1px solid rgba(16, 185, 129, 0.8)"
+                      ? "1px solid rgba(16, 185, 129, 0.85)"
                       : "1px solid var(--border)",
                   borderRadius: 10,
                   padding: 8,
@@ -2726,32 +3022,144 @@ export default function AdminAddTab({
                   transition: "border-color 0.15s, background 0.15s",
                 }}
               >
-                <label
-                  onClick={(e) => e.stopPropagation()}
+                <div
                   style={{
-                    position: "absolute",
-                    top: 14,
-                    right: 14,
-                    zIndex: 2,
-                    display: "flex",
-                    padding: 4,
-                    borderRadius: 6,
-                    background: "rgba(0, 0, 0, 0.65)",
-                    cursor: "pointer",
+                    position: "relative",
+                    borderRadius: 7,
+                    overflow: "hidden",
+                    background: "var(--surface3)",
                   }}
-                  title="Олноор нэмэхэд сонгох"
                 >
-                  <input
-                    type="checkbox"
-                    checked={isSelected}
-                    disabled={bulkAdding}
-                    onChange={() => toggleSelectItem({ ...item, media_type: mt })}
-                    style={{ width: 17, height: 17, margin: 0, accentColor: "#10b981" }}
-                  />
-                </label>
+                  {poster ? (
+                    <img
+                      src={poster}
+                      alt={title}
+                      loading="lazy"
+                      style={{
+                        width: "100%",
+                        aspectRatio: "2 / 3",
+                        objectFit: "cover",
+                        display: "block",
+                        opacity: isAdded ? 0.72 : 1,
+                        transition: "opacity 0.15s",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "100%",
+                        aspectRatio: "2 / 3",
+                        background: "var(--surface3)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: 36,
+                        opacity: isAdded ? 0.72 : 1,
+                      }}
+                    >
+                      🎬
+                    </div>
+                  )}
 
-                <div style={{ position: "relative" }}>
-                  {mt === "tv" &&
+                  {/* Bottom scrim for legible poster badges */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      background:
+                        "linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.12) 34%, transparent 60%)",
+                      pointerEvents: "none",
+                    }}
+                  />
+
+                  {/* Top-left: Rating pill */}
+                  {voteAvg > 0 && (
+                    <span
+                      style={{
+                        position: "absolute",
+                        top: 6,
+                        left: 6,
+                        zIndex: 2,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: ratingColor,
+                        background: "rgba(0, 0, 0, 0.76)",
+                        backdropFilter: "blur(4px)",
+                        border: "1px solid rgba(255, 255, 255, 0.14)",
+                        padding: "2px 6px",
+                        borderRadius: 5,
+                        pointerEvents: "none",
+                      }}
+                    >
+                      ★ {voteAvg.toFixed(1)}
+                    </span>
+                  )}
+
+                  {/* Top-right: Added status pill OR Selection checkbox */}
+                  {isAdded ? (
+                    <span
+                      style={{
+                        position: "absolute",
+                        top: 6,
+                        right: 6,
+                        zIndex: 2,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        color: isHiddenAdded ? "#fde68a" : "#6ee7b7",
+                        background: isHiddenAdded
+                          ? "rgba(120, 53, 15, 0.88)"
+                          : "rgba(6, 78, 59, 0.88)",
+                        backdropFilter: "blur(4px)",
+                        border: isHiddenAdded
+                          ? "1px solid rgba(245, 158, 11, 0.65)"
+                          : "1px solid rgba(16, 185, 129, 0.65)",
+                        padding: "2px 7px",
+                        borderRadius: 5,
+                        pointerEvents: "none",
+                      }}
+                    >
+                      {isHiddenAdded ? "🙈 Ноорог" : "✓ Сайтад"}
+                    </span>
+                  ) : (
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        position: "absolute",
+                        top: 6,
+                        right: 6,
+                        zIndex: 2,
+                        display: "flex",
+                        padding: 4,
+                        borderRadius: 6,
+                        background: isSelected
+                          ? "rgba(16, 185, 129, 0.88)"
+                          : "rgba(0, 0, 0, 0.68)",
+                        border: isSelected
+                          ? "1px solid rgba(110, 231, 183, 0.85)"
+                          : "1px solid rgba(255, 255, 255, 0.18)",
+                        cursor: "pointer",
+                      }}
+                      title="Олноор нэмэхэд сонгох"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled={bulkAdding}
+                        onChange={() =>
+                          toggleSelectItem({ ...item, media_type: mt })
+                        }
+                        style={{
+                          width: 16,
+                          height: 16,
+                          margin: 0,
+                          accentColor: "#10b981",
+                        }}
+                      />
+                    </label>
+                  )}
+
+                  {/* Bottom-left: TV episode count OR Movie pill */}
+                  {mt === "tv" ? (
                     (epInfo || (apiKey && /^\d+$/.test(String(item.id)))) && (
                       <span
                         title={
@@ -2765,8 +3173,8 @@ export default function AdminAddTab({
                           position: "absolute",
                           left: 6,
                           bottom: 6,
-                          zIndex: 1,
-                          fontSize: 11.5,
+                          zIndex: 2,
+                          fontSize: 11,
                           fontWeight: 700,
                           color: "#fff",
                           background: "rgba(0, 0, 0, 0.78)",
@@ -2783,48 +3191,82 @@ export default function AdminAddTab({
                             : "📺 ? анги"
                           : "📺 …"}
                       </span>
-                    )}
-                {poster ? (
-                  <img
-                    src={poster}
-                    alt={title}
-                    loading="lazy"
-                    style={{
-                      width: "100%",
-                      aspectRatio: "2 / 3",
-                      objectFit: "cover",
-                      borderRadius: 6,
-                      display: "block",
-                      background: "var(--surface3)",
+                    )
+                  ) : (
+                    <span
+                      style={{
+                        position: "absolute",
+                        left: 6,
+                        bottom: 6,
+                        zIndex: 2,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: "#e2e8f0",
+                        background: "rgba(0, 0, 0, 0.75)",
+                        backdropFilter: "blur(4px)",
+                        border: "1px solid rgba(255, 255, 255, 0.18)",
+                        padding: "2px 7px",
+                        borderRadius: 5,
+                        pointerEvents: "none",
+                      }}
+                    >
+                      🎬 Кино
+                    </span>
+                  )}
+
+                  {/* Bottom-right: Quick Preview button */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewItem({ ...item, media_type: mt });
                     }}
-                  />
-                ) : (
-                  <div
+                    title="Дэлгэрэнгүй урьдчилан харах"
+                    aria-label={`${title} урьдчилан харах`}
                     style={{
-                      width: "100%",
-                      aspectRatio: "2 / 3",
-                      background: "var(--surface3)",
+                      position: "absolute",
+                      right: 6,
+                      bottom: 6,
+                      zIndex: 2,
+                      width: 26,
+                      height: 26,
                       borderRadius: 6,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      fontSize: 36,
+                      fontSize: 12.5,
+                      color: "#fff",
+                      background: "rgba(0, 0, 0, 0.76)",
+                      backdropFilter: "blur(4px)",
+                      border: "1px solid rgba(255, 255, 255, 0.22)",
+                      cursor: "pointer",
+                      padding: 0,
                     }}
                   >
-                    🎬
-                  </div>
-                )}
+                    ℹ️
+                  </button>
                 </div>
 
-                <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    flex: 1,
+                    minWidth: 0,
+                    gap: 5,
+                  }}
+                >
                   <div
                     style={{
-                      fontSize: 13.5,
+                      fontSize: cardSizeObj.id === "lg" ? 14 : 13,
                       fontWeight: 700,
                       color: "var(--text)",
-                      whiteSpace: "nowrap",
+                      lineHeight: 1.3,
+                      minHeight: "2.6em",
+                      display: "-webkit-box",
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: "vertical",
                       overflow: "hidden",
-                      textOverflow: "ellipsis",
                     }}
                     title={title}
                   >
@@ -2834,10 +3276,9 @@ export default function AdminAddTab({
                     style={{
                       fontSize: 11.5,
                       color: "var(--text3)",
-                      marginTop: 3,
                       display: "flex",
                       alignItems: "center",
-                      gap: 7,
+                      gap: 6,
                       flexWrap: "wrap",
                     }}
                   >
@@ -2862,9 +3303,16 @@ export default function AdminAddTab({
                         18+
                       </span>
                     )}
-                    {item.vote_average > 0 && (
-                      <span style={{ color: "#f5c518" }}>
-                        ★ {Number(item.vote_average).toFixed(1)}
+                    {item.original_language && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color: "var(--text3)",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        {item.original_language}
                       </span>
                     )}
                   </div>
@@ -2875,9 +3323,10 @@ export default function AdminAddTab({
                       style={{
                         display: "flex",
                         gap: 6,
-                        marginTop: 8,
+                        marginTop: "auto",
+                        paddingTop: 4,
                         alignItems: "center",
-                        flexWrap: "wrap",
+                        flexWrap: "nowrap",
                       }}
                     >
                       <button
@@ -2892,44 +3341,46 @@ export default function AdminAddTab({
                           );
                         }}
                         title={
-                          isCatalogItemHidden(existingEntry)
+                          isHiddenAdded
                             ? "Дарж сайт дээр шууд харагддаг болгох"
                             : "Дарж сайтаас нуух"
                         }
                         style={{
-                          fontSize: 11,
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 11.5,
                           fontWeight: 700,
-                          color: isCatalogItemHidden(existingEntry)
-                            ? "#fbbf24"
-                            : "#6ee7b7",
-                          background: isCatalogItemHidden(existingEntry)
+                          color: isHiddenAdded ? "#fbbf24" : "#6ee7b7",
+                          background: isHiddenAdded
                             ? "rgba(245, 158, 11, 0.18)"
                             : "rgba(72,199,116,0.16)",
-                          border: isCatalogItemHidden(existingEntry)
+                          border: isHiddenAdded
                             ? "1px solid rgba(245, 158, 11, 0.45)"
                             : "1px solid rgba(72,199,116,0.35)",
-                          padding: "3px 7px",
-                          borderRadius: 5,
+                          padding: "5px 8px",
+                          borderRadius: 6,
                           cursor: "pointer",
                           whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
                         }}
                       >
-                        {isCatalogItemHidden(existingEntry)
-                          ? "🙈 Нуусан"
-                          : "👁 Сайтад ил"}
+                        {isHiddenAdded ? "🙈 Нуусан" : "👁 Сайтад ил"}
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => onOpenModal?.({ ...item, media_type: mt })}
+                        title="Админ студиэр засах"
                         style={{
-                          flex: 1,
-                          padding: "5px 8px",
+                          flexShrink: 0,
+                          padding: "5px 9px",
                           fontSize: 11.5,
+                          whiteSpace: "nowrap",
                           justifyContent: "center",
                         }}
                       >
-                        ⚙️ Засах
+                        {cardSizeObj.id === "sm" ? "⚙️" : "⚙️ Засах"}
                       </button>
                     </div>
                   ) : (
@@ -2938,7 +3389,9 @@ export default function AdminAddTab({
                       style={{
                         display: "flex",
                         gap: 6,
-                        marginTop: 8,
+                        marginTop: "auto",
+                        paddingTop: 4,
+                        flexWrap: "nowrap",
                       }}
                     >
                       <button
@@ -2950,10 +3403,12 @@ export default function AdminAddTab({
                         }
                         style={{
                           flex: 1,
+                          minWidth: 0,
                           padding: "5px 8px",
                           fontSize: 11.5,
                           fontWeight: 700,
                           justifyContent: "center",
+                          whiteSpace: "nowrap",
                           background: publishImmediatelyOnAdd
                             ? "linear-gradient(135deg, #10b981, #059669)"
                             : "linear-gradient(135deg, #d97706, #b45309)",
@@ -2978,8 +3433,10 @@ export default function AdminAddTab({
                           onOpenModal?.({ ...item, media_type: mt })
                         }
                         style={{
+                          flexShrink: 0,
                           padding: "5px 9px",
                           fontSize: 11.5,
+                          whiteSpace: "nowrap",
                         }}
                         title="Ангилал, постер, хадмал тохируулж нэмэх"
                       >
@@ -3088,6 +3545,487 @@ export default function AdminAddTab({
             </button>
           </div>
         )}
+
+      {/* Quick Preview Modal */}
+      {previewItem &&
+        (() => {
+          const pMt = previewItem.media_type === "tv" ? "tv" : "movie";
+          const pKey = getCatalogItemKey({ ...previewItem, media_type: pMt });
+          const pExisting = catalogMap.get(pKey);
+          const pIsAdded = Boolean(pExisting);
+          const pIsHidden = pIsAdded && isCatalogItemHidden(pExisting);
+          const pIsSelected = selectedMap.has(pKey);
+          const pIsBusy = quickAddingKey === pKey;
+          const pDetail = previewDetails || previewItem;
+          const pTitle =
+            pExisting?.customTitle ||
+            pDetail.title ||
+            pDetail.name ||
+            previewItem.title ||
+            previewItem.name ||
+            `#${previewItem.id}`;
+          const pOrigTitle =
+            pDetail.original_title ||
+            pDetail.original_name ||
+            previewItem.original_title ||
+            previewItem.original_name ||
+            "";
+          const pYear = (
+            pDetail.release_date ||
+            pDetail.first_air_date ||
+            previewItem.release_date ||
+            previewItem.first_air_date ||
+            ""
+          ).slice(0, 4);
+          const pPoster = imgUrl(
+            pExisting?.poster_path ||
+              pDetail.poster_path ||
+              previewItem.poster_path,
+            "w500",
+          );
+          const pBackdrop = imgUrl(
+            pExisting?.backdrop_path ||
+              pDetail.backdrop_path ||
+              previewItem.backdrop_path,
+            "w780",
+          );
+          const pEpInfo =
+            pMt === "tv"
+              ? episodeCounts[`tv-${previewItem.id}`] ||
+                (Number.isFinite(pDetail.number_of_episodes)
+                  ? {
+                      episodes: Number(pDetail.number_of_episodes) || 0,
+                      seasons: Number(pDetail.number_of_seasons) || 0,
+                    }
+                  : null)
+              : null;
+          const pRuntime =
+            pMt === "movie" ? Number(pDetail.runtime) || 0 : 0;
+          const pVote = Number(pDetail.vote_average ?? previewItem.vote_average) || 0;
+          const pVoteCount =
+            Number(pDetail.vote_count ?? previewItem.vote_count) || 0;
+          const pOverview = (
+            pExisting?.customOverview ||
+            pDetail.overview ||
+            previewItem.overview ||
+            ""
+          ).trim();
+          const pGenres = Array.isArray(previewDetails?.genres)
+            ? previewDetails.genres
+            : [];
+          const pIdx = displayList.findIndex(
+            (it) =>
+              getCatalogItemKey({
+                ...it,
+                media_type: it.media_type === "tv" ? "tv" : "movie",
+              }) === pKey,
+          );
+          const hasPrev = pIdx > 0;
+          const hasNext = pIdx >= 0 && pIdx < displayList.length - 1;
+          const goToIdx = (nextIdx) => {
+            const target = displayList[nextIdx];
+            if (!target) return;
+            setPreviewItem({
+              ...target,
+              media_type: target.media_type === "tv" ? "tv" : "movie",
+            });
+          };
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={pTitle}
+              onClick={() => setPreviewItem(null)}
+              style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 1200,
+                background: "rgba(0, 0, 0, 0.78)",
+                backdropFilter: "blur(6px)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 16,
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: "min(760px, 94vw)",
+                  maxHeight: "90vh",
+                  overflowY: "auto",
+                  borderRadius: 14,
+                  background: "var(--surface)",
+                  border: "1px solid var(--border)",
+                  boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",
+                  position: "relative",
+                }}
+              >
+                {/* Header strip with optional subtle backdrop */}
+                <div
+                  style={{
+                    position: "relative",
+                    padding: "12px 16px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    borderBottom: "1px solid var(--border)",
+                    background: pBackdrop
+                      ? `linear-gradient(to right, rgba(15, 17, 23, 0.92), rgba(15, 17, 23, 0.78)), url(${pBackdrop}) center/cover`
+                      : "var(--surface2)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={!hasPrev}
+                      onClick={() => goToIdx(pIdx - 1)}
+                      style={{ padding: "4px 9px", fontSize: 12 }}
+                      title="Өмнөх карт (←)"
+                    >
+                      ← Өмнөх
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={!hasNext}
+                      onClick={() => goToIdx(pIdx + 1)}
+                      style={{ padding: "4px 9px", fontSize: 12 }}
+                      title="Дараагийн карт (→)"
+                    >
+                      Дараах →
+                    </button>
+                    {pIdx >= 0 && (
+                      <span style={{ fontSize: 11.5, color: "var(--text3)" }}>
+                        {pIdx + 1} / {displayList.length}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setPreviewItem(null)}
+                    style={{ padding: "4px 10px", fontSize: 13 }}
+                    title="Хаах (Esc)"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 18,
+                    padding: 18,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ width: 200, flexShrink: 0 }}>
+                    {pPoster ? (
+                      <img
+                        src={pPoster}
+                        alt={pTitle}
+                        style={{
+                          width: "100%",
+                          aspectRatio: "2 / 3",
+                          objectFit: "cover",
+                          borderRadius: 10,
+                          display: "block",
+                          background: "var(--surface3)",
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: "100%",
+                          aspectRatio: "2 / 3",
+                          borderRadius: 10,
+                          background: "var(--surface3)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 44,
+                        }}
+                      >
+                        🎬
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      flex: "1 1 300px",
+                      minWidth: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 19,
+                          fontWeight: 800,
+                          color: "var(--text)",
+                          lineHeight: 1.25,
+                        }}
+                      >
+                        {pTitle}
+                      </div>
+                      {pOrigTitle && pOrigTitle !== pTitle && (
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            color: "var(--text3)",
+                            marginTop: 3,
+                          }}
+                        >
+                          {pOrigTitle}
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        fontSize: 12.5,
+                        color: "var(--text2)",
+                      }}
+                    >
+                      {pYear && <span>📅 {pYear}</span>}
+                      <span style={{ color: "var(--red)", fontWeight: 700 }}>
+                        {pMt === "tv" ? "📺 Цуврал" : "🎬 Кино"}
+                      </span>
+                      {pMt === "tv" && pEpInfo && pEpInfo.episodes > 0 && (
+                        <span
+                          style={{
+                            background: "rgba(255, 255, 255, 0.08)",
+                            padding: "2px 8px",
+                            borderRadius: 5,
+                            fontWeight: 700,
+                            color: "#fff",
+                          }}
+                        >
+                          {pEpInfo.episodes} анги
+                          {pEpInfo.seasons > 1
+                            ? ` · ${pEpInfo.seasons} улирал`
+                            : ""}
+                        </span>
+                      )}
+                      {pRuntime > 0 && <span>⏱ {pRuntime} мин</span>}
+                      {pVote > 0 && (
+                        <span style={{ color: "#facc15", fontWeight: 700 }}>
+                          ★ {pVote.toFixed(1)}
+                          {pVoteCount > 0 ? ` (${pVoteCount.toLocaleString()})` : ""}
+                        </span>
+                      )}
+                      {(previewItem.adult ||
+                        previewItem._presetCategory === "hentai" ||
+                        previewItem._presetCategory === "adult") && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            color: "#fca5a5",
+                            background: "rgba(229, 9, 20, 0.22)",
+                            border: "1px solid rgba(229, 9, 20, 0.48)",
+                            padding: "1px 6px",
+                            borderRadius: 4,
+                          }}
+                        >
+                          18+
+                        </span>
+                      )}
+                      {pIsAdded && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: pIsHidden ? "#fbbf24" : "#6ee7b7",
+                            background: pIsHidden
+                              ? "rgba(245, 158, 11, 0.16)"
+                              : "rgba(16, 185, 129, 0.16)",
+                            border: pIsHidden
+                              ? "1px solid rgba(245, 158, 11, 0.45)"
+                              : "1px solid rgba(16, 185, 129, 0.45)",
+                            padding: "1px 7px",
+                            borderRadius: 5,
+                          }}
+                        >
+                          {pIsHidden ? "🙈 Ноорог (Нуусан)" : "✓ Сайтад ил"}
+                        </span>
+                      )}
+                    </div>
+
+                    {pGenres.length > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: 6,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        {pGenres.map((g) => (
+                          <span
+                            key={g.id || g.name}
+                            style={{
+                              fontSize: 11.5,
+                              color: "var(--text2)",
+                              background: "var(--surface2)",
+                              border: "1px solid var(--border)",
+                              padding: "2px 8px",
+                              borderRadius: 999,
+                            }}
+                          >
+                            {g.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        fontSize: 13,
+                        lineHeight: 1.55,
+                        color: "var(--text2)",
+                        maxHeight: 170,
+                        overflowY: "auto",
+                        background: "var(--surface2)",
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        padding: "10px 12px",
+                      }}
+                    >
+                      {pOverview ? (
+                        pOverview
+                      ) : loadingPreviewDetails ? (
+                        <span style={{ color: "var(--text3)" }}>
+                          ⏳ Дэлгэрэнгүй мэдээлэл ачаалж байна…
+                        </span>
+                      ) : (
+                        <span style={{ color: "var(--text3)" }}>
+                          Тайлбар TMDB дээр байхгүй байна.
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        marginTop: "auto",
+                        paddingTop: 6,
+                      }}
+                    >
+                      {pIsAdded ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              const hiddenNow = isCatalogItemHidden(pExisting);
+                              setAdminItemSiteVisibility(
+                                pMt,
+                                previewItem.id,
+                                hiddenNow,
+                              );
+                              onToast?.(
+                                hiddenNow
+                                  ? `👁 «${pTitle}» сайт дээр шууд харагддаг боллоо!`
+                                  : `🙈 «${pTitle}» сайтаас нуугдлаа`,
+                              );
+                            }}
+                          >
+                            {pIsHidden ? "👁 Сайтад гаргах" : "🙈 Сайтаас нуух"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => {
+                              setPreviewItem(null);
+                              onOpenModal?.({ ...previewItem, media_type: pMt });
+                            }}
+                          >
+                            ⚙️ Админ студиэр засах
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={Boolean(quickAddingKey) || bulkAdding}
+                            onClick={() =>
+                              handleQuickAdd({
+                                ...previewItem,
+                                media_type: pMt,
+                              })
+                            }
+                            style={{
+                              background: publishImmediatelyOnAdd
+                                ? "linear-gradient(135deg, #10b981, #059669)"
+                                : "linear-gradient(135deg, #d97706, #b45309)",
+                              border: "none",
+                            }}
+                          >
+                            {pIsBusy
+                              ? "⏳ Нэмж байна…"
+                              : publishImmediatelyOnAdd
+                                ? "⚡ Шууд сайтад нэмэх"
+                                : "🙈 Нооргоор нэмэх"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={bulkAdding}
+                            onClick={() =>
+                              toggleSelectItem({
+                                ...previewItem,
+                                media_type: pMt,
+                              })
+                            }
+                          >
+                            {pIsSelected ? "✓ Сонгосон" : "☑ Олноор сонгох"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            onClick={() => {
+                              setPreviewItem(null);
+                              onOpenModal?.({ ...previewItem, media_type: pMt });
+                            }}
+                          >
+                            ⚙️ Студиэр тохируулах
+                          </button>
+                        </>
+                      )}
+                      {/^\d+$/.test(String(previewItem.id)) && (
+                        <a
+                          href={`https://www.themoviedb.org/${pMt}/${previewItem.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-ghost"
+                          style={{ marginLeft: "auto", fontSize: 12 }}
+                        >
+                          ↗ TMDB
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }
