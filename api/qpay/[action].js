@@ -3,6 +3,7 @@ const {
   handleQpayCreate,
   handleQpayCheck,
   handleQpayCallback,
+  handleQpayReconcileAll,
 } = require("../_shared/qpay");
 
 function resolveAction(req) {
@@ -21,5 +22,6 @@ module.exports = async function handler(req, res) {
   if (action === "create") return handleQpayCreate(req, res);
   if (action === "check") return handleQpayCheck(req, res);
   if (action === "callback") return handleQpayCallback(req, res);
+  if (action === "reconcile") return handleQpayReconcileAll(req, res);
   return res.status(404).json({ ok: false, error: "Unknown QPay endpoint" });
 };

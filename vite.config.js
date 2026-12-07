@@ -15,6 +15,7 @@ const {
   handleQpayCreate,
   handleQpayCheck,
   handleQpayCallback,
+  handleQpayReconcileAll,
 } = requireCjs("./api/_shared/qpay.js");
 const {
   handleSubtitleVtt,
@@ -1088,6 +1089,9 @@ function qpayServerPlugin(env) {
       }
       if (urlPath === "/api/qpay/callback") {
         return handleQpayCallback(adaptedReq, adaptedRes, mergedEnv);
+      }
+      if (urlPath === "/api/qpay/reconcile") {
+        return handleQpayReconcileAll(adaptedReq, adaptedRes, mergedEnv);
       }
 
       return adaptedRes.status(404).json({ ok: false, error: "Not found" });

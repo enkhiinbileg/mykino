@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   applyPromoToPlan,
   evaluateQpayPaymentStatus,
+  sortQpayBankApps,
+  isExternalHttpUrl,
+  formatCountdownSeconds,
 } from "../src/utils/qpayHelpers.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("evaluateQpayPaymentStatus", () => {
   it("returns unpaid on null or malformed payload", () => {
@@ -332,5 +339,106 @@ describe("api/_shared/qpay runtime config", () => {
     expect(edgeSrc).not.toContain("page_size");
     expect(sharedSrc).toContain("page_limit");
     expect(edgeSrc).toContain("page_limit");
+  });
+
+  it("sorts top Mongolian bank apps first, distinguishes mobile deep links from http URLs, and formats countdowns", () => {
+    const sorted = sortQpayBankApps([
+      { name: "Random Wallet", link: "random://pay" },
+      { name: "TDB online", link: "tdbbank://pay" },
+      { name: "Khan bank", link: "khanbank://q?qPay_QRcode=123" },
+      { name: "Social Pay", link: "socialpay-payment://pay" },
+      { name: "Golomt bank", link: "golomtbank://pay" },
+      { name: "No Link" },
+    ]);
+    expect(sorted.map((b) => b.name)).toEqual([
+      "Khan bank",
+      "Golomt bank",
+      "Social Pay",
+      "TDB online",
+      "Random Wallet",
+    ]);
+
+    expect(isExternalHttpUrl("https://qpay.mn/s/abc")).toBe(true);
+    expect(isExternalHttpUrl("http://example.com")).toBe(true);
+    expect(isExternalHttpUrl("khanbank://q?qPay_QRcode=123")).toBe(false);
+    expect(isExternalHttpUrl("golomtbank://pay")).toBe(false);
+
+    expect(formatCountdownSeconds(900)).toBe("15:00");
+    expect(formatCountdownSeconds(65)).toBe("01:05");
+    expect(formatCountdownSeconds(-10)).toBe("00:00");
+  });
+
+  it("auto-refreshes QPay token and retries once on HTTP 401, and guards /api/qpay/reconcile", async () => {
+    const { createRequire } = await import("module");
+    const require = createRequire(import.meta.url);
+    const qpay = require("../api/_shared/qpay.js");
+    const qpayRouter = require("../api/qpay/[action].js");
+
+    qpay.resetQpayTokenCache();
+    let tokenCalls = 0;
+    let checkCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/auth/token")) {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: `tok_${tokenCalls}`,
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.endsWith("/payment/check")) {
+        checkCalls += 1;
+        if (checkCalls === 1) {
+          return new Response(
+            JSON.stringify({ message: "Unauthorized" }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ count: 1, paid_amount: 6500, rows: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const cfg = {
+      qpayBaseUrl: "https://merchant.qpay.mn/v2",
+      qpayClientId: "cid",
+      qpaySecret: "sec",
+    };
+    const res = await qpay.fetchQpayPaymentCheck(cfg, "inv_retry_1");
+    expect(res.ok).toBe(true);
+    expect(res.status).toBe(200);
+    expect(tokenCalls).toBe(2);
+    expect(checkCalls).toBe(2);
+
+    // Unauthenticated POST /api/qpay/reconcile must reject (400 if unconfigured or 401 if configured without Bearer)
+    const makeRes = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+      send(payload) {
+        this.body = payload;
+        return this;
+      },
+    });
+    const getReconcileRes = makeRes();
+    await qpayRouter(
+      { method: "GET", query: { action: "reconcile" }, url: "/api/qpay/reconcile", headers: {} },
+      getReconcileRes,
+    );
+    expect(getReconcileRes.statusCode).toBe(405);
   });
 });

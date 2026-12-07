@@ -125,9 +125,12 @@ function getQpayConfig() {
   };
 }
 
-async function getQpayToken(cfg: ReturnType<typeof getQpayConfig>) {
+async function getQpayToken(
+  cfg: ReturnType<typeof getQpayConfig>,
+  forceRefresh = false,
+) {
   const now = Date.now();
-  if (cachedQpayToken && cachedQpayExpiry > now + 30_000) {
+  if (!forceRefresh && cachedQpayToken && cachedQpayExpiry > now + 30_000) {
     return cachedQpayToken;
   }
 
@@ -209,18 +212,27 @@ async function checkQpayInvoiceStatus(
   qpayInvoiceId: string,
   expectedAmount: number,
 ) {
-  const res = await fetch(`${cfg.baseUrl}/payment/check`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      object_type: "INVOICE",
-      object_id: qpayInvoiceId,
-      offset: { page_number: 1, page_limit: 100 },
-    }),
-  });
+  const doCheck = (authToken: string) =>
+    fetch(`${cfg.baseUrl}/payment/check`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        object_type: "INVOICE",
+        object_id: qpayInvoiceId,
+        offset: { page_number: 1, page_limit: 100 },
+      }),
+    });
+
+  let res = await doCheck(token);
+  if (res.status === 401) {
+    cachedQpayToken = null;
+    cachedQpayExpiry = 0;
+    const freshToken = await getQpayToken(cfg, true);
+    res = await doCheck(freshToken);
+  }
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {

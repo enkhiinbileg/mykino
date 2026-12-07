@@ -1152,6 +1152,18 @@ export async function checkQpayPayment({
   );
 }
 
+export async function adminReconcileQpayPayments() {
+  const sb = getSupabase();
+  if (!sb) return { ok: false, error: "Supabase холболт алга." };
+  const localData = await callLocalQpayApi("/api/qpay/reconcile", {}, sb);
+  return (
+    localData || {
+      ok: false,
+      error: "QPay нөхөн шалгах сервертэй холбогдож чадсангүй.",
+    }
+  );
+}
+
 export async function adminSearchUsers(opts = "") {
   const sb = getSupabase();
   if (!sb) return [];

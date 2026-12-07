@@ -172,22 +172,14 @@ function buildQpayCheckPayload(qpayInvoiceId) {
   };
 }
 
-async function fetchQpayPaymentCheck(cfg, token, qpayInvoiceId) {
-  const checkRes = await fetch(`${cfg.qpayBaseUrl}/payment/check`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(buildQpayCheckPayload(qpayInvoiceId)),
-  });
-  const checkData = await checkRes.json().catch(() => ({}));
-  return { ok: checkRes.ok, status: checkRes.status, data: checkData };
+function resetQpayTokenCache() {
+  cachedQpayToken = null;
+  cachedQpayExpiry = 0;
 }
 
-async function getQpayToken(cfg) {
+async function getQpayToken(cfg, { forceRefresh = false } = {}) {
   const now = Date.now();
-  if (cachedQpayToken && cachedQpayExpiry > now + 30_000) {
+  if (!forceRefresh && cachedQpayToken && cachedQpayExpiry > now + 30_000) {
     return cachedQpayToken;
   }
   const basic = Buffer.from(`${cfg.qpayClientId}:${cfg.qpaySecret}`).toString(
@@ -203,7 +195,7 @@ async function getQpayToken(cfg) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.access_token) {
     throw new Error(
-      data?.message || data?.error || `QPay auth failed (${res.status})`,
+      formatQpayErrorMessage(data, `QPay auth failed (${res.status})`),
     );
   }
   cachedQpayToken = data.access_token;
@@ -211,6 +203,81 @@ async function getQpayToken(cfg) {
   cachedQpayExpiry =
     expSec > 1_000_000_000 ? expSec * 1000 : now + expSec * 1000;
   return cachedQpayToken;
+}
+
+async function fetchQpayJsonWithRetry(
+  cfg,
+  endpointPath,
+  { method = "POST", body = null } = {},
+) {
+  const send = async (token) => {
+    const res = await fetch(`${cfg.qpayBaseUrl}${endpointPath}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: body != null ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  };
+
+  let token = await getQpayToken(cfg);
+  let result = await send(token);
+  if (result.status === 401) {
+    resetQpayTokenCache();
+    token = await getQpayToken(cfg, { forceRefresh: true });
+    result = await send(token);
+  }
+  return result;
+}
+
+async function fetchQpayPaymentCheck(cfg, qpayInvoiceId) {
+  return fetchQpayJsonWithRetry(cfg, "/payment/check", {
+    method: "POST",
+    body: buildQpayCheckPayload(qpayInvoiceId),
+  });
+}
+
+async function sendTelegramQpayAlert(envSource, text) {
+  const botToken = String(envSource?.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatId = String(envSource?.TELEGRAM_ADMIN_CHAT_ID || "").trim();
+  if (!botToken || !chatId || !text) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: String(text).slice(0, 3800),
+        disable_web_page_preview: true,
+      }),
+    });
+  } catch {
+    // Non-blocking alert — never break payment flow
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function isAdminUser(adminDb, user) {
+  if (!user?.id) return false;
+  const email = String(user.email || "").trim().toLowerCase();
+  if (email === "artmongolian1@gmail.com") return true;
+  const { data } = await adminDb
+    .from("streambert_profiles")
+    .select("is_admin, email")
+    .eq("id", user.id)
+    .maybeSingle();
+  return Boolean(
+    data?.is_admin ||
+      String(data?.email || "").trim().toLowerCase() ===
+        "artmongolian1@gmail.com",
+  );
 }
 
 function evaluateQpayPaid(data, expectedAmount = 0) {
@@ -565,37 +632,83 @@ async function handleQpayCreate(req, res, envSource = process.env) {
       appliedPromoCode = rawPromo;
     }
 
+    // Double-pay prevention: before creating a fresh invoice, verify whether user already paid a recent pending one for this plan
+    try {
+      const recentCutoff = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      const { data: recentPending } = await adminDb
+        .from("payments")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("plan_id", String(plan.id))
+        .eq("amount", amount)
+        .eq("access_type", "katdrama_vip")
+        .eq("status", "pending")
+        .gte("created_at", recentCutoff)
+        .order("created_at", { ascending: false })
+        .limit(2);
+
+      for (const prev of recentPending || []) {
+        if (!prev?.qpay_invoice_id) continue;
+        const prevCheck = await fetchQpayPaymentCheck(cfg, prev.qpay_invoice_id);
+        if (prevCheck.ok) {
+          const st = evaluateQpayPaid(prevCheck.data, Number(prev.amount));
+          if (st.isPaid) {
+            const fulfilled = await fulfillPayment(
+              adminDb,
+              prev,
+              st.qpayPaymentId,
+            );
+            if (fulfilled.granted) {
+              await sendTelegramQpayAlert(
+                envSource,
+                `💰 UZVERSE QPay төлбөр баталгаажлаа (Давхар төлбөрөөс сэргийлсэн)\nХэрэглэгч: ${profile?.full_name || profile?.email || user.email || user.id} (${profile?.unique_id || "—"})\nБагц: ${fulfilled.planTitle || plan.title}\nДүн: ${Number(prev.amount).toLocaleString()}₮`,
+              );
+            }
+            return res.status(200).json({
+              ok: true,
+              alreadyPaid: true,
+              paid: true,
+              isSecret: Boolean(fulfilled.isSecret),
+              newExpiration: fulfilled.newExpiration,
+              planTitle: fulfilled.planTitle || plan.title,
+            });
+          }
+        }
+      }
+    } catch {}
+
     const senderInvoiceNo = `KAT-${Date.now()}-${Math.random()
       .toString(36)
       .slice(2, 8)
       .toUpperCase()}`;
     const callbackUrl = buildCallbackUrl(req, cfg, senderInvoiceNo);
 
-    const token = await getQpayToken(cfg);
-    const qpayRes = await fetch(`${cfg.qpayBaseUrl}/invoice`, {
+    const qpayRes = await fetchQpayJsonWithRetry(cfg, "/invoice", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
+      body: {
         invoice_code: cfg.qpayInvoiceCode,
         sender_invoice_no: senderInvoiceNo,
         invoice_receiver_code: "terminal",
         invoice_description: `UZVERSE ${plan.title} (${profile?.unique_id || user.email || user.id})`,
         amount,
         callback_url: callbackUrl,
-      }),
+      },
     });
 
-    const qpayData = await qpayRes.json().catch(() => ({}));
+    const qpayData = qpayRes.data || {};
     if (!qpayRes.ok || !qpayData?.invoice_id) {
+      const errMsg = formatQpayErrorMessage(
+        qpayData,
+        `QPay нэхэмжлэх үүсгэхэд алдаа гарлаа (${qpayRes.status})`,
+      );
+      console.error("[QPay create] QPay API error:", qpayRes.status, errMsg);
+      await sendTelegramQpayAlert(
+        envSource,
+        `⚠️ QPay нэхэмжлэх үүсгэх алдаа (${qpayRes.status})\nХэрэглэгч: ${user.email || user.id}\nБагц: ${plan.title} (${amount}₮)\nАлдаа: ${errMsg}`,
+      );
       return res.status(400).json({
         ok: false,
-        error:
-          qpayData?.message ||
-          qpayData?.error ||
-          `QPay нэхэмжлэх үүсгэхэд алдаа гарлаа (${qpayRes.status})`,
+        error: errMsg,
       });
     }
 
@@ -689,7 +802,7 @@ async function handleQpayCheck(req, res, envSource = process.env) {
 
     const adminDb = createAdminSupabase(cfg);
 
-    const reconcileRecentPending = async (excludePaymentId = null, existingToken = null) => {
+    const reconcileRecentPending = async (excludePaymentId = null) => {
       const cutoffIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
       const { data: pendingRows } = await adminDb
         .from("payments")
@@ -706,13 +819,18 @@ async function handleQpayCheck(req, res, envSource = process.env) {
       );
       if (candidates.length === 0) return null;
 
-      const token = existingToken || (await getQpayToken(cfg));
       for (const row of candidates) {
-        const check = await fetchQpayPaymentCheck(cfg, token, row.qpay_invoice_id);
+        const check = await fetchQpayPaymentCheck(cfg, row.qpay_invoice_id);
         if (!check.ok) continue;
         const st = evaluateQpayPaid(check.data, Number(row.amount));
         if (st.isPaid) {
           const result = await fulfillPayment(adminDb, row, st.qpayPaymentId);
+          if (result.granted) {
+            await sendTelegramQpayAlert(
+              envSource,
+              `💰 UZVERSE QPay төлбөр баталгаажлаа (Нөхөн шалгалт)\nХэрэглэгч: ${user.email || user.id}\nБагц: ${result.planTitle || row.plan_id}\nДүн: ${Number(row.amount).toLocaleString()}₮`,
+            );
+          }
           return {
             ok: true,
             paid: true,
@@ -727,7 +845,7 @@ async function handleQpayCheck(req, res, envSource = process.env) {
     };
 
     if (!paymentId && !qpayInvoiceId && reconcilePending) {
-      const reconciled = await reconcileRecentPending(null, null);
+      const reconciled = await reconcileRecentPending(null);
       if (reconciled) {
         return res.status(200).json(reconciled);
       }
@@ -773,14 +891,17 @@ async function handleQpayCheck(req, res, envSource = process.env) {
       return res.status(200).json({ ok: true, paid: false });
     }
 
-    const token = await getQpayToken(cfg);
-    const check = await fetchQpayPaymentCheck(cfg, token, payment.qpay_invoice_id);
+    const check = await fetchQpayPaymentCheck(cfg, payment.qpay_invoice_id);
     if (!check.ok) {
       const errMsg = formatQpayErrorMessage(
         check.data,
         `QPay шалгах алдаа (${check.status})`,
       );
       console.error("[QPay check] QPay API error:", check.status, errMsg);
+      await sendTelegramQpayAlert(
+        envSource,
+        `⚠️ QPay check алдаа (${check.status})\nХэрэглэгч: ${user.email || user.id}\nНэхэмжлэх: ${payment.transaction_id || payment.id}\nАлдаа: ${errMsg}`,
+      );
       return res.status(400).json({ ok: false, error: errMsg });
     }
 
@@ -788,7 +909,7 @@ async function handleQpayCheck(req, res, envSource = process.env) {
     if (!st.isPaid) {
       // Also check if user paid an earlier recent pending invoice (e.g. regenerated QR after paying)
       if (reconcilePending) {
-        const reconciled = await reconcileRecentPending(payment.id, token);
+        const reconciled = await reconcileRecentPending(payment.id);
         if (reconciled) {
           return res.status(200).json(reconciled);
         }
@@ -801,6 +922,12 @@ async function handleQpayCheck(req, res, envSource = process.env) {
     }
 
     const result = await fulfillPayment(adminDb, payment, st.qpayPaymentId);
+    if (result.granted) {
+      await sendTelegramQpayAlert(
+        envSource,
+        `💰 UZVERSE QPay төлбөр баталгаажлаа!\nХэрэглэгч: ${user.email || user.id}\nБагц: ${result.planTitle || payment.plan_id}\nДүн: ${Number(payment.amount).toLocaleString()}₮`,
+      );
+    }
     return res.status(200).json({
       ok: true,
       paid: true,
@@ -838,19 +965,29 @@ async function handleQpayCallback(req, res, envSource = process.env) {
       .maybeSingle();
 
     if (payment && payment.status === "pending" && payment.qpay_invoice_id) {
-      const token = await getQpayToken(cfg);
-      const check = await fetchQpayPaymentCheck(cfg, token, payment.qpay_invoice_id);
+      const check = await fetchQpayPaymentCheck(cfg, payment.qpay_invoice_id);
       if (check.ok) {
         const st = evaluateQpayPaid(check.data, Number(payment.amount));
         if (st.isPaid) {
-          await fulfillPayment(adminDb, payment, st.qpayPaymentId);
+          const result = await fulfillPayment(adminDb, payment, st.qpayPaymentId);
+          if (result.granted) {
+            await sendTelegramQpayAlert(
+              envSource,
+              `💰 UZVERSE QPay төлбөр (Webhook Callback)!\nНэхэмжлэх: ${invoiceNo}\nБагц: ${result.planTitle || payment.plan_id}\nДүн: ${Number(payment.amount).toLocaleString()}₮`,
+            );
+          }
         }
       } else {
+        const errMsg = formatQpayErrorMessage(check.data);
         console.error(
           "[QPay callback] QPay check failed:",
           invoiceNo,
           check.status,
-          formatQpayErrorMessage(check.data),
+          errMsg,
+        );
+        await sendTelegramQpayAlert(
+          envSource,
+          `⚠️ QPay Webhook алдаа (${check.status})\nНэхэмжлэх: ${invoiceNo}\nАлдаа: ${errMsg}`,
         );
       }
     }
@@ -861,14 +998,132 @@ async function handleQpayCallback(req, res, envSource = process.env) {
   return res.status(200).send("SUCCESS");
 }
 
+async function handleQpayReconcileAll(req, res, envSource = process.env) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ ok: false, error: "Method not allowed" });
+  }
+  const cfg = getQpayRuntimeConfig(envSource);
+  if (!cfg.configured) {
+    return res.status(400).json({
+      ok: false,
+      notConfigured: true,
+      error: "QPay түлхүүрүүд тохируулагдаагүй байна.",
+    });
+  }
+  if (cfg.projectMismatch) {
+    return res.status(500).json({
+      ok: false,
+      error: `SUPABASE_SERVICE_ROLE_KEY нь өөр төсөл (${cfg.serviceKeyRef}) дээр байна.`,
+    });
+  }
+
+  const auth = await verifyBearerUser(cfg, String(req.headers.authorization || ""));
+  if (!auth.ok) {
+    return res.status(auth.status).json({ ok: false, error: auth.error });
+  }
+
+  const adminDb = createAdminSupabase(cfg);
+  const adminOk = await isAdminUser(adminDb, auth.user);
+  if (!adminOk) {
+    return res
+      .status(403)
+      .json({ ok: false, error: "Зөвхөн админ эрхтэй хэрэглэгч ашиглана." });
+  }
+
+  try {
+    const cutoffIso = new Date(
+      Date.now() - 14 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    const expireBeforeMs = Date.now() - 24 * 60 * 60 * 1000;
+
+    const { data: pendingRows, error: fetchErr } = await adminDb
+      .from("payments")
+      .select("*")
+      .eq("access_type", "katdrama_vip")
+      .eq("status", "pending")
+      .gte("created_at", cutoffIso)
+      .order("created_at", { ascending: false })
+      .limit(30);
+
+    if (fetchErr) {
+      return res.status(500).json({ ok: false, error: fetchErr.message });
+    }
+
+    const rows = (pendingRows || []).filter((r) => r.qpay_invoice_id);
+    const fulfilledList = [];
+    let expiredMarked = 0;
+    let stillPending = 0;
+    let errors = 0;
+
+    for (const row of rows) {
+      try {
+        const check = await fetchQpayPaymentCheck(cfg, row.qpay_invoice_id);
+        if (!check.ok) {
+          errors += 1;
+          continue;
+        }
+        const st = evaluateQpayPaid(check.data, Number(row.amount));
+        if (st.isPaid) {
+          const result = await fulfillPayment(adminDb, row, st.qpayPaymentId);
+          fulfilledList.push({
+            paymentId: row.id,
+            userId: row.user_id,
+            amount: row.amount,
+            planTitle: result.planTitle || row.plan_id,
+            isSecret: Boolean(result.isSecret),
+            granted: Boolean(result.granted),
+            newExpiration: result.newExpiration || null,
+          });
+        } else {
+          const createdMs = new Date(row.created_at).getTime();
+          if (Number.isFinite(createdMs) && createdMs < expireBeforeMs) {
+            await adminDb
+              .from("payments")
+              .update({
+                status: "expired",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", row.id)
+              .eq("status", "pending");
+            expiredMarked += 1;
+          } else {
+            stillPending += 1;
+          }
+        }
+      } catch {
+        errors += 1;
+      }
+    }
+
+    return res.status(200).json({
+      ok: true,
+      checked: rows.length,
+      fulfilled: fulfilledList.length,
+      fulfilledList,
+      expiredMarked,
+      stillPending,
+      errors,
+    });
+  } catch (err) {
+    console.error("[QPay reconcile] Error:", err);
+    return res
+      .status(500)
+      .json({ ok: false, error: err?.message || "QPay нөхөн шалгах алдаа." });
+  }
+}
+
 module.exports = {
   FALLBACK_PLANS,
   buildQpayCheckPayload,
   evaluateQpayPaid,
+  fetchQpayJsonWithRetry,
+  fetchQpayPaymentCheck,
   fulfillPayment,
   getQpayRuntimeConfig,
   handleQpayStatus,
   handleQpayCreate,
   handleQpayCheck,
   handleQpayCallback,
+  handleQpayReconcileAll,
+  resetQpayTokenCache,
 };

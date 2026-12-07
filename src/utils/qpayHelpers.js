@@ -120,3 +120,55 @@ export function applyPromoToPlan({
     discountAmount: Math.max(0, cleanBasePrice - finalPrice),
   };
 }
+
+const TOP_MN_BANK_PATTERNS = [
+  /khan|хаан/i,
+  /golomt|голомт/i,
+  /social\s*pay/i,
+  /tdb|trade\s*and\s*development|худалдаа/i,
+  /xac|хас/i,
+  /\bm\s*bank\b|м\s*банк|mbank/i,
+  /state\s*bank|төрийн/i,
+  /monpay|монпэй/i,
+  /most\s*money|мост/i,
+  /bogd|богд/i,
+  /capitron|капитрон/i,
+  /ard|ард/i,
+];
+
+/**
+ * Prioritize the most popular Mongolian bank apps first while preserving relative order for others.
+ */
+export function sortQpayBankApps(urls) {
+  if (!Array.isArray(urls)) return [];
+  const rank = (item) => {
+    const hay = `${item?.name || ""} ${item?.description || ""} ${item?.link || ""}`;
+    for (let i = 0; i < TOP_MN_BANK_PATTERNS.length; i++) {
+      if (TOP_MN_BANK_PATTERNS[i].test(hay)) return i;
+    }
+    return TOP_MN_BANK_PATTERNS.length;
+  };
+  return urls
+    .filter((u) => u && u.link)
+    .map((item, idx) => ({ item, idx, r: rank(item) }))
+    .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.idx - b.idx))
+    .map((x) => x.item);
+}
+
+/**
+ * True for standard http(s) links; false for mobile custom URI schemes (khanbank://, qpaywallet://, etc.).
+ * Mobile deep links must NOT use target="_blank" or iOS Safari opens a stuck blank tab.
+ */
+export function isExternalHttpUrl(url) {
+  return /^https?:\/\//i.test(String(url || "").trim());
+}
+
+/**
+ * Format remaining seconds as MM:SS countdown string.
+ */
+export function formatCountdownSeconds(totalSeconds) {
+  const clean = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(clean / 60);
+  const secs = clean % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}

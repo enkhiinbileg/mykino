@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   useAuth,
   fetchPricingPlans,
@@ -10,9 +10,48 @@ import {
   validatePromoCode,
   isSecretPlan,
 } from "../utils/auth";
+import {
+  sortQpayBankApps,
+  isExternalHttpUrl,
+  formatCountdownSeconds,
+} from "../utils/qpayHelpers";
 import { storage } from "../utils/storage";
 import { getSupabase } from "../utils/supabase";
 import { isHentaiOnlyMode } from "../utils/adminCatalog";
+
+const QPAY_SESSION_CACHE_KEY = "uzverse_active_qpay_invoice_v1";
+const QPAY_QR_TTL_SEC = 15 * 60; // 15 min countdown
+
+function readCachedQpayInvoice(userId, planId, promoCode) {
+  try {
+    const raw = sessionStorage.getItem(QPAY_SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.qpayInvoiceId) return null;
+    if (
+      parsed._userId !== userId ||
+      parsed._planId !== planId ||
+      (parsed._promoCode || "") !== (promoCode || "")
+    ) {
+      return null;
+    }
+    const ageMs = Date.now() - Number(parsed._createdAt || 0);
+    if (ageMs < 0 || ageMs > 12 * 60 * 1000) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedQpayInvoice(inv) {
+  try {
+    if (!inv) {
+      sessionStorage.removeItem(QPAY_SESSION_CACHE_KEY);
+      return;
+    }
+    sessionStorage.setItem(QPAY_SESSION_CACHE_KEY, JSON.stringify(inv));
+  } catch {}
+}
 
 const VIP_BANK_CONFIG_KEY = "vipBankConfig";
 const SUPABASE_APP_CONFIG_KEY = "vip_bank_config";
@@ -135,10 +174,14 @@ export default function VipModal({
   const [qpayInvoice, setQpayInvoice] = useState(null);
   const [creatingQpay, setCreatingQpay] = useState(false);
   const [qpayError, setQpayError] = useState(null);
+  const [qpaySecondsLeft, setQpaySecondsLeft] = useState(QPAY_QR_TTL_SEC);
+  const [qpayCompleted, setQpayCompleted] = useState(false);
+  const [checkingPendingRowId, setCheckingPendingRowId] = useState(null);
   const [promoCode, setPromoCode] = useState("");
   const [promoApplied, setPromoApplied] = useState(null);
   const [promoError, setPromoError] = useState(null);
   const [checkingPromo, setCheckingPromo] = useState(false);
+  const lastQuickCheckAtRef = useRef(0);
 
   useEffect(() => {
     let mounted = true;
@@ -209,7 +252,32 @@ export default function VipModal({
     setPromoApplied(null);
     setPromoError(null);
     setQpayInvoice(null);
+    setQpayCompleted(false);
   }, [selectedPlan?.id]);
+
+  const handlePaymentSuccess = useCallback(
+    async (res, fallbackPlan = null) => {
+      writeCachedQpayInvoice(null);
+      setQpayInvoice(null);
+      setQpayCompleted(true);
+      await refreshProfile();
+      if (user?.id) {
+        const latestPayments = await fetchUserPayments(user.id);
+        setPayments(latestPayments);
+      }
+      const isSecretTier =
+        res?.isSecret !== undefined
+          ? Boolean(res.isSecret)
+          : isSecretPlan(fallbackPlan || selectedPlan);
+      const tierLabel = isSecretTier ? "Secret (18+)" : "VIP";
+      setStatusMsg({
+        type: "success",
+        text: `🎉 QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
+      });
+      onToast?.(`🎉 QPay төлбөр баталгаажиж ${tierLabel} эрх идэвхжлээ!`);
+    },
+    [user?.id, refreshProfile, onToast, selectedPlan],
+  );
 
   const handleApplyPromo = async () => {
     if (!selectedPlan || !promoCode.trim()) return;
@@ -223,6 +291,8 @@ export default function VipModal({
       } else {
         setPromoApplied(res);
         setQpayInvoice(null); // regenerate QPay QR with discounted amount
+        setQpayCompleted(false);
+        writeCachedQpayInvoice(null);
       }
     } finally {
       setCheckingPromo(false);
@@ -230,19 +300,32 @@ export default function VipModal({
   };
 
   const handleStartQpayInvoice = useCallback(
-    async (plan) => {
+    async (plan, { forceFresh = false } = {}) => {
       if (!user || !plan) return;
+      if (forceFresh) {
+        writeCachedQpayInvoice(null);
+      }
       setCreatingQpay(true);
       setQpayError(null);
       setStatusMsg(null);
+      setQpayCompleted(false);
       try {
         const res = await createQpayInvoice(plan.id, activePromoCode);
+        if (res?.ok && (res.alreadyPaid || res.paid)) {
+          await handlePaymentSuccess(res, plan);
+          return;
+        }
         if (res?.ok && res.qpayInvoiceId) {
-          setQpayInvoice({
+          const nextInv = {
             ...res,
+            _userId: user.id,
             _planId: plan.id,
             _promoCode: activePromoCode,
-          });
+            _createdAt: Date.now(),
+          };
+          writeCachedQpayInvoice(nextInv);
+          setQpayInvoice(nextInv);
+          setQpaySecondsLeft(QPAY_QR_TTL_SEC);
           setQpayConfigured(true);
         } else {
           if (res?.notConfigured) {
@@ -255,12 +338,12 @@ export default function VipModal({
         setCreatingQpay(false);
       }
     },
-    [user, activePromoCode],
+    [user, activePromoCode, handlePaymentSuccess],
   );
 
-  // Auto-generate QPay QR when a plan is chosen under QPay tab
+  // Auto-generate (or resume cached) QPay QR when a plan is chosen under QPay tab
   useEffect(() => {
-    if (!selectedPlan || !user || payMethod !== "qpay") return;
+    if (!selectedPlan || !user || payMethod !== "qpay" || qpayCompleted) return;
     if (
       qpayInvoice &&
       qpayInvoice._planId === selectedPlan.id &&
@@ -268,6 +351,17 @@ export default function VipModal({
     ) {
       return;
     }
+
+    // Resume recent active QR from sessionStorage so returning from bank app / tab reload doesn't spawn duplicate invoices
+    const cached = readCachedQpayInvoice(user.id, selectedPlan.id, activePromoCode);
+    if (cached) {
+      const elapsedSec = Math.floor((Date.now() - Number(cached._createdAt || 0)) / 1000);
+      setQpayInvoice(cached);
+      setQpaySecondsLeft(Math.max(0, QPAY_QR_TTL_SEC - elapsedSec));
+      setQpayConfigured(true);
+      return;
+    }
+
     let active = true;
     (async () => {
       setCreatingQpay(true);
@@ -276,12 +370,21 @@ export default function VipModal({
       const res = await createQpayInvoice(selectedPlan.id, activePromoCode);
       if (!active) return;
       setCreatingQpay(false);
+      if (res?.ok && (res.alreadyPaid || res.paid)) {
+        await handlePaymentSuccess(res, selectedPlan);
+        return;
+      }
       if (res?.ok && res.qpayInvoiceId) {
-        setQpayInvoice({
+        const nextInv = {
           ...res,
+          _userId: user.id,
           _planId: selectedPlan.id,
           _promoCode: activePromoCode,
-        });
+          _createdAt: Date.now(),
+        };
+        writeCachedQpayInvoice(nextInv);
+        setQpayInvoice(nextInv);
+        setQpaySecondsLeft(QPAY_QR_TTL_SEC);
         setQpayConfigured(true);
       } else {
         if (res?.notConfigured) {
@@ -294,42 +397,72 @@ export default function VipModal({
     return () => {
       active = false;
     };
-  }, [selectedPlan, user, payMethod, activePromoCode, qpayInvoice]);
+  }, [
+    selectedPlan,
+    user,
+    payMethod,
+    activePromoCode,
+    qpayInvoice,
+    qpayCompleted,
+    handlePaymentSuccess,
+  ]);
 
-  // Auto-poll QPay every 4 seconds while QR is displayed
+  // Countdown timer for active QPay QR
+  useEffect(() => {
+    if (!qpayInvoice?.qpayInvoiceId || payMethod !== "qpay") return;
+    const tick = () => {
+      const elapsedSec = Math.floor(
+        (Date.now() - Number(qpayInvoice._createdAt || Date.now())) / 1000,
+      );
+      setQpaySecondsLeft(Math.max(0, QPAY_QR_TTL_SEC - elapsedSec));
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [qpayInvoice, payMethod]);
+
+  // Auto-poll QPay every 4s AND immediately when returning from mobile bank app (visibilitychange / focus)
   useEffect(() => {
     if (!qpayInvoice?.qpayInvoiceId || !user || payMethod !== "qpay") return;
     let stopped = false;
 
-    const timer = setInterval(async () => {
+    const runCheck = async (reconcile = false) => {
       if (stopped) return;
+      const now = Date.now();
+      if (now - lastQuickCheckAtRef.current < 1500) return;
+      lastQuickCheckAtRef.current = now;
+
       const res = await checkQpayPayment({
         paymentId: qpayInvoice.paymentId,
         qpayInvoiceId: qpayInvoice.qpayInvoiceId,
+        reconcilePending: reconcile,
       });
       if (stopped) return;
       if (res?.ok && res.paid) {
-        clearInterval(timer);
-        await refreshProfile();
-        const latestPayments = await fetchUserPayments(user.id);
-        setPayments(latestPayments);
-        setQpayInvoice(null);
-        const isSecretTier =
-          Boolean(res?.isSecret) || isSecretPlan(selectedPlan);
-        const tierLabel = isSecretTier ? "Secret (18+)" : "VIP";
-        setStatusMsg({
-          type: "success",
-          text: `🎉 QPay төлбөр баталгаажлаа! Таны ${tierLabel} эрх амжилттай идэвхжлээ!`,
-        });
-        onToast?.(`🎉 QPay төлбөр баталгаажиж ${tierLabel} эрх идэвхжлээ!`);
+        stopped = true;
+        await handlePaymentSuccess(res, selectedPlan);
       }
+    };
+
+    const timer = setInterval(() => {
+      runCheck(false);
     }, 4000);
+
+    const onReturnFromBank = () => {
+      if (document.visibilityState === "hidden") return;
+      runCheck(true);
+    };
+
+    document.addEventListener("visibilitychange", onReturnFromBank);
+    window.addEventListener("focus", onReturnFromBank);
 
     return () => {
       stopped = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onReturnFromBank);
+      window.removeEventListener("focus", onReturnFromBank);
     };
-  }, [qpayInvoice, user, payMethod, refreshProfile, onToast, selectedPlan]);
+  }, [qpayInvoice, user, payMethod, selectedPlan, handlePaymentSuccess]);
 
   const standardPlans = plans.filter((p) => !isSecretPlan(p));
   const secretPlans = plans.filter((p) => isSecretPlan(p));
@@ -357,35 +490,13 @@ export default function VipModal({
           reconcilePending: true,
         });
         if (qRes?.ok && qRes.paid) {
-          await refreshProfile();
-          const latestPayments = await fetchUserPayments(user.id);
-          setPayments(latestPayments);
-          setQpayInvoice(null);
-          const resolvedTierLabel =
-            qRes.isSecret !== undefined
-              ? qRes.isSecret
-                ? "Secret (18+)"
-                : "VIP"
-              : tierLabel;
-          setStatusMsg({
-            type: "success",
-            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${resolvedTierLabel} эрх амжилттай идэвхжлээ!`,
-          });
-          onToast?.(`🎉 QPay төлбөр баталгаажлаа!`);
+          await handlePaymentSuccess(qRes, selectedPlan);
           return;
         }
       } else if (payMethod === "qpay") {
         const qRes = await checkQpayPayment({ reconcilePending: true });
         if (qRes?.ok && qRes.paid) {
-          await refreshProfile();
-          const latestPayments = await fetchUserPayments(user.id);
-          setPayments(latestPayments);
-          const resolvedTierLabel = qRes.isSecret ? "Secret (18+)" : "VIP";
-          setStatusMsg({
-            type: "success",
-            text: `🎉 QPay төлбөр баталгаажлаа! Таны ${resolvedTierLabel} эрх амжилттай идэвхжлээ!`,
-          });
-          onToast?.(`🎉 QPay төлбөр баталгаажлаа!`);
+          await handlePaymentSuccess(qRes, selectedPlan);
           return;
         }
       }
@@ -879,6 +990,8 @@ export default function VipModal({
                       setPromoApplied(null);
                       setPromoCode("");
                       setQpayInvoice(null);
+                      setQpayCompleted(false);
+                      writeCachedQpayInvoice(null);
                     }}
                   >
                     Арилгах
@@ -1004,6 +1117,38 @@ export default function VipModal({
                     <div style={{ fontSize: 28, marginBottom: 8 }}>⚡</div>
                     QPay QR нэхэмжлэх үүсгэж байна…
                   </div>
+                ) : qpayCompleted ? (
+                  <div style={{ textAlign: "center", padding: "24px 12px" }}>
+                    <div style={{ fontSize: 36, marginBottom: 8 }}>🎉</div>
+                    <div
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 800,
+                        color: "#3ecf8e",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Төлбөр амжилттай баталгаажлаа!
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: "var(--text2)",
+                        marginBottom: 14,
+                      }}
+                    >
+                      Таны {isSecretPlan(selectedPlan) ? "Secret (18+)" : "VIP"}{" "}
+                      эрх идэвхжлээ — одоо хязгааргүй үзэх боломжтой.
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={onClose}
+                      style={{ padding: "8px 20px", fontSize: 13 }}
+                    >
+                      ✓ Үзэж эхлэх
+                    </button>
+                  </div>
                 ) : qpayInvoice ? (
                   <div className="kat-qpay-grid">
                     {/* QR Code Box */}
@@ -1015,6 +1160,8 @@ export default function VipModal({
                           padding: 12,
                           borderRadius: 14,
                           boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+                          opacity: qpaySecondsLeft === 0 ? 0.35 : 1,
+                          transition: "opacity 0.2s ease",
                         }}
                       >
                         {qpayInvoice.qrImage ? (
@@ -1040,15 +1187,40 @@ export default function VipModal({
                         )}
                       </div>
 
+                      {qpaySecondsLeft > 0 ? (
+                        <div className="kat-qpay-live-pill">
+                          <span className="kat-qpay-pulse-dot" />
+                          <span>
+                            Төлбөр хүлээж байна •{" "}
+                            {formatCountdownSeconds(qpaySecondsLeft)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div style={{ marginTop: 10 }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() =>
+                              handleStartQpayInvoice(selectedPlan, {
+                                forceFresh: true,
+                              })
+                            }
+                            style={{ fontSize: 12, padding: "6px 12px" }}
+                          >
+                            🔄 Шинэ QR үүсгэх
+                          </button>
+                        </div>
+                      )}
+
                       <div
                         style={{
-                          marginTop: 10,
-                          fontSize: 12,
+                          marginTop: 7,
+                          fontSize: 11.5,
                           color: "#3ecf8e",
                           fontWeight: 600,
                         }}
                       >
-                        ● Төлмөгц{" "}
+                        Төлмөгц{" "}
                         {isSecretPlan(selectedPlan) ? "Secret (18+)" : "VIP"} эрх
                         автоматаар идэвхжинэ
                       </div>
@@ -1079,50 +1251,53 @@ export default function VipModal({
                       {Array.isArray(qpayInvoice.urls) &&
                       qpayInvoice.urls.length > 0 ? (
                         <div className="kat-qpay-bank-list">
-                          {qpayInvoice.urls.map((bank, idx) => (
-                            <a
-                              key={bank.name || idx}
-                              href={bank.link}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 8,
-                                padding: "8px 10px",
-                                borderRadius: 9,
-                                background: "var(--surface2)",
-                                border: "1px solid var(--border)",
-                                color: "#fff",
-                                textDecoration: "none",
-                                fontSize: 12,
-                                fontWeight: 600,
-                              }}
-                            >
-                              {bank.logo && (
-                                <img
-                                  src={bank.logo}
-                                  alt={bank.name}
-                                  style={{
-                                    width: 22,
-                                    height: 22,
-                                    borderRadius: 5,
-                                    objectFit: "cover",
-                                    flexShrink: 0,
-                                  }}
-                                />
-                              )}
-                              <span
+                          {sortQpayBankApps(qpayInvoice.urls).map((bank, idx) => {
+                            const isHttp = isExternalHttpUrl(bank.link);
+                            return (
+                              <a
+                                key={bank.name || idx}
+                                href={bank.link}
+                                target={isHttp ? "_blank" : undefined}
+                                rel={isHttp ? "noopener noreferrer" : undefined}
                                 style={{
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 8,
+                                  padding: "8px 10px",
+                                  borderRadius: 9,
+                                  background: "var(--surface2)",
+                                  border: "1px solid var(--border)",
+                                  color: "#fff",
+                                  textDecoration: "none",
+                                  fontSize: 12,
+                                  fontWeight: 600,
                                 }}
                               >
-                                {bank.description || bank.name}
-                              </span>
-                            </a>
-                          ))}
+                                {bank.logo && (
+                                  <img
+                                    src={bank.logo}
+                                    alt={bank.name}
+                                    style={{
+                                      width: 22,
+                                      height: 22,
+                                      borderRadius: 5,
+                                      objectFit: "cover",
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                )}
+                                <span
+                                  style={{
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {bank.description || bank.name}
+                                </span>
+                              </a>
+                            );
+                          })}
                         </div>
                       ) : (
                         <div
@@ -1168,7 +1343,7 @@ export default function VipModal({
                     >
                       ⚠️ {qpayError || "QPay нэхэмжлэх үүсгэхэд алдаа гарлаа."}
                     </div>
-                    {!qpayConfigured && (
+                    {!qpayConfigured && isAdmin && (
                       <div
                         style={{
                           fontSize: 12,
@@ -1177,10 +1352,8 @@ export default function VipModal({
                           lineHeight: 1.5,
                         }}
                       >
-                        QPay Merchant API-ийн <code>QPAY_USERNAME</code>,{" "}
-                        <code>QPAY_PASSWORD</code>,{" "}
-                        <code>QPAY_INVOICE_CODE</code> нууц түлхүүрийг
-                        Supabase-д оруулмагц QR код автоматаар гарч ирнэ.
+                        Админ тэмдэглэл: QPay Merchant API түлхүүрүүдийг Vercel
+                        болон Supabase дээр шалгана уу.
                       </div>
                     )}
                     <div
@@ -1194,7 +1367,11 @@ export default function VipModal({
                       <button
                         type="button"
                         className="btn btn-secondary"
-                        onClick={() => handleStartQpayInvoice(selectedPlan)}
+                        onClick={() =>
+                          handleStartQpayInvoice(selectedPlan, {
+                            forceFresh: true,
+                          })
+                        }
                         style={{ fontSize: 12.5, padding: "8px 14px" }}
                       >
                         🔄 QPay дахин оролдох
@@ -1276,12 +1453,22 @@ export default function VipModal({
                         className="kat-pay-val"
                         style={{ color: "var(--gold)" }}
                       >
-                        {Number(selectedPlan.price).toLocaleString()}₮
+                        {(promoApplied
+                          ? promoApplied.finalAmount
+                          : Number(selectedPlan.price)
+                        ).toLocaleString()}₮
                       </strong>
                       <button
                         type="button"
                         className="kat-copy-mini"
-                        onClick={() => copyText(selectedPlan.price, "price")}
+                        onClick={() =>
+                          copyText(
+                            promoApplied
+                              ? promoApplied.finalAmount
+                              : selectedPlan.price,
+                            "price",
+                          )
+                        }
                       >
                         {copiedField === "price" ? "✓" : "Хуулах"}
                       </button>
@@ -1591,6 +1778,9 @@ export default function VipModal({
                       </span>
                       <span
                         style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
                           color:
                             pmt.status === "completed"
                               ? "#3ecf8e"
@@ -1600,11 +1790,47 @@ export default function VipModal({
                           fontWeight: 600,
                         }}
                       >
-                        {pmt.status === "completed"
-                          ? "✓ Төлөгдсөн"
-                          : pmt.status === "pending"
-                            ? "⏳ Хүлээгдэж буй"
-                            : "Цуцлагдсан"}
+                        <span>
+                          {pmt.status === "completed"
+                            ? "✓ Төлөгдсөн"
+                            : pmt.status === "pending"
+                              ? "⏳ Хүлээгдэж буй"
+                              : "Хугацаа дууссан"}
+                        </span>
+                        {pmt.status === "pending" &&
+                          String(pmt.id || "").startsWith("qpay-") && (
+                            <button
+                              type="button"
+                              className="kat-copy-mini"
+                              disabled={checkingPendingRowId === pmt.id}
+                              onClick={async () => {
+                                const rawPaymentId = String(pmt.id).replace(
+                                  /^qpay-/,
+                                  "",
+                                );
+                                setCheckingPendingRowId(pmt.id);
+                                try {
+                                  const res = await checkQpayPayment({
+                                    paymentId: rawPaymentId,
+                                    reconcilePending: true,
+                                  });
+                                  if (res?.ok && res.paid) {
+                                    await handlePaymentSuccess(res);
+                                  } else {
+                                    onToast?.(
+                                      "ℹ️ Энэ нэхэмжлэх хараахан төлөгдөөгүй байна.",
+                                    );
+                                  }
+                                } finally {
+                                  setCheckingPendingRowId(null);
+                                }
+                              }}
+                            >
+                              {checkingPendingRowId === pmt.id
+                                ? "…"
+                                : "🔄 Шалгах"}
+                            </button>
+                          )}
                       </span>
                     </div>
                   ))}
