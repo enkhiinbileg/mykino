@@ -7,7 +7,11 @@ import {
   BookmarkIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  FacebookIcon,
+  ExternalLinkIcon,
+  SocialIcon,
 } from "../components/Icons";
+import { FACEBOOK_PAGE_URL, openSocialLink } from "../utils/socialLinks";
 import { imgUrl, tmdbFetch } from "../utils/api";
 import { useRatings, getRatingForItem } from "../utils/useRatings";
 import { isRestricted } from "../utils/ageRating";
@@ -90,6 +94,7 @@ export default function HomePage({
   activeCategory = "all",
   onSelectCategory,
   onOpenAdmin = null,
+  onOpenSocial = null,
   canAccessAnime = undefined,
 }) {
   const [animeAccessState, setAnimeAccessState] = useState(() =>
@@ -2594,6 +2599,44 @@ export default function HomePage({
           )}
         </div>
       )}
+
+      <section className="kat-social-section" aria-label="Сошиал">
+        <div className="kat-social-banner">
+          <div className="kat-social-banner-info">
+            <span className="kat-social-banner-kicker">
+              <SocialIcon size={13} />
+              СОШИАЛ
+            </span>
+            <h2 className="kat-social-banner-title">Бидэнтэй нэгдээрэй</h2>
+            <p className="kat-social-banner-sub">
+              Шинэ анги, мэдээ мэдээлэл болон урамшууллыг манай Facebook хуудсаас
+              цаг алдалгүй аваарай.
+            </p>
+          </div>
+          <div className="kat-social-banner-actions">
+            <a
+              href={FACEBOOK_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="kat-social-fb-btn"
+              onClick={(e) => openSocialLink(FACEBOOK_PAGE_URL, e)}
+            >
+              <FacebookIcon size={17} />
+              <span>Facebook</span>
+              <ExternalLinkIcon size={13} />
+            </a>
+            {onOpenSocial && (
+              <button
+                type="button"
+                className="kat-social-more-btn"
+                onClick={onOpenSocial}
+              >
+                Сошиал хэсэг →
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

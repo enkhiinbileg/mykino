@@ -15,6 +15,8 @@ import {
   formatSrtTimestamp,
   analyzeSubtitleBlockQuality,
   polishSrtBlocksNetflixQc,
+  detectStretchedAsrLeadIns,
+  findSubtitleGaps,
 } from "../utils/mongolSubtitles";
 
 const PAGE_SIZE = 30;
@@ -132,9 +134,24 @@ export default function AdminSrtEditorPanel({
     return map;
   }, [sourceBlocks]);
 
-  const qcByIndex = useMemo(
-    () => blocks.map((b) => analyzeSubtitleBlockQuality(b)),
+  const stretchedAnalysis = useMemo(
+    () => detectStretchedAsrLeadIns(blocks),
     [blocks],
+  );
+
+  const missingGaps = useMemo(
+    () => findSubtitleGaps(blocks, { minGapSec: 25 }),
+    [blocks],
+  );
+
+  const qcByIndex = useMemo(
+    () =>
+      blocks.map((b, idx) =>
+        analyzeSubtitleBlockQuality(b, {
+          stretchedInfo: stretchedAnalysis.recommendations.get(idx) || null,
+        }),
+      ),
+    [blocks, stretchedAnalysis],
   );
 
   const qcSummary = useMemo(() => {
@@ -142,13 +159,24 @@ export default function AdminSrtEditorPanel({
     let longLines = 0;
     let fastCps = 0;
     let tooShort = 0;
+    let stretchedStart = 0;
+    let placeholders = 0;
     for (const q of qcByIndex) {
       if (q.issues.length > 0) issueCues += 1;
       if (q.issues.includes("long_line")) longLines += 1;
       if (q.issues.includes("fast_cps")) fastCps += 1;
       if (q.issues.includes("too_short")) tooShort += 1;
+      if (q.issues.includes("stretched_start")) stretchedStart += 1;
+      if (q.issues.includes("placeholder")) placeholders += 1;
     }
-    return { issueCues, longLines, fastCps, tooShort };
+    return {
+      issueCues,
+      longLines,
+      fastCps,
+      tooShort,
+      stretchedStart,
+      placeholders,
+    };
   }, [qcByIndex]);
 
   const filteredEntries = useMemo(() => {
@@ -271,6 +299,38 @@ export default function AdminSrtEditorPanel({
     );
   };
 
+  const handleInsertCueInGap = (gap) => {
+    if (!gap) return;
+    const startSec = Math.min(gap.endSec - 0.5, gap.startSec + 1.0);
+    const endSec = Math.min(gap.endSec - 0.1, startSec + 3.0);
+    const startStr = formatSrtTimestamp(startSec);
+    const endStr = formatSrtTimestamp(Math.max(startSec + 0.5, endSec));
+    const insertAt = Math.min(blocks.length, Math.max(0, gap.afterIndex + 1));
+    const newCue = {
+      id: insertAt + 1,
+      startSec,
+      endSec: Math.max(startSec + 0.5, endSec),
+      startStr,
+      endStr,
+      timeLine: `${startStr} --> ${endStr}`,
+      text: "Дутуу хадмалын мөр",
+    };
+    const nextBlocks = [
+      ...blocks.slice(0, insertAt),
+      newCue,
+      ...blocks.slice(insertAt),
+    ].map((b, i) => ({ ...b, id: i + 1 }));
+    setBlocks(nextBlocks);
+    setDirty(true);
+    setMode("cues");
+    setOnlyQcIssues(false);
+    setSearch("");
+    setPage(Math.floor(insertAt / PAGE_SIZE) + 1);
+    onShowToast?.(
+      `➕ ${startStr.slice(0, 8)} дээр шинэ мөр нэмлээ — бичвэрээ оруулаад «Хадгалах» дарна уу.`,
+    );
+  };
+
   const handleNetflixQcPolish = () => {
     const baseBlocks =
       mode === "raw" ? parseSrtBlocksDetailed(rawText) : blocks;
@@ -278,10 +338,14 @@ export default function AdminSrtEditorPanel({
       onShowToast?.("⚠️ Цэвэрлэх хадмал алга байна.");
       return;
     }
-    const { blocks: polished, fixedTextCount, fixedTimingCount } =
-      polishSrtBlocksNetflixQc(baseBlocks);
+    const {
+      blocks: polished,
+      fixedTextCount,
+      fixedTimingCount,
+      fixedLeadInCount = 0,
+    } = polishSrtBlocksNetflixQc(baseBlocks);
     if (fixedTextCount === 0 && fixedTimingCount === 0) {
-      onShowToast?.("✓ Бүх мөр Netflix CPL/CPS стандартад хэдийнэ нийцэж байна!");
+      onShowToast?.("✓ Бүх мөр Netflix QC стандартад хэдийнэ нийцэж байна!");
       return;
     }
     setBlocks(polished);
@@ -289,8 +353,10 @@ export default function AdminSrtEditorPanel({
       setRawText(buildSrtFromEditableBlocks(polished));
     }
     setDirty(true);
+    const leadInPart =
+      fixedLeadInCount > 0 ? `, ${fixedLeadInCount} хэт эрт эхэлсэн мөр` : "";
     onShowToast?.(
-      `✨ Netflix QC дууслаа: ${fixedTextCount} мөрийн таслал/зай, ${fixedTimingCount} цагийн алдаа засагдлаа — «Хадгалах» дарна уу.`,
+      `✨ Netflix QC дууслаа: ${fixedTextCount} мөрийн таслал/зай, ${fixedTimingCount} цагийн алдаа${leadInPart} засагдлаа — «Хадгалах» дарна уу.`,
     );
   };
 
@@ -404,7 +470,7 @@ export default function AdminSrtEditorPanel({
               }}
               title={
                 qcSummary.issueCues > 0
-                  ? `Урт мөр (>42): ${qcSummary.longLines}, Хурдан (>22 CPS): ${qcSummary.fastCps}, Богино (<0.8с): ${qcSummary.tooShort} — дарж шүүх`
+                  ? `Урт мөр (>42): ${qcSummary.longLines}, Хурдан (>22 CPS): ${qcSummary.fastCps}, Богино (<0.8с): ${qcSummary.tooShort}, Хэт эрт эхэлсэн: ${qcSummary.stretchedStart}, Дутуу тэмдэгт ([…], ?): ${qcSummary.placeholders} — дарж шүүх`
                   : "Бүх мөр Netflix QC стандартад цэвэр байна"
               }
               style={{
@@ -488,6 +554,48 @@ export default function AdminSrtEditorPanel({
           </button>
         </div>
       </div>
+
+      {missingGaps.length > 0 && (
+        <div
+          style={{
+            marginBottom: 10,
+            padding: "8px 11px",
+            borderRadius: 8,
+            background: "rgba(245, 158, 11, 0.12)",
+            border: "1px solid rgba(245, 158, 11, 0.38)",
+            color: "#fde68a",
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ fontWeight: 700 }}>
+            ⚠️ Хадмал тасарсан завсар илэрлээ ({missingGaps.length}) — эх .SRT дотор яриа орхигдсон байж болзошгүй:
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {missingGaps.slice(0, 6).map((gap, gi) => (
+              <button
+                key={`${gap.startStr}_${gi}`}
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => handleInsertCueInGap(gap)}
+                style={{
+                  padding: "3px 8px",
+                  fontSize: 11,
+                  color: "#fef08a",
+                  borderColor: "rgba(251, 191, 36, 0.45)",
+                  background: "rgba(245, 158, 11, 0.14)",
+                }}
+                title={`#${gap.afterIndex + 1} ба #${gap.beforeIndex + 1} мөрийн хооронд ${gap.gapSec}с завсар байна — дарж мөр нэмэх`}
+              >
+                ➕ {gap.startStr.slice(3, 8)} → {gap.endStr.slice(3, 8)} ({Math.round(gap.gapSec)}с)
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {saveError && (
         <div
@@ -847,6 +955,10 @@ export default function AdminSrtEditorPanel({
                       {qc.issues.includes("long_line") ? " · Урт" : ""}
                       {qc.issues.includes("fast_cps") ? " · Хурдан" : ""}
                       {qc.issues.includes("too_short") ? " · Богино" : ""}
+                      {qc.issues.includes("stretched_start")
+                        ? ` · Хэт эрт (${qc.duration}с)`
+                        : ""}
+                      {qc.issues.includes("placeholder") ? " · Дутуу" : ""}
                     </span>
                   )}
                 </div>

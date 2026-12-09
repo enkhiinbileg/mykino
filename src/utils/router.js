@@ -12,6 +12,7 @@ const VALID_STATIC_PAGES = new Set([
   "settings",
   "admin",
   "downloads",
+  "social",
 ]);
 
 function useHashRouting() {

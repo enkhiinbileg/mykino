@@ -86,6 +86,7 @@ const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const DownloadsPage = lazy(() => import("./pages/DownloadsPage"));
 const AdminPage = lazy(() => import("./pages/AdminPage"));
+const SocialPage = lazy(() => import("./pages/SocialPage"));
 import {
   checkForUpdatesWithFallback,
   DEFAULT_UPDATE_SOURCE,
@@ -963,6 +964,8 @@ function AppShell() {
       document.title = "Тохиргоо — UZVERSE";
     } else if (page === "admin") {
       document.title = "Админ самбар — UZVERSE";
+    } else if (page === "social") {
+      document.title = "Сошиал — UZVERSE";
     } else if (activeCategory === "anime" && canAccessAnime) {
       document.title = "Анимэ — UZVERSE";
     } else if (hentaiOnly) {
@@ -1498,6 +1501,7 @@ function AppShell() {
                 onOpenAdmin={
                   isAdmin ? (opts) => navigate("admin", opts || null) : null
                 }
+                onOpenSocial={() => navigate("social")}
               />
             )}
             {page === "movie" && selected && (
@@ -1602,6 +1606,12 @@ function AppShell() {
                     prev.map((d) => (d.id === id ? { ...d, ...updates } : d)),
                   )
                 }
+              />
+            )}
+            {page === "social" && (
+              <SocialPage
+                onBack={() => navigate("home")}
+                onOpenSupport={openSupportModal}
               />
             )}
           </Suspense>
@@ -1895,6 +1905,7 @@ function AppShell() {
         {isHentaiOnlyMode() &&
           page !== "settings" &&
           page !== "admin" &&
+          page !== "social" &&
           !(page === "home" && activeCategory === "anime" && canAccessAnime) &&
           !(
             (page === "movie" || page === "tv") &&

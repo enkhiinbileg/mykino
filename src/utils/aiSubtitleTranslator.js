@@ -18,6 +18,7 @@ import {
   analyzeSrtMongolianCoverage,
   normalizeDialogueText,
   splitCueToSpeakerTurns,
+  splitRawSrtBlocks,
 } from "./mongolSubtitles";
 import { addOrUpdateAdminItem, getAdminItem } from "./adminCatalog";
 import { logAdminActivitiesBatch } from "./adminActivityLog";
@@ -1708,7 +1709,7 @@ export function parseSrtBlocks(srtText) {
 
   // If input is WEBVTT, strip WEBVTT header
   const cleaned = normalized.replace(/^WEBVTT[^\n]*\n+/i, "");
-  const rawBlocks = cleaned.split(/\n\s*\n/);
+  const rawBlocks = splitRawSrtBlocks(cleaned);
   const blocks = [];
 
   for (const raw of rawBlocks) {

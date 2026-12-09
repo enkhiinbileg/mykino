@@ -913,6 +913,231 @@ export function formatSrtTimestamp(totalSeconds) {
   return `${pad2(h)}:${pad2(m)}:${pad2(s)},${pad3(ms)}`;
 }
 
+const SRT_TIMESTAMP_LINE_RE =
+  /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?(?:\s|$)/;
+const SRT_PURE_INDEX_LINE_RE = /^\s*\d+\s*$/;
+const PLACEHOLDER_SUBTITLE_RE =
+  /^(?:\[(?:\.{2,}|…+|эх хадмал тодорхойгүй|unclear|inaudible|missing|\?+)\]|\?+)$/i;
+
+/**
+ * Split normalized SRT/VTT text into individual cue blocks by timestamp lines,
+ * preserving every cue even when blank lines between consecutive cues are missing.
+ */
+export function splitRawSrtBlocks(normalizedText = "") {
+  const text = String(normalizedText || "");
+  if (!text.trim()) return [];
+  const lines = text.split("\n");
+  const tsIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (SRT_TIMESTAMP_LINE_RE.test(lines[i])) {
+      tsIndices.push(i);
+    }
+  }
+  if (tsIndices.length === 0) return [];
+
+  const blockStarts = tsIndices.map((tsIdx, k) => {
+    if (tsIdx === 0) return 0;
+    const prevLine = lines[tsIdx - 1];
+    if (!SRT_PURE_INDEX_LINE_RE.test(prevLine)) return tsIdx;
+    if (k === 0) return tsIdx - 1;
+    const prevTsIdx = tsIndices[k - 1];
+    // Only treat lines[tsIdx - 1] as cue index if cue k-1 still has at least one body line before it
+    if (tsIdx - 1 > prevTsIdx + 1) return tsIdx - 1;
+    return tsIdx;
+  });
+
+  const blocks = [];
+  for (let k = 0; k < tsIndices.length; k++) {
+    const startIdx = blockStarts[k];
+    const endIdx = k + 1 < tsIndices.length ? blockStarts[k + 1] : lines.length;
+    const slice = lines.slice(startIdx, endIdx);
+    while (slice.length > 0 && !slice[slice.length - 1].trim()) {
+      slice.pop();
+    }
+    if (slice.length > 0) {
+      blocks.push(slice.join("\n"));
+    }
+  }
+  return blocks;
+}
+
+export function isPlaceholderSubtitleText(rawText = "") {
+  const plain = String(rawText || "")
+    .replace(/\{\\[^}]+\}/g, "")
+    .replace(SUBTITLE_HTML_TAG_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!plain) return false;
+  return PLACEHOLDER_SUBTITLE_RE.test(plain);
+}
+
+function estimateNaturalSpeechDuration(rawText = "") {
+  const plain = String(rawText || "")
+    .replace(/\{\\[^}]+\}/g, "")
+    .replace(SUBTITLE_HTML_TAG_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!plain || PLACEHOLDER_SUBTITLE_RE.test(plain)) return 2.5;
+  return Math.min(7.0, Math.max(2.8, Math.round((plain.length / 9.5 + 1.6) * 10) / 10));
+}
+
+function isCueProtectedFromLeadInTrim(rawText = "") {
+  const plain = String(rawText || "")
+    .replace(/\{\\[^}]+\}/g, "")
+    .replace(SUBTITLE_HTML_TAG_RE, "")
+    .trim();
+  if (!plain) return true;
+  if (/[♪♫]/.test(plain)) return true;
+  const lines = plain
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length >= 2 && lines.filter((l) => DIALOGUE_LINE_START_RE.test(l)).length >= 2) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detect ASR/Whisper non-VAD stretched lead-in cues where `start` swallowed a long
+ * silent intro/pause (e.g. `00:00:00,630 --> 00:00:25,250`) while `end` aligns with
+ * when the spoken line actually finishes. Leaves normal human-timed subtitles untouched.
+ */
+export function detectStretchedAsrLeadIns(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const recommendations = new Map();
+  if (list.length < 2) {
+    return { isAsrChainedFile: false, zeroGapRatio: 0, recommendations };
+  }
+
+  const normalized = list.map((item) => {
+    const start =
+      item?.startStr !== undefined
+        ? parseSrtTimestamp(item.startStr)
+        : Number(item?.startSec ?? item?.start ?? 0);
+    const end =
+      item?.endStr !== undefined
+        ? parseSrtTimestamp(item.endStr)
+        : Number(item?.endSec ?? item?.end ?? 0);
+    const text = String(item?.text || "");
+    const plain = text
+      .replace(/\{\\[^}]+\}/g, "")
+      .replace(SUBTITLE_HTML_TAG_RE, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const dur = Math.max(0, end - start);
+    const cps = dur > 0 ? plain.length / dur : 999;
+    const naturalDur = estimateNaturalSpeechDuration(text);
+    const protectedCue = isCueProtectedFromLeadInTrim(text);
+    return { start, end, dur, cps, naturalDur, protectedCue, plain };
+  });
+
+  let zeroGapCount = 0;
+  let stretchedCandidateCount = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    const cur = normalized[i];
+    if (i > 0 && Math.abs(cur.start - normalized[i - 1].end) <= 0.05) {
+      zeroGapCount++;
+    }
+    if (
+      !cur.protectedCue &&
+      cur.dur >= 8.0 &&
+      cur.cps < 4.8 &&
+      cur.dur > cur.naturalDur * 1.6
+    ) {
+      stretchedCandidateCount++;
+    }
+  }
+
+  const zeroGapRatio = zeroGapCount / Math.max(1, normalized.length - 1);
+  const isAsrChainedFile =
+    normalized.length >= 10 && zeroGapRatio >= 0.65 && stretchedCandidateCount >= 3;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const cur = normalized[i];
+    if (cur.protectedCue) continue;
+
+    const isExtremeOpeningLeadIn =
+      i === 0 &&
+      cur.start <= 1.5 &&
+      cur.dur >= 12.0 &&
+      cur.cps < 5.0 &&
+      cur.dur > cur.naturalDur * 2.0;
+
+    const gapBefore = i > 0 ? cur.start - normalized[i - 1].end : 0;
+    const isChainedStretchedLeadIn =
+      isAsrChainedFile &&
+      cur.dur >= 8.0 &&
+      cur.cps < 4.8 &&
+      cur.dur > cur.naturalDur * 1.6 &&
+      (i === 0 || gapBefore <= 0.15 || cur.dur >= 11.0);
+
+    if (isExtremeOpeningLeadIn || isChainedStretchedLeadIn) {
+      const suggestedStart = Math.min(
+        cur.end - 1.2,
+        Math.max(cur.start, Math.round((cur.end - cur.naturalDur) * 1000) / 1000),
+      );
+      const savedSec = Math.round((suggestedStart - cur.start) * 10) / 10;
+      if (savedSec >= 2.0) {
+        recommendations.set(i, {
+          origStart: cur.start,
+          suggestedStart,
+          savedSec,
+          dur: Math.round(cur.dur * 10) / 10,
+        });
+      }
+    }
+  }
+
+  return { isAsrChainedFile, zeroGapRatio, recommendations };
+}
+
+/**
+ * Find abnormally large silent gaps between consecutive subtitle cues where
+ * dialogue may have been skipped by ASR/transcription.
+ */
+export function findSubtitleGaps(items = [], { minGapSec = 25 } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length < 2) return [];
+  const parsed = list
+    .map((item, idx) => {
+      const start =
+        item?.startStr !== undefined
+          ? parseSrtTimestamp(item.startStr)
+          : Number(item?.startSec ?? item?.start ?? 0);
+      const end =
+        item?.endStr !== undefined
+          ? parseSrtTimestamp(item.endStr)
+          : Number(item?.endSec ?? item?.end ?? 0);
+      return { idx, start, end };
+    })
+    .sort((a, b) => a.start - b.start);
+
+  const gaps = [];
+  let maxEndSoFar = parsed[0].end;
+  let maxEndIdx = parsed[0].idx;
+  for (let i = 1; i < parsed.length; i++) {
+    const cur = parsed[i];
+    const gapSec = cur.start - maxEndSoFar;
+    if (gapSec >= minGapSec) {
+      gaps.push({
+        afterIndex: maxEndIdx,
+        beforeIndex: cur.idx,
+        startSec: maxEndSoFar,
+        endSec: cur.start,
+        gapSec: Math.round(gapSec * 10) / 10,
+        startStr: formatSrtTimestamp(maxEndSoFar),
+        endStr: formatSrtTimestamp(cur.start),
+      });
+    }
+    if (cur.end > maxEndSoFar) {
+      maxEndSoFar = cur.end;
+      maxEndIdx = cur.idx;
+    }
+  }
+  return gaps;
+}
+
 export function parseSrtBlocksDetailed(srtText) {
   if (!srtText) return [];
   const sourceText = isAssSubtitleText(srtText)
@@ -924,7 +1149,7 @@ export function parseSrtBlocksDetailed(srtText) {
     .replace(/\r/g, "\n")
     .replace(/^WEBVTT[^\n]*\n+/i, "");
 
-  const rawBlocks = normalized.split(/\n\s*\n/);
+  const rawBlocks = splitRawSrtBlocks(normalized);
   const blocks = [];
 
   for (const raw of rawBlocks) {
@@ -1478,7 +1703,7 @@ export function parseSrtToCues(srtText) {
     ? convertAssToSrt(rawNorm)
     : rawNorm;
 
-  const blocks = normalized.split(/\n\s*\n/);
+  const blocks = splitRawSrtBlocks(normalized);
   const cues = [];
 
   for (const block of blocks) {
@@ -1533,6 +1758,16 @@ export function parseSrtToCues(srtText) {
           cueObj.richText = sanitizeRichSubtitleHtml(rawBodyJoined);
         }
         cues.push(cueObj);
+      }
+    }
+  }
+
+  // Protect viewers from ASR/Whisper non-VAD stretched lead-in cues (e.g. cue #1 spanning 00:00.63..00:25.25 across an intro logo)
+  const { recommendations: stretchedLeadIns } = detectStretchedAsrLeadIns(cues);
+  if (stretchedLeadIns.size > 0) {
+    for (const [idx, rec] of stretchedLeadIns.entries()) {
+      if (cues[idx]) {
+        cues[idx].start = rec.suggestedStart;
       }
     }
   }
@@ -2180,9 +2415,10 @@ export function parseRichSubtitleSegments(raw = "") {
 }
 
 /**
- * Analyze a single SRT block against Netflix CPL (<=42 chars/line) and CPS (<=20 chars/sec) readability rules.
+ * Analyze a single SRT block against Netflix CPL (<=42 chars/line), CPS (<=20 chars/sec),
+ * stretched ASR lead-in, and placeholder/missing-text readability rules.
  */
-export function analyzeSubtitleBlockQuality(block) {
+export function analyzeSubtitleBlockQuality(block, { stretchedInfo = null } = {}) {
   const text = String(block?.text || "").trim();
   const plain = text.replace(/\{\\[^}]+\}/g, "").replace(SUBTITLE_HTML_TAG_RE, "");
   const lines = plain.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -2203,6 +2439,13 @@ export function analyzeSubtitleBlockQuality(block) {
   if (lines.length > 2) issues.push("too_many_lines");
   if (cps > 22) issues.push("fast_cps");
   if (duration < 0.8 && charCount > 4) issues.push("too_short");
+  if (isPlaceholderSubtitleText(plain)) issues.push("placeholder");
+  if (
+    stretchedInfo ||
+    (!isCueProtectedFromLeadInTrim(text) && duration >= 12 && cps < 4.5)
+  ) {
+    issues.push("stretched_start");
+  }
 
   return {
     duration: Number(duration.toFixed(2)),
@@ -2211,6 +2454,7 @@ export function analyzeSubtitleBlockQuality(block) {
     maxLineLen,
     cps,
     issues,
+    stretchedInfo: stretchedInfo || null,
   };
 }
 
@@ -2262,11 +2506,12 @@ export function polishSrtBlocksNetflixQc(
   { maxCharsPerLine = 42, minDurationSec = 0.9 } = {},
 ) {
   if (!Array.isArray(blocks) || blocks.length === 0) {
-    return { blocks: [], fixedTextCount: 0, fixedTimingCount: 0 };
+    return { blocks: [], fixedTextCount: 0, fixedTimingCount: 0, fixedLeadInCount: 0 };
   }
 
   let fixedTextCount = 0;
   let fixedTimingCount = 0;
+  let fixedLeadInCount = 0;
 
   const cloned = blocks.map((b) => {
     const startSec =
@@ -2275,6 +2520,9 @@ export function polishSrtBlocksNetflixQc(
       b.endStr !== undefined ? parseSrtTimestamp(b.endStr) : Number(b.endSec || 0);
     return { ...b, startSec, endSec };
   });
+
+  // Detect and trim ASR/Whisper stretched lead-in start timestamps before line polish
+  const { recommendations: stretchedLeadIns } = detectStretchedAsrLeadIns(cloned);
 
   for (let i = 0; i < cloned.length; i++) {
     const cur = cloned[i];
@@ -2301,9 +2549,15 @@ export function polishSrtBlocksNetflixQc(
       fixedTextCount += 1;
     }
 
-    // Timing QC: extend ultra-short blinks & fix micro-overlaps
+    // Timing QC: trim stretched ASR lead-ins, extend ultra-short blinks & fix micro-overlaps
     const nextBlock = cloned[i + 1];
+    const origStart = cur.startSec;
     const origEnd = cur.endSec;
+    const stretchedRec = stretchedLeadIns.get(i);
+    if (stretchedRec && stretchedRec.suggestedStart > cur.startSec) {
+      cur.startSec = stretchedRec.suggestedStart;
+      fixedLeadInCount += 1;
+    }
     const dur = cur.endSec - cur.startSec;
     if (dur < minDurationSec && cur.text.length >= 4) {
       const targetEnd = cur.startSec + minDurationSec;
@@ -2318,7 +2572,10 @@ export function polishSrtBlocksNetflixQc(
         cur.endSec = nextBlock.startSec;
       }
     }
-    if (Math.abs(cur.endSec - origEnd) > 0.005) {
+    if (
+      Math.abs(cur.endSec - origEnd) > 0.005 ||
+      Math.abs(cur.startSec - origStart) > 0.005
+    ) {
       fixedTimingCount += 1;
     }
 
@@ -2327,7 +2584,7 @@ export function polishSrtBlocksNetflixQc(
     cur.timeLine = `${cur.startStr} --> ${cur.endStr}`;
   }
 
-  return { blocks: cloned, fixedTextCount, fixedTimingCount };
+  return { blocks: cloned, fixedTextCount, fixedTimingCount, fixedLeadInCount };
 }
 
 /**
@@ -2490,17 +2747,54 @@ export function saveSubtitlePrefs(prefs) {
   return clean;
 }
 
+const MAX_SYNC_OFFSET_SEC = 600;
+
+export function clampSyncOffsetSec(offsetSec) {
+  const val = Number(offsetSec);
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(
+    -MAX_SYNC_OFFSET_SEC,
+    Math.min(MAX_SYNC_OFFSET_SEC, Math.round(val * 10) / 10),
+  );
+}
+
+/**
+ * Computes the overlay offsetSec needed so that a subtitle cue starting at
+ * `cueStartSec` appears right now at `videoCurrentTimeSec`.
+ * Since `effectiveTime = currentTime + offsetSec`, we need `offsetSec = cueStartSec - videoCurrentTimeSec`.
+ */
+export function computeSyncOffsetForCue(cueStartSec, videoCurrentTimeSec) {
+  const cueT = Number(cueStartSec);
+  const vidT = Number(videoCurrentTimeSec);
+  if (!Number.isFinite(cueT) || !Number.isFinite(vidT)) return 0;
+  return clampSyncOffsetSec(cueT - vidT);
+}
+
+/**
+ * Permanently bakes a live overlay `offsetSec` into raw SRT text so that
+ * playback with `offsetSec = 0` shows cues at the exact same video moments.
+ * Because `effectiveTime = videoTime + offsetSec`, each SRT timestamp shifts by `-offsetSec`.
+ */
+export function bakeSubtitleOffsetToSrt(srtText, offsetSec) {
+  const cleanOffset = clampSyncOffsetSec(offsetSec);
+  if (!srtText || cleanOffset === 0) return String(srtText || "");
+  const blocks = parseSrtBlocksDetailed(srtText);
+  if (blocks.length === 0) return String(srtText || "");
+  const shifted = shiftSrtBlocksTimestamps(blocks, -cleanOffset);
+  return buildSrtFromEditableBlocks(shifted);
+}
+
 export function loadEpisodeSyncOffset(subKey) {
   if (!subKey) return 0;
   const map = storage.get(SUBTITLE_OFFSET_MAP_KEY);
   const val = Number(map?.[subKey]);
-  return Number.isFinite(val) ? Math.max(-300, Math.min(300, Math.round(val * 10) / 10)) : 0;
+  return Number.isFinite(val) ? clampSyncOffsetSec(val) : 0;
 }
 
 export function saveEpisodeSyncOffset(subKey, offsetSec) {
   if (!subKey) return;
   const map = { ...(storage.get(SUBTITLE_OFFSET_MAP_KEY) || {}) };
-  const clean = Math.max(-300, Math.min(300, Math.round((Number(offsetSec) || 0) * 10) / 10));
+  const clean = clampSyncOffsetSec(offsetSec);
   if (clean === 0) {
     delete map[subKey];
   } else {

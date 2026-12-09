@@ -2,9 +2,11 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
   loadMongolSubtitleCues,
+  loadMongolSubtitleText,
   hasMongolSubtitle,
   getMongolSubtitleEntry,
   uploadMongolSrtFile,
+  uploadMongolSrtText,
   deleteMongolSubtitle,
   parseSrtToCues,
   getActiveSubtitleCues,
@@ -21,6 +23,9 @@ import {
   DEFAULT_SUBTITLE_PREFS,
   loadSubtitlePrefs,
   saveSubtitlePrefs,
+  clampSyncOffsetSec,
+  computeSyncOffsetForCue,
+  bakeSubtitleOffsetToSrt,
   loadEpisodeSyncOffset,
   saveEpisodeSyncOffset,
   getSubtitleFontCss,
@@ -241,6 +246,7 @@ export default function MongolSubtitleOverlay({
   originalLang = "",
   dubMode = "sub",
   onSubEnabledChange = null,
+  isAdmin = false,
 }) {
   const [cues, setCues] = useState([]);
   const [sourceCues, setSourceCues] = useState([]);
@@ -261,6 +267,9 @@ export default function MongolSubtitleOverlay({
   const [clockDraft, setClockDraft] = useState("");
   const [showPauseCard, setShowPauseCard] = useState(false);
   const [offsetSec, setOffsetSec] = useState(() => loadEpisodeSyncOffset(subKey));
+  const [editingOffset, setEditingOffset] = useState(false);
+  const [offsetDraft, setOffsetDraft] = useState("");
+  const [savingBakedSync, setSavingBakedSync] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
   const [subMenuOpen, setSubMenuOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
@@ -839,7 +848,12 @@ export default function MongolSubtitleOverlay({
         basePerfRef.current = performance.now();
         return;
       }
-      const elapsed = (performance.now() - basePerfRef.current) / 1000;
+      const rawElapsed = (performance.now() - basePerfRef.current) / 1000;
+      // When iframe auto-sync is active, cap interpolation during network stalls/buffering
+      // so subtitles do not run far ahead while waiting for the next progress tick.
+      const elapsed = hasAutoSyncRef.current
+        ? Math.min(rawElapsed, 3.0)
+        : rawElapsed;
       setCurrentTime(baseTimeRef.current + elapsed);
     }, 100);
     return () => clearInterval(interval);
@@ -959,10 +973,7 @@ export default function MongolSubtitleOverlay({
   const adjustOffset = useCallback(
     (delta, { toast = false } = {}) => {
       setOffsetSec((prev) => {
-        const next = Math.max(
-          -300,
-          Math.min(300, Math.round((prev + delta) * 10) / 10),
-        );
+        const next = clampSyncOffsetSec(prev + delta);
         saveEpisodeSyncOffset(subKey, next);
         if (toast) {
           showHudToast(
@@ -975,11 +986,89 @@ export default function MongolSubtitleOverlay({
     [subKey, showHudToast],
   );
 
+  const setExactOffset = useCallback(
+    (nextVal, { toast = true, label = "⏱ Синк" } = {}) => {
+      const next = clampSyncOffsetSec(nextVal);
+      setOffsetSec(next);
+      saveEpisodeSyncOffset(subKey, next);
+      if (toast) {
+        showHudToast(
+          `${label}: ${next > 0 ? `+${next.toFixed(1)}` : next.toFixed(1)}с`,
+        );
+      }
+    },
+    [subKey, showHudToast],
+  );
+
   const resetOffset = useCallback(() => {
     setOffsetSec(0);
+    setEditingOffset(false);
     saveEpisodeSyncOffset(subKey, 0);
     showHudToast("⏱ Синк: 0.0с");
   }, [subKey, showHudToast]);
+
+  const handleOffsetDraftSubmit = (e) => {
+    e.preventDefault();
+    const cleaned = String(offsetDraft || "")
+      .trim()
+      .replace(/,/g, ".")
+      .replace(/[сs]+$/i, "");
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed)) {
+      setExactOffset(parsed, { toast: true });
+    }
+    setEditingOffset(false);
+  };
+
+  const syncCueToCurrentTime = useCallback(
+    (cueStartSec) => {
+      const liveVideoSec = nativePlayback?.active
+        ? currentTime
+        : isPausedRef.current
+          ? baseTimeRef.current
+          : baseTimeRef.current +
+            (hasAutoSyncRef.current
+              ? Math.min((performance.now() - basePerfRef.current) / 1000, 3.0)
+              : (performance.now() - basePerfRef.current) / 1000);
+      const next = computeSyncOffsetForCue(cueStartSec, liveVideoSec);
+      setExactOffset(next, { toast: true, label: "🎯 Энд таарууллаа" });
+    },
+    [nativePlayback?.active, currentTime, setExactOffset],
+  );
+
+  const handleBakeSyncForAllViewers = useCallback(async () => {
+    const activeOffset = clampSyncOffsetSec(offsetSecRef.current);
+    if (!isAdmin || !subKey || activeOffset === 0 || savingBakedSync) return;
+    setSavingBakedSync(true);
+    try {
+      const raw = await loadMongolSubtitleText(subKey);
+      if (!raw) {
+        showHudToast("⚠ Эх .SRT файл уншигдсангүй");
+        return;
+      }
+      const nextSrt = bakeSubtitleOffsetToSrt(raw, activeOffset);
+      const entry = getMongolSubtitleEntry(subKey);
+      const res = await uploadMongolSrtText({
+        key: subKey,
+        srtContent: nextSrt,
+        fileName: entry?.fileName || `${subKey}.srt`,
+        title: entry?.title || mediaTitle || subKey,
+      });
+      setCues(parseSrtToCues(nextSrt));
+      setOffsetSec(0);
+      setEditingOffset(false);
+      saveEpisodeSyncOffset(subKey, 0);
+      if (isSupabaseReady() && res && res.dbOk === false) {
+        showHudToast("✓ Локал SRT шинэчлэгдлээ (Supabase синк алдаа)");
+      } else {
+        showHudToast("✓ Хадмалын цаг бүх үзэгчдэд хадгалагдлаа!");
+      }
+    } catch {
+      showHudToast("❌ Хадмалын цаг хадгалахад алдаа гарлаа");
+    } finally {
+      setSavingBakedSync(false);
+    }
+  }, [isAdmin, subKey, savingBakedSync, mediaTitle, showHudToast]);
 
   const seekPlayerTo = useCallback(
     (targetSec) => {
@@ -1049,10 +1138,10 @@ export default function MongolSubtitleOverlay({
         });
       } else if (key === "g") {
         e.preventDefault();
-        adjustOffset(-0.1, { toast: true });
+        adjustOffset(e.shiftKey ? -1.0 : -0.1, { toast: true });
       } else if (key === "h") {
         e.preventDefault();
-        adjustOffset(0.1, { toast: true });
+        adjustOffset(e.shiftKey ? 1.0 : 0.1, { toast: true });
       } else if (key === "r") {
         e.preventDefault();
         handleReplayLastCue();
@@ -1589,49 +1678,112 @@ export default function MongolSubtitleOverlay({
                 <div className="mn-sub-cust-footer">
                   <div className="mn-sub-sync-group">
                     <span className="mn-sub-cust-label">Синк</span>
+                    {[
+                      { d: -5, label: "-5", title: "Хадмал 5с хойшлуулах (түрүүлж гарсан бол)" },
+                      { d: -1, label: "-1", title: "Хадмал 1с хойшлуулах (Shift+G)" },
+                      { d: -0.5, label: "-0.5", title: "Хадмал 0.5с хойшлуулах" },
+                      { d: -0.1, label: "-0.1", title: "Хадмал 0.1с хойшлуулах (G)" },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        type="button"
+                        className="mn-sub-chip"
+                        onClick={() => adjustOffset(btn.d, { toast: true })}
+                        title={btn.title}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                    {editingOffset ? (
+                      <form
+                        onSubmit={handleOffsetDraftSubmit}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                      >
+                        <input
+                          type="text"
+                          className="mn-sub-time-input"
+                          style={{ width: 54 }}
+                          value={offsetDraft}
+                          onChange={(e) => setOffsetDraft(e.target.value)}
+                          placeholder="+12.5"
+                          autoFocus
+                          onBlur={() => setEditingOffset(false)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setEditingOffset(false);
+                          }}
+                        />
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`mn-sub-chip mn-sub-chip--mono${offsetSec !== 0 ? " active" : ""}`}
+                        onClick={() => {
+                          setOffsetDraft(offsetSec.toFixed(1));
+                          setEditingOffset(true);
+                        }}
+                        onDoubleClick={resetOffset}
+                        title="Дарж тоо оруулах · 0 болгох бол «0с» дарна уу"
+                      >
+                        {offsetSec > 0
+                          ? `+${offsetSec.toFixed(1)}с`
+                          : `${offsetSec.toFixed(1)}с`}
+                      </button>
+                    )}
+                    {[
+                      { d: 0.1, label: "+0.1", title: "Хадмал 0.1с эрт гаргуулах (H)" },
+                      { d: 0.5, label: "+0.5", title: "Хадмал 0.5с эрт гаргуулах" },
+                      { d: 1, label: "+1", title: "Хадмал 1с эрт гаргуулах (Shift+H)" },
+                      { d: 5, label: "+5", title: "Хадмал 5с эрт гаргуулах (хоцорч гарсан бол)" },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        type="button"
+                        className="mn-sub-chip"
+                        onClick={() => adjustOffset(btn.d, { toast: true })}
+                        title={btn.title}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                    {offsetSec !== 0 && (
+                      <button
+                        type="button"
+                        className="mn-sub-chip"
+                        onClick={resetOffset}
+                        title="Синкийг 0.0с болгож тэглэх"
+                      >
+                        ↺ 0с
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mn-sub-sync-hint">
+                    Хоцорвол <b>+</b> (эрт гаргуулах) · Түрүүлбэл <b>−</b> (хойшлуулах) · эсвэл{" "}
                     <button
                       type="button"
-                      className="mn-sub-chip"
-                      onClick={() => adjustOffset(-0.5, { toast: true })}
-                      title="Хадмал -0.5с урагшлуулах"
+                      className="mn-sub-sync-hint-link"
+                      onClick={() => {
+                        setSubMenuOpen(false);
+                        setTranscriptOpen(true);
+                      }}
                     >
-                      -0.5
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-chip"
-                      onClick={() => adjustOffset(-0.1, { toast: true })}
-                      title="Хадмал -0.1с урагшлуулах (G)"
-                    >
-                      -0.1
-                    </button>
-                    <button
-                      type="button"
-                      className={`mn-sub-chip mn-sub-chip--mono${offsetSec !== 0 ? " active" : ""}`}
-                      onClick={resetOffset}
-                      title="Энэ ангийн синк тэглэх"
-                    >
-                      {offsetSec > 0
-                        ? `+${offsetSec.toFixed(1)}с`
-                        : `${offsetSec.toFixed(1)}с`}
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-chip"
-                      onClick={() => adjustOffset(0.1, { toast: true })}
-                      title="Хадмал +0.1с хойшлуулах (H)"
-                    >
-                      +0.1
-                    </button>
-                    <button
-                      type="button"
-                      className="mn-sub-chip"
-                      onClick={() => adjustOffset(0.5, { toast: true })}
-                      title="Хадмал +0.5с хойшлуулах"
-                    >
-                      +0.5
+                      ☰ Бичвэрээс 🎯 1 даралтаар тааруулах
                     </button>
                   </div>
+
+                  {isAdmin && offsetSec !== 0 && (
+                    <button
+                      type="button"
+                      className="mn-sub-sync-save-btn"
+                      disabled={savingBakedSync}
+                      onClick={handleBakeSyncForAllViewers}
+                      title="Энэ цагийн зөрүүг .SRT файлд бүрмөсөн шингээж бүх хэрэглэгчдэд хадгалах"
+                    >
+                      {savingBakedSync
+                        ? "⏳ SRT файл шинэчилж байна…"
+                        : `💾 ${offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`} синк бүх үзэгчдэд хадгалах (SRT засах)`}
+                    </button>
+                  )}
 
                   <div className="mn-sub-cust-actions">
                     {sourceCues.length > 0 && (
@@ -1663,7 +1815,7 @@ export default function MongolSubtitleOverlay({
 
                 <div className="mn-sub-hotkeys-hint">
                   <span><kbd>C</kbd> CC</span>
-                  <span><kbd>G</kbd>/<kbd>H</kbd> ±0.1с</span>
+                  <span><kbd>G</kbd>/<kbd>H</kbd> ±0.1с (Shift ±1с)</span>
                   <span><kbd>R</kbd> Давтах</span>
                 </div>
               </div>
@@ -1700,6 +1852,26 @@ export default function MongolSubtitleOverlay({
             value={transcriptQuery}
             onChange={(e) => setTranscriptQuery(e.target.value)}
           />
+          <div className="mn-sub-transcript-sync-tip">
+            🎯 Видео <b>{fmtClock(currentTime)}</b> — яг хэлэгдэж буй мөрийн <b>🎯</b> дээр дарж 1 даралтаар тааруулна
+            {offsetSec !== 0 && (
+              <span className="mn-sub-transcript-sync-pill">
+                {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
+              </span>
+            )}
+          </div>
+          {isAdmin && offsetSec !== 0 && (
+            <button
+              type="button"
+              className="mn-sub-sync-save-btn mn-sub-sync-save-btn--drawer"
+              disabled={savingBakedSync}
+              onClick={handleBakeSyncForAllViewers}
+            >
+              {savingBakedSync
+                ? "⏳ Хадгалж байна…"
+                : `💾 ${offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`} синк бүх үзэгчдэд хадгалах`}
+            </button>
+          )}
           <div className="mn-sub-transcript-list">
             {filteredTranscript.length === 0 ? (
               <div className="mn-sub-transcript-empty">
@@ -1709,21 +1881,37 @@ export default function MongolSubtitleOverlay({
               filteredTranscript.map(({ cue, idx }) => {
                 const isCur = idx === activeTranscriptIdx;
                 return (
-                  <button
+                  <div
                     key={`${cue.start}_${idx}`}
                     ref={isCur ? transcriptActiveRef : null}
-                    type="button"
-                    className={`mn-sub-transcript-row${isCur ? " active" : ""}`}
-                    onClick={() => {
-                      seekPlayerTo(Math.max(0, cue.start - offsetSec));
-                      showHudToast(`▶ ${fmtClock(cue.start)}`);
-                    }}
+                    className={`mn-sub-transcript-item${isCur ? " active" : ""}`}
                   >
-                    <span className="mn-sub-transcript-time">
-                      {fmtClock(cue.start)}
-                    </span>
-                    <span className="mn-sub-transcript-text">{cue.text}</span>
-                  </button>
+                    <button
+                      type="button"
+                      className={`mn-sub-transcript-row${isCur ? " active" : ""}`}
+                      onClick={() => {
+                        seekPlayerTo(Math.max(0, cue.start - offsetSec));
+                        showHudToast(`▶ ${fmtClock(cue.start)}`);
+                      }}
+                    >
+                      <span className="mn-sub-transcript-time">
+                        {fmtClock(cue.start)}
+                      </span>
+                      <span className="mn-sub-transcript-text">{cue.text}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mn-sub-transcript-sync-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        syncCueToCurrentTime(cue.start);
+                      }}
+                      title={`Энэ мөрийг одоогийн видеоны цаг (${fmtClock(currentTime)}) дээр тааруулах`}
+                      aria-label={`${fmtClock(cue.start)} мөрийг одоогийн цагт тааруулах`}
+                    >
+                      🎯
+                    </button>
+                  </div>
                 );
               })
             )}

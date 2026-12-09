@@ -2294,6 +2294,7 @@ export default function MoviePage({
               }
               syncTargetLabel={getPlayerSourceLabel(syncPreferredSource)}
               onSubEnabledChange={setMnSubEnabled}
+              isAdmin={isAdmin}
               originalLang={
                 details?.original_language ||
                 item?.original_language ||

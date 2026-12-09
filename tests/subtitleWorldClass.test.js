@@ -4,6 +4,10 @@ import { createRoot } from "react-dom/client";
 import {
   isAssSubtitleText,
   convertAssToSrt,
+  splitRawSrtBlocks,
+  isPlaceholderSubtitleText,
+  detectStretchedAsrLeadIns,
+  findSubtitleGaps,
   parseSrtToCues,
   parseSrtBlocksDetailed,
   getActiveSubtitleCues,
@@ -16,6 +20,8 @@ import {
   SUBTITLE_STYLE_PRESETS,
   loadSubtitlePrefs,
   saveSubtitlePrefs,
+  computeSyncOffsetForCue,
+  bakeSubtitleOffsetToSrt,
   loadEpisodeSyncOffset,
   saveEpisodeSyncOffset,
   buildNativeCueStyleCss,
@@ -585,6 +591,272 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
         root.unmount();
       });
       stage.remove();
+    }
+  });
+
+  it("computes exact 1-click transcript sync offsets and bakes them into SRT with the right sign", async () => {
+    // Video is at 17:31 (1051s) while the spoken line is at 19:10 (1150s) in SRT
+    const offset = computeSyncOffsetForCue(1150, 1051);
+    expect(offset).toBe(99);
+
+    const sampleSrt = [
+      "1",
+      "00:19:10,000 --> 00:19:13,000",
+      "Тэр сандлыг харсан уу?",
+      "",
+    ].join("\n");
+
+    // Baking +99s offset must shift SRT timestamps earlier by -99s -> 00:17:31,000
+    const baked = bakeSubtitleOffsetToSrt(sampleSrt, offset);
+    const bakedCues = parseSrtToCues(baked);
+    expect(bakedCues).toHaveLength(1);
+    expect(Math.round(bakedCues[0].start)).toBe(1051);
+    expect(Math.round(bakedCues[0].end)).toBe(1054);
+
+    // Interactive test: clicking 🎯 on cue 2 in Transcript syncs it to current video time
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const subKey = "movie_916224_sync_test";
+    const srt = [
+      "1",
+      "00:00:05,000 --> 00:00:08,000",
+      "Эхний мөр",
+      "",
+      "2",
+      "00:01:40,000 --> 00:01:44,000",
+      "Зорилтот мөр",
+      "",
+    ].join("\n");
+    localStorage.setItem(`mongolSrt_${subKey}`, srt);
+
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const root = createRoot(mount);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            isAdmin: true,
+            nativePlayback: {
+              active: true,
+              currentTime: 20,
+              duration: 600,
+              paused: true,
+              controlsVisible: true,
+            },
+          }),
+        );
+      });
+
+      const transcriptBtn = mount.querySelector('button[aria-label="Хадмалын бичвэр"]');
+      await act(async () => {
+        transcriptBtn.click();
+      });
+
+      const syncBtns = mount.querySelectorAll(".mn-sub-transcript-sync-btn");
+      expect(syncBtns.length).toBe(2);
+      await act(async () => {
+        syncBtns[1].click();
+      });
+
+      // Cue at 100s synced to video time 20s => offsetSec = +80.0s
+      expect(loadEpisodeSyncOffset(subKey)).toBe(80);
+      expect(mount.querySelector(".mn-sub-pill")?.textContent).toBe("Зорилтот мөр");
+      // Admin save button is now visible and persists baked SRT via srtContent (not srtText)
+      const saveBtn = mount.querySelector(".mn-sub-sync-save-btn");
+      expect(saveBtn).not.toBeNull();
+
+      let uploadedPayload = null;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (String(url).includes("/api/subtitles/upload")) {
+          uploadedPayload = JSON.parse(init?.body || "{}");
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              persisted: "supabase",
+              entry: { key: subKey, updatedAt: Date.now() },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      });
+
+      await act(async () => {
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      expect(uploadedPayload?.srtContent).toContain("Зорилтот мөр");
+      expect(uploadedPayload?.srtContent).toContain("00:00:20,000 --> 00:00:24,000");
+      expect(loadEpisodeSyncOffset(subKey)).toBe(0);
+      expect(mount.querySelector(".mn-sub-hud-toast")?.textContent).toContain(
+        "Хадмалын цаг бүх үзэгчдэд хадгалагдлаа",
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      mount.remove();
+    }
+  });
+
+  it("never drops cues when blank lines are missing between SRT entries and preserves numeric dialogue lines", async () => {
+    const compactSrt = [
+      "1",
+      "00:00:01,000 --> 00:00:03,000",
+      "Эхний мөр",
+      "2",
+      "00:00:03,500 --> 00:00:05,500",
+      "2026",
+      "3",
+      "00:00:06,000 --> 00:00:08,000",
+      "Гурав дахь мөр",
+    ].join("\n");
+
+    expect(splitRawSrtBlocks(compactSrt)).toHaveLength(3);
+    const cues = parseSrtToCues(compactSrt);
+    expect(cues.map((c) => c.text)).toEqual(["Эхний мөр", "2026", "Гурав дахь мөр"]);
+    expect(parseSrtBlocksDetailed(compactSrt)).toHaveLength(3);
+
+    const mod = await import("../api/subtitles/vtt.js");
+    const convertSrtToWebVtt =
+      mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
+    const vtt = convertSrtToWebVtt(compactSrt);
+    expect(vtt).toContain("Эхний мөр");
+    expect(vtt).toContain("2026");
+    expect(vtt).toContain("Гурав дахь мөр");
+  });
+
+  it("trims Whisper/ASR stretched lead-in cues so subtitles do not appear prematurely during intros or pauses while leaving normal SRTs untouched", async () => {
+    // Reproduces Aoi_Episode_01.mn.srt: cue #1 spans 00:00:00,630 --> 00:00:25,250 across Queen Bee intro,
+    // chained 0-gap cues, and a mid-episode 14.38s stretched lead-in cue #11.
+    const whisperSrt = [
+      "1\n00:00:00,630 --> 00:00:25,250\nМибүгийнд очно гэхээр сандраад байна.",
+      "2\n00:00:25,250 --> 00:00:30,500\nТийм үү? Жирийн л байр шүү дээ.",
+      "3\n00:00:30,500 --> 00:00:33,500\nБи охины өрөөнд орж үзээгүй.",
+      "4\n00:00:33,500 --> 00:00:36,740\nХичээл хийдэг өрөө шүү дээ.",
+      "5\n00:00:36,740 --> 00:00:41,300\nЮун сүртэй юм.",
+      "6\n00:00:41,300 --> 00:00:44,720\nБид хоёр одоо үерхэж байгаа шүү дээ.",
+      "7\n00:00:44,720 --> 00:00:45,720\nМибү, чи юу уух вэ?",
+      "8\n00:00:45,720 --> 00:00:48,720\nОдоо хичээлдээ шамдах үе.",
+      "9\n00:00:48,720 --> 00:00:50,720\nХичээл хийх өрөө рүү л явж болох ч",
+      "10\n00:00:50,720 --> 00:01:02,000\nТөвөг удсанд уучлаарай.",
+      "11\n00:01:02,000 --> 00:01:16,380\nЁо, хүзүү өвдчихлөө.",
+    ].join("\n\n");
+
+    const rawBlocks = parseSrtBlocksDetailed(whisperSrt);
+    const detection = detectStretchedAsrLeadIns(rawBlocks);
+    expect(detection.isAsrChainedFile).toBe(true);
+    expect(detection.recommendations.has(0)).toBe(true);
+    expect(detection.recommendations.has(9)).toBe(true);
+    expect(detection.recommendations.has(10)).toBe(true);
+
+    // Live playback cues must NOT show cue #1 at 00:09 during intro, and MUST show it around 00:22
+    const cues = parseSrtToCues(whisperSrt);
+    expect(getActiveSubtitleCues(cues, 9.0)).toEqual([]);
+    expect(getActiveSubtitleCues(cues, 22.0).map((c) => c.text)).toEqual([
+      "Мибүгийнд очно гэхээр сандраад байна.",
+    ]);
+    // Mid-episode stretched cue #11 (62.0s..76.38s) must NOT show prematurely at 65s, and MUST show at 74.5s
+    expect(getActiveSubtitleCues(cues, 65.0)).toEqual([]);
+    expect(getActiveSubtitleCues(cues, 74.5).map((c) => c.text)).toEqual([
+      "Ёо, хүзүү өвдчихлөө.",
+    ]);
+
+    // WebVTT endpoint mirrors lead-in trimming for iOS native fullscreen
+    const mod = await import("../api/subtitles/vtt.js");
+    const convertSrtToWebVtt =
+      mod.convertSrtToWebVtt || mod.default?.convertSrtToWebVtt;
+    const vtt = convertSrtToWebVtt(whisperSrt);
+    expect(vtt).not.toContain("00:00:00.630 --> 00:00:25.250");
+    expect(vtt).toContain("00:00:19.750 --> 00:00:25.250");
+
+    // Netflix QC polish trims stretched lead-ins cleanly
+    const polished = polishSrtBlocksNetflixQc(rawBlocks);
+    expect(polished.fixedLeadInCount).toBe(3);
+    expect(polished.blocks[0].startSec).toBeGreaterThan(18);
+    expect(polished.blocks[0].endSec).toBeCloseTo(25.25, 2);
+
+    // Normal human-timed SRT with deliberate 10s lyric / spaced cues is NOT touched
+    const normalSrt = [
+      "1\n00:00:21,210 --> 00:00:24,000\nХаврын амралт эхэллээ.",
+      "2\n00:00:25,500 --> 00:00:36,500\n♪ Салхинд хийсэх навчис ♪",
+      "3\n00:00:38,000 --> 00:00:41,000\nНайзууд маань аялахаар явсан.",
+    ].join("\n\n");
+    const normalCues = parseSrtToCues(normalSrt);
+    expect(normalCues[0].start).toBeCloseTo(21.21, 2);
+    expect(normalCues[1].start).toBeCloseTo(25.5, 2);
+  });
+
+  it("detects missing mid-episode gaps and ASR placeholders and renders gap-insert controls in AdminSrtEditorPanel", async () => {
+    expect(isPlaceholderSubtitleText("[…]")).toBe(true);
+    expect(isPlaceholderSubtitleText("?")).toBe(true);
+    expect(isPlaceholderSubtitleText("[Эх хадмал тодорхойгүй]")).toBe(true);
+    expect(isPlaceholderSubtitleText("Сайн уу?")).toBe(false);
+    expect(isPlaceholderSubtitleText("...")).toBe(false);
+
+    const gappedSrt = [
+      "1\n00:06:14,210 --> 00:06:21,920\nМэдээгүй юм уу?",
+      "2\n00:06:59,320 --> 00:07:02,100\nБи чамд дийлдэхгүй ээ!",
+      "3\n00:07:03,000 --> 00:07:05,000\n[…]",
+    ].join("\n\n");
+
+    const blocks = parseSrtBlocksDetailed(gappedSrt);
+    const gaps = findSubtitleGaps(blocks, { minGapSec: 25 });
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0].gapSec).toBeCloseTo(37.4, 1);
+    expect(analyzeSubtitleBlockQuality(blocks[2]).issues).toContain("placeholder");
+
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ message: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const subKey = "tv_999444_s1e1";
+    localStorage.setItem(`mongolSrt_${subKey}`, gappedSrt);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onShowToast = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(AdminSrtEditorPanel, {
+            subKey,
+            mediaTitle: "Цусны хамаарал",
+            episodeLabel: "S1E1",
+            onShowToast,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      expect(container.textContent).toContain("Хадмал тасарсан завсар илэрлээ (1)");
+      expect(container.textContent).toContain("06:21 → 06:59");
+      expect(container.textContent).toContain("Дутуу");
+
+      const gapBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("06:21 → 06:59"),
+      );
+      expect(gapBtn).toBeTruthy();
+      await act(async () => {
+        gapBtn.click();
+      });
+      expect(container.textContent).toContain("4 мөр");
+      expect(onShowToast).toHaveBeenCalledWith(expect.stringContaining("00:06:22"));
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
     }
   });
 });

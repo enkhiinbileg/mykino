@@ -242,6 +242,106 @@ function normalizeVttDialogueText(rawText = "") {
   return outLines.join("\n");
 }
 
+function formatServerVttTs(sec) {
+  const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalS = Math.floor(totalMs / 1000);
+  const s = totalS % 60;
+  const totalM = Math.floor(totalS / 60);
+  const m = totalM % 60;
+  const h = Math.floor(totalM / 60);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}.${String(ms).padStart(3, "0")}`;
+}
+
+const VTT_TS_LINE_RE =
+  /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?(?:\s|$)/;
+const VTT_PURE_INDEX_RE = /^\s*\d+\s*$/;
+const VTT_PLACEHOLDER_RE =
+  /^(?:\[(?:\.{2,}|…+|эх хадмал тодорхойгүй|unclear|inaudible|missing|\?+)\]|\?+)$/i;
+
+function splitRawVttBlocks(normalizedText = "") {
+  const lines = String(normalizedText || "").split("\n");
+  const tsIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (VTT_TS_LINE_RE.test(lines[i])) tsIndices.push(i);
+  }
+  if (tsIndices.length === 0) return [];
+  const blockStarts = tsIndices.map((tsIdx, k) => {
+    if (tsIdx === 0) return 0;
+    if (!VTT_PURE_INDEX_RE.test(lines[tsIdx - 1])) return tsIdx;
+    if (k === 0) return tsIdx - 1;
+    if (tsIdx - 1 > tsIndices[k - 1] + 1) return tsIdx - 1;
+    return tsIdx;
+  });
+  const out = [];
+  for (let k = 0; k < tsIndices.length; k++) {
+    const startIdx = blockStarts[k];
+    const endIdx = k + 1 < tsIndices.length ? blockStarts[k + 1] : lines.length;
+    const slice = lines.slice(startIdx, endIdx);
+    while (slice.length > 0 && !slice[slice.length - 1].trim()) slice.pop();
+    if (slice.length > 0) out.push(slice.join("\n"));
+  }
+  return out;
+}
+
+function computeVttStretchedLeadIns(parsedBlocks = []) {
+  const recs = new Map();
+  if (parsedBlocks.length < 2) return recs;
+  let zeroGap = 0;
+  let stretchedCount = 0;
+  const meta = parsedBlocks.map((b, i) => {
+    const plain = String(b.sanitizedBody || "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const dur = Math.max(0, b.endSec - b.startSec);
+    const cps = dur > 0 ? plain.length / dur : 999;
+    const naturalDur =
+      !plain || VTT_PLACEHOLDER_RE.test(plain)
+        ? 2.5
+        : Math.min(7.0, Math.max(2.8, Math.round((plain.length / 9.5 + 1.6) * 10) / 10));
+    const lines = String(b.sanitizedBody || "")
+      .replace(/<[^>]+>/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const protectedCue =
+      !plain ||
+      /[♪♫]/.test(plain) ||
+      (lines.length >= 2 && lines.filter((l) => VTT_DIALOGUE_START_RE.test(l)).length >= 2);
+    if (i > 0 && Math.abs(b.startSec - parsedBlocks[i - 1].endSec) <= 0.05) zeroGap++;
+    if (!protectedCue && dur >= 8.0 && cps < 4.8 && dur > naturalDur * 1.6) stretchedCount++;
+    return { start: b.startSec, end: b.endSec, dur, cps, naturalDur, protectedCue };
+  });
+  const zeroRatio = zeroGap / Math.max(1, parsedBlocks.length - 1);
+  const isAsrChained = parsedBlocks.length >= 10 && zeroRatio >= 0.65 && stretchedCount >= 3;
+
+  for (let i = 0; i < meta.length; i++) {
+    const m = meta[i];
+    if (m.protectedCue) continue;
+    const isOpening =
+      i === 0 && m.start <= 1.5 && m.dur >= 12.0 && m.cps < 5.0 && m.dur > m.naturalDur * 2.0;
+    const gapBefore = i > 0 ? m.start - meta[i - 1].end : 0;
+    const isChained =
+      isAsrChained &&
+      m.dur >= 8.0 &&
+      m.cps < 4.8 &&
+      m.dur > m.naturalDur * 1.6 &&
+      (i === 0 || gapBefore <= 0.15 || m.dur >= 11.0);
+    if (isOpening || isChained) {
+      const nextStart = Math.min(
+        m.end - 1.2,
+        Math.max(m.start, Math.round((m.end - m.naturalDur) * 1000) / 1000),
+      );
+      if (nextStart - m.start >= 2.0) {
+        recs.set(i, nextStart);
+      }
+    }
+  }
+  return recs;
+}
+
 function convertSrtToWebVtt(rawText = "") {
   const sourceText = isAssText(rawText)
     ? convertAssToSrtServer(rawText)
@@ -257,6 +357,7 @@ function convertSrtToWebVtt(rawText = "") {
   }
 
   const normalized = clean
+    .replace(/^WEBVTT[^\n]*\n+/i, "")
     // Convert SRT comma milliseconds (00:01:23,456) to WebVTT dot milliseconds (00:01:23.456)
     .replace(
       /(\d{1,2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}),(\d{3})/g,
@@ -271,30 +372,50 @@ function convertSrtToWebVtt(rawText = "") {
       "$10$2:$3 --> 0$4:$5",
     );
 
-  const rawBlocks = normalized.split(/\n\s*\n/);
-  const outBlocks = [];
-  let activeBottom = null;
-
+  const rawBlocks = splitRawVttBlocks(normalized);
+  const parsedCueEntries = [];
   for (const block of rawBlocks) {
     const lines = block.split("\n");
     const timeIdx = lines.findIndex((l) => l.includes("-->"));
-    if (timeIdx === -1) {
-      outBlocks.push(block);
-      continue;
-    }
-
+    if (timeIdx === -1) continue;
     const prefixLines = lines.slice(0, timeIdx);
     const timeLine = lines[timeIdx];
     const [startRaw, endRaw] = timeLine.split("-->");
     const startSec = parseVttTimestampSec(startRaw);
-    const endSec = parseVttTimestampSec(String(endRaw || "").trim().split(/\s+/)[0]);
+    const endRest = String(endRaw || "").trim();
+    const endSec = parseVttTimestampSec(endRest.split(/\s+/)[0]);
     const rawCueBody = lines.slice(timeIdx + 1).join("\n");
     const hasExplicitTopAlign = /\{\\[^}]*\\?an[789]\b[^}]*\}/i.test(rawCueBody);
     const sanitizedBody = sanitizeVttInlineMarkup(rawCueBody);
+    parsedCueEntries.push({
+      lines,
+      timeIdx,
+      prefixLines,
+      timeLine,
+      endRest,
+      startSec,
+      endSec,
+      hasExplicitTopAlign,
+      sanitizedBody,
+    });
+  }
+
+  const stretchedLeadIns = computeVttStretchedLeadIns(parsedCueEntries);
+  const outBlocks = [];
+  let activeBottom = null;
+
+  for (let idx = 0; idx < parsedCueEntries.length; idx++) {
+    const entry = parsedCueEntries[idx];
+    let { prefixLines, timeLine, startSec, endSec, hasExplicitTopAlign, sanitizedBody } = entry;
+    const trimmedStart = stretchedLeadIns.get(idx);
+    if (trimmedStart !== undefined && trimmedStart > startSec) {
+      startSec = trimmedStart;
+      timeLine = `${formatServerVttTs(startSec)} --> ${entry.endRest}`;
+    }
     const turns = splitVttSpeakerTurns(sanitizedBody);
 
     if (turns.length === 0) {
-      outBlocks.push(lines.slice(0, timeIdx + 1).join("\n"));
+      outBlocks.push(entry.lines.slice(0, entry.timeIdx + 1).join("\n"));
       continue;
     }
 

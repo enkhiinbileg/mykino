@@ -8,7 +8,10 @@ import {
   SlidersIcon,
   CloseIcon,
   StarIcon,
+  FacebookIcon,
+  ExternalLinkIcon,
 } from "./Icons";
+import { FACEBOOK_PAGE_URL, openSocialLink } from "../utils/socialLinks";
 import {
   RATING_FILTER_OPTIONS,
   formatYearFilterLabel,
@@ -422,6 +425,7 @@ export function CategoryBottomSheet({
   onClose,
   activeCategory = "all",
   onSelectCategory,
+  onOpenSocial = null,
   categoryCounts = null,
   canAccessAnime = undefined,
 }) {
@@ -530,6 +534,34 @@ export function CategoryBottomSheet({
     scrollMainToTop();
   };
 
+  const socialFooter = (
+    <div className="kat-sheet-social-bar">
+      <a
+        href={FACEBOOK_PAGE_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="kat-sheet-social-fb"
+        onClick={(e) => openSocialLink(FACEBOOK_PAGE_URL, e)}
+      >
+        <FacebookIcon size={15} />
+        <span>Facebook хуудас</span>
+        <ExternalLinkIcon size={12} />
+      </a>
+      {onOpenSocial && (
+        <button
+          type="button"
+          className="kat-sheet-social-all"
+          onClick={() => {
+            onClose?.();
+            onOpenSocial();
+          }}
+        >
+          Сошиал →
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <BottomSheet
       open={open}
@@ -539,6 +571,7 @@ export function CategoryBottomSheet({
           ? `Хентай төрөл сонгох (${HENTAI_GENRES.length})`
           : "Ангилал сонгох"
       }
+      footer={socialFooter}
       className="kat-sheet--categories"
     >
       {hentaiOnly && (

@@ -198,6 +198,15 @@ export default function Sidebar({
           )}
         </button>
 
+        <button
+          type="button"
+          className={`kat-nav-link${page === "social" ? " active" : ""}`}
+          onClick={() => onNavigate("social")}
+          title="Албан ёсны сошиал сувгууд"
+        >
+          Сошиал
+        </button>
+
         {isAdmin && (
           <button
             type="button"
@@ -515,6 +524,17 @@ export default function Sidebar({
                   <span>🔖</span> Хадгалсан жагсаалт ({savedList.length})
                 </button>
 
+                <button
+                  type="button"
+                  className="kat-user-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onNavigate("social");
+                  }}
+                >
+                  <span>🌐</span> Сошиал сувгууд
+                </button>
+
                 {canAccessAnime && (
                   <button
                     type="button"
@@ -718,6 +738,10 @@ export default function Sidebar({
         onSelectCategory={(catId) => {
           setCatSheetOpen(false);
           handleCatClick(catId);
+        }}
+        onOpenSocial={() => {
+          setCatSheetOpen(false);
+          onNavigate("social");
         }}
       />
     </>

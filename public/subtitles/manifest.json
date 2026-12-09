@@ -478,5 +478,13 @@
     "updatedAt": 1796655207790,
     "srtUrl": "/subtitles/tv_228482_s1e1.srt",
     "vttUrl": "/subtitles/tv_228482_s1e1.vtt"
+  },
+  "movie_916224": {
+    "key": "movie_916224",
+    "fileName": "Сүзүмэ.0001-0250.mn.srt",
+    "title": "Сүзүмэ",
+    "updatedAt": 1796661257121,
+    "srtUrl": "/subtitles/movie_916224.srt",
+    "vttUrl": "/subtitles/movie_916224.vtt"
   }
 }
