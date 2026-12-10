@@ -25,6 +25,7 @@ import AdminReportTab from "../components/AdminReportTab";
 import AdminSupportTab from "../components/AdminSupportTab";
 import AdminCloudflareStatsTab from "../components/AdminCloudflareStatsTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
+import AdminUserVipSheet from "../components/AdminUserVipSheet";
 import { useSupportNotifications } from "../utils/support";
 import {
   getGeminiKeyPoolStatus,
@@ -212,8 +213,8 @@ export default function AdminPage({
   });
   const [grantNote, setGrantNote] = useState("");
   const [grantingUserId, setGrantingUserId] = useState(null);
-  const [expandedUserId, setExpandedUserId] = useState(null);
-  const [confirmRevokeUserId, setConfirmRevokeUserId] = useState(null);
+  const [activeVipSheetUserId, setActiveVipSheetUserId] = useState(null);
+  const [showBulkPresetBar, setShowBulkPresetBar] = useState(false);
   const [copiedUserField, setCopiedUserField] = useState(null);
   const [grantHistory, setGrantHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -400,8 +401,24 @@ export default function AdminPage({
       } else {
         showToast(`⚠️ Алдаа: ${res.error}`);
       }
+      return res;
     } finally {
       setGrantingUserId(null);
+    }
+  };
+
+  const handlePasteSearchId = async () => {
+    try {
+      const txt = await navigator.clipboard?.readText?.();
+      const cleaned = String(txt || "").trim();
+      if (!cleaned) {
+        showToast("ℹ️ Санах ойд хуулсан ID эсвэл и-мэйл алга байна.");
+        return;
+      }
+      setUserQuery(cleaned);
+      showToast(`📋 Хайлт руу буулгалаа: ${cleaned}`);
+    } catch {
+      showToast("⚠️ Хөтөч clipboard унших зөвшөөрөл олгоогүй байна.");
     }
   };
 
@@ -415,7 +432,6 @@ export default function AdminPage({
             u.id === targetUser.id ? { ...u, ...res.profile } : u,
           ),
         );
-        setConfirmRevokeUserId(null);
         if (user?.id === targetUser.id) {
           await refreshProfile();
         }
@@ -660,16 +676,7 @@ export default function AdminPage({
       </div>
 
       {/* Top-Level Admin Navigation Tabs */}
-      <div
-        style={{
-          display: "flex",
-          gap: 8,
-          flexWrap: "wrap",
-          marginBottom: 22,
-          paddingBottom: 14,
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
+      <div className="admin-nav-tabs-bar">
         {[
           { id: "add", label: "➕ Кино нэмэх" },
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
@@ -689,38 +696,12 @@ export default function AdminPage({
             <button
               key={tab.id}
               type="button"
+              className={`admin-nav-tab-btn${active ? " active" : ""}`}
               onClick={() => setActiveAdminTab(tab.id)}
-              style={{
-                padding: "9px 16px",
-                borderRadius: 10,
-                fontSize: 13.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                border: active
-                  ? "1px solid var(--red)"
-                  : "1px solid var(--border)",
-                background: active
-                  ? "rgba(229, 9, 20, 0.18)"
-                  : "var(--surface)",
-                color: active ? "#fff" : "var(--text2)",
-                transition: "all 0.15s",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-              }}
             >
               <span>{tab.label}</span>
               {tab.badge > 0 && (
-                <span
-                  style={{
-                    background: "#e50914",
-                    color: "#fff",
-                    borderRadius: 999,
-                    padding: "1px 7px",
-                    fontSize: 11,
-                    fontWeight: 800,
-                  }}
-                >
+                <span className="admin-nav-tab-badge">
                   {tab.badge}
                 </span>
               )}
@@ -878,80 +859,38 @@ export default function AdminPage({
         </div>
       )}
 
-      {/* ── TAB 3: VIP & User Management Panel ── */}
+      {/* ── TAB 3: VIP & User Management Panel (Mobile-First + Desktop Pro) ── */}
       {activeAdminTab === "users" && (
-        <div
-          style={{
-            background: "var(--surface)",
-            border: "1px solid rgba(245, 197, 24, 0.42)",
-            borderRadius: 16,
-            padding: "24px 28px",
-            marginBottom: 28,
-            boxShadow: "0 14px 40px rgba(0, 0, 0, 0.45)",
-          }}
-        >
-          {/* Top Header & Sub-navigation Tabs */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 14,
-              marginBottom: 18,
-            }}
-          >
-            <div>
-              <div
-                style={{
-                  fontWeight: 800,
-                  fontSize: 17,
-                  color: "var(--gold)",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <span>👑</span> Хэрэглэгч Хайх & Эрх Олгох Удирдлага (Supabase profiles)
+        <div className="avip-panel">
+          {/* Top Header & Swipeable Sub-navigation Tabs */}
+          <div className="avip-header">
+            <div className="avip-header-title-block">
+              <div className="avip-header-title">
+                <span>👑</span> Хэрэглэгч & VIP Эрх
               </div>
-              <div style={{ fontSize: 12.5, color: "var(--text2)", marginTop: 3 }}>
-                Хэрэглэгчийг Unique ID, И-мэйл, Нэрээр хайж VIP багц, дурын хоног,
-                хугацаагүй VIP болон Админ эрх олгох, түүх хянах
+              <div className="avip-header-sub">
+                ID эсвэл и-мэйлээр хайгаад шууд VIP / Secret / Анимэ эрх олгох
               </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div className="avip-subtabs-bar">
               {[
-                { id: "users", label: "👥 Хэрэглэгчид & Эрх олгох" },
-                { id: "plans", label: "💎 Багц & Үнэ засах" },
+                { id: "users", label: "👥 Хэрэглэгчид" },
+                { id: "plans", label: "💎 Багц & Үнэ" },
                 {
                   id: "history",
-                  label: `📜 Эрх олгосон түүх (${grantHistory.length})`,
+                  label: `📜 Түүх (${grantHistory.length})`,
                 },
-                { id: "bank", label: "🏦 Данс & Төлбөрийн тохиргоо" },
-                { id: "ops", label: "💳 QPay, Промо & Мэдэгдэл" },
+                { id: "bank", label: "🏦 Данс" },
+                { id: "ops", label: "💳 QPay & Промо" },
               ].map((tab) => {
                 const active = vipSubTab === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
+                    className={`avip-subtab-btn${active ? " active" : ""}`}
                     onClick={() => setVipSubTab(tab.id)}
-                    style={{
-                      padding: "8px 14px",
-                      borderRadius: 9,
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      border: active
-                        ? "1px solid var(--gold)"
-                        : "1px solid var(--border)",
-                      background: active
-                        ? "rgba(245, 197, 24, 0.16)"
-                        : "var(--surface2)",
-                      color: active ? "var(--gold)" : "var(--text2)",
-                      transition: "all 0.15s",
-                    }}
                   >
                     {tab.label}
                   </button>
@@ -960,54 +899,51 @@ export default function AdminPage({
 
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary avip-refresh-icon-btn"
                 onClick={handleRefreshUsersList}
                 disabled={loadingUsers || loadingHistory}
-                style={{ padding: "8px 12px", fontSize: 12 }}
                 title="Жагсаалт болон статистик шинэчлэх"
+                aria-label="Шинэчлэх"
               >
-                🔄 Шинэчлэх
+                🔄
               </button>
             </div>
           </div>
 
-          {/* Summary Statistics Cards (Clickable Filters) */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))",
-              gap: 10,
-              marginBottom: 18,
-            }}
-          >
+          {/* Compact Summary Statistics Strip (Swipeable Pills on Mobile, Grid on Desktop) */}
+          <div className="avip-stats-strip">
             {[
               {
                 id: "all",
-                label: "Нийт хэрэглэгч",
+                label: "Нийт",
+                fullLabel: "Нийт хэрэглэгч",
                 value: userStats.totalUsers,
                 icon: "👥",
                 color: "#fff",
-                borderColor: "rgba(255,255,255,0.2)",
+                borderColor: "rgba(255,255,255,0.28)",
               },
               {
                 id: "vip",
-                label: "Идэвхтэй VIP",
+                label: "VIP",
+                fullLabel: "Идэвхтэй VIP",
                 value: userStats.activeVipCount,
                 icon: "👑",
                 color: "var(--gold)",
-                borderColor: "rgba(245,197,24,0.45)",
+                borderColor: "rgba(245,197,24,0.5)",
               },
               {
                 id: "secret",
-                label: "Идэвхтэй Secret",
+                label: "Secret",
+                fullLabel: "Идэвхтэй Secret",
                 value: userStats.activeSecretCount || 0,
                 icon: "🔥",
                 color: "#fb7185",
-                borderColor: "rgba(244,63,94,0.5)",
+                borderColor: "rgba(244,63,94,0.55)",
               },
               {
                 id: "anime",
-                label: "Анимэ эрхтэй",
+                label: "Анимэ",
+                fullLabel: "Анимэ эрхтэй",
                 value: userStats.activeAnimeCount || 0,
                 icon: "🎌",
                 color: "#a5b4fc",
@@ -1015,317 +951,236 @@ export default function AdminPage({
               },
               {
                 id: "expiring",
-                label: "Удахгүй дуусах (≤5х)",
+                label: "Дуусаж буй",
+                fullLabel: "Удахгүй дуусах (≤5х)",
                 value: userStats.expiringSoonCount,
                 icon: "⏳",
                 color: "#ff9f43",
-                borderColor: "rgba(255,159,67,0.45)",
+                borderColor: "rgba(255,159,67,0.5)",
               },
               {
                 id: "expired",
-                label: "VIP бус / Дууссан",
+                label: "VIP бус",
+                fullLabel: "VIP бус / Дууссан",
                 value: Math.max(0, userStats.totalUsers - userStats.activeVipCount),
                 icon: "⌛",
                 color: "var(--text2)",
-                borderColor: "var(--border)",
+                borderColor: "rgba(255,255,255,0.22)",
               },
               {
                 id: "admin",
-                label: "Админууд",
+                label: "Админ",
+                fullLabel: "Админууд",
                 value: userStats.adminCount,
                 icon: "🛡️",
                 color: "#ff6b6b",
-                borderColor: "rgba(229,9,20,0.45)",
+                borderColor: "rgba(229,9,20,0.5)",
               },
             ].map((card) => {
               const selected = vipSubTab === "users" && userFilter === card.id;
               return (
-                <div
+                <button
                   key={card.id}
+                  type="button"
+                  className={`avip-stat-card${selected ? " active" : ""}`}
+                  style={selected ? { borderColor: card.borderColor } : undefined}
                   onClick={() => {
                     setVipSubTab("users");
                     setUserFilter(card.id);
                   }}
-                  style={{
-                    background: selected
-                      ? "rgba(245, 197, 24, 0.1)"
-                      : "var(--surface2)",
-                    border: selected
-                      ? `1px solid ${card.borderColor}`
-                      : "1px solid var(--border)",
-                    borderRadius: 11,
-                    padding: "11px 14px",
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    transition: "all 0.15s",
-                  }}
                 >
-                  <div>
-                    <div style={{ fontSize: 11.5, color: "var(--text3)" }}>
-                      {card.label}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 21,
-                        fontWeight: 800,
-                        color: card.color,
-                        marginTop: 2,
-                        lineHeight: 1.1,
-                      }}
+                  <span className="avip-stat-ico">{card.icon}</span>
+                  <span className="avip-stat-meta">
+                    <span className="avip-stat-label">{card.fullLabel}</span>
+                    <span className="avip-stat-label-short">{card.label}</span>
+                    <strong
+                      className="avip-stat-val"
+                      style={{ color: card.color }}
                     >
                       {card.value}
-                    </div>
-                  </div>
-                  <span style={{ fontSize: 22, opacity: 0.9 }}>{card.icon}</span>
-                </div>
+                    </strong>
+                  </span>
+                </button>
               );
             })}
           </div>
 
-          {/* ── TAB 1: USERS & PERMISSION GRANTING ── */}
+          {/* ── TAB 1: USERS & INSTANT VIP GRANTING ── */}
           {vipSubTab === "users" && (
             <>
-              {/* Flexible Grant Mode Configuration Box */}
-              <div
-                style={{
-                  background: "var(--surface2)",
-                  border: "1px solid rgba(245, 197, 24, 0.28)",
-                  borderRadius: 12,
-                  padding: "14px 16px",
-                  marginBottom: 16,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: 10,
-                    marginBottom: 12,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: 700,
-                        color:
-                          grantTier === "anime"
-                            ? "#a5b4fc"
-                            : grantTier === "secret"
-                              ? "#fb7185"
-                              : "var(--gold)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                      }}
+              {/* HERO SEARCH BAR FIRST (Zero scrolling on mobile!) + 1-Tap Clipboard Paste */}
+              <div className="avip-search-bar-wrap">
+                <div className="avip-search-input-box">
+                  <span className="avip-search-ico" aria-hidden="true">
+                    🔍
+                  </span>
+                  <input
+                    type="search"
+                    enterKeyHint="search"
+                    className="apikey-input avip-search-input"
+                    placeholder="Unique ID (жнь: 24628280), И-мэйл эсвэл нэр…"
+                    value={userQuery}
+                    onChange={(e) => setUserQuery(e.target.value)}
+                  />
+                  {userQuery && (
+                    <button
+                      type="button"
+                      className="avip-search-clear-btn"
+                      onClick={() => setUserQuery("")}
+                      aria-label="Хайлт цэвэрлэх"
                     >
-                      <span>⚡</span> Олгох эрхийн төрөл:
-                    </div>
-                    {[
-                      { id: "vip", label: "👑 Энгийн VIP" },
-                      { id: "secret", label: "🔥 Secret (18+)" },
-                      { id: "anime", label: "🎌 Анимэ эрх (Нууц)" },
-                    ].map((t) => {
-                      const active = grantTier === t.id;
-                      const isSec = t.id === "secret";
-                      const isAni = t.id === "anime";
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setGrantTier(t.id);
-                            if (isAni) {
-                              if (grantMode === "plan") setGrantMode("lifetime");
-                              return;
-                            }
-                            const matching = vipPlans.filter((p) =>
-                              isSec ? isSecretPlan(p) : !isSecretPlan(p),
-                            );
-                            if (matching.length > 0) {
-                              setSelectedPlanId(matching[0].id);
-                            }
-                          }}
-                          style={{
-                            padding: "5px 12px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: 800,
-                            cursor: "pointer",
-                            border: active
-                              ? isAni
-                                ? "1px solid rgba(129, 140, 248, 0.85)"
-                                : isSec
-                                  ? "1px solid rgba(244, 63, 94, 0.8)"
-                                  : "1px solid var(--gold)"
-                              : "1px solid var(--border)",
-                            background: active
-                              ? isAni
-                                ? "rgba(99, 102, 241, 0.24)"
-                                : isSec
-                                  ? "rgba(244, 63, 94, 0.2)"
-                                  : "rgba(245, 197, 24, 0.18)"
-                              : "var(--surface)",
-                            color: active
-                              ? isAni
-                                ? "#c7d2fe"
-                                : isSec
-                                  ? "#fb7185"
-                                  : "var(--gold)"
-                              : "var(--text2)",
-                          }}
-                        >
-                          {t.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                      ✕
+                    </button>
+                  )}
+                </div>
 
-                  {/* Grant Mode Pills */}
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {[
-                      ...(grantTier === "anime"
-                        ? []
-                        : [{ id: "plan", label: "📦 Багцаар" }]),
-                      { id: "days", label: "📅 Дурын хоногоор" },
-                      { id: "date", label: "📆 Дуусах огноогоор" },
-                      {
-                        id: "lifetime",
-                        label:
-                          grantTier === "anime"
-                            ? "♾️ Хугацаагүй эрх"
-                            : "♾️ Хугацаагүй VIP",
-                      },
-                    ].map((m) => {
-                      const active = grantMode === m.id;
-                      return (
+                <button
+                  type="button"
+                  className="btn btn-secondary avip-paste-btn"
+                  onClick={handlePasteSearchId}
+                  title="Хуулсан ID эсвэл и-мэйлийг шууд хайлт руу буулгах"
+                >
+                  <span>📋</span>
+                  <span>Буулгах</span>
+                </button>
+              </div>
+
+              {/* Filter Strip, Sort & Collapsible 1-Click Bulk Preset Toggle */}
+              <div className="avip-toolbar-row">
+                <div className="avip-filter-scroll">
+                  {[
+                    { id: "all", label: `Бүгд (${userList.length})` },
+                    { id: "vip", label: "👑 VIP" },
+                    { id: "secret", label: "🔥 Secret" },
+                    { id: "anime", label: "🎌 Анимэ" },
+                    { id: "expiring", label: "⏳ Дуусаж буй" },
+                    { id: "expired", label: "⌛ VIP бус" },
+                    { id: "admin", label: "🛡️ Админ" },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`avip-filter-chip${userFilter === f.id ? " active" : ""}`}
+                      onClick={() => setUserFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="avip-toolbar-right">
+                  <select
+                    className="avip-sort-select"
+                    value={userSortBy}
+                    onChange={(e) => setUserSortBy(e.target.value)}
+                    aria-label="Эрэмбэлэх"
+                  >
+                    <option value="created_at">Сүүлд бүртгүүлсэн</option>
+                    <option value="last_seen">Сүүлд орсон</option>
+                    <option value="vip_expiration">VIP дуусах хугацаа</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    className={`avip-preset-toggle-btn${showBulkPresetBar ? " active" : ""}`}
+                    onClick={() => setShowBulkPresetBar((v) => !v)}
+                    title="Жагсаалт дээрээс 1 дарж олгох өгөгдмөл багцыг тохируулах"
+                  >
+                    <span>⚡</span>
+                    <span className="avip-preset-toggle-txt">
+                      1-дарж олгох: {getActiveGrantPreviewLabel(false, false, false)}
+                    </span>
+                    <span>{showBulkPresetBar ? "▲" : "▼"}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Collapsible Global Bulk Preset Box (kept clean & hidden until needed) */}
+              {showBulkPresetBar && (
+                <div className="avip-bulk-preset-box">
+                  <div className="avip-bulk-top">
+                    <div className="avip-bulk-group">
+                      <span className="avip-bulk-label">⚡ Төрөл:</span>
+                      {[
+                        { id: "vip", label: "👑 Энгийн VIP" },
+                        { id: "secret", label: "🔥 Secret (18+)" },
+                        { id: "anime", label: "🎌 Анимэ" },
+                      ].map((t) => {
+                        const active = grantTier === t.id;
+                        const isSec = t.id === "secret";
+                        const isAni = t.id === "anime";
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={`avip-bulk-pill avip-bulk-pill--${t.id}${active ? " active" : ""}`}
+                            onClick={() => {
+                              setGrantTier(t.id);
+                              if (isAni) {
+                                if (grantMode === "plan") setGrantMode("lifetime");
+                                return;
+                              }
+                              const matching = vipPlans.filter((p) =>
+                                isSec ? isSecretPlan(p) : !isSecretPlan(p),
+                              );
+                              if (matching.length > 0) {
+                                setSelectedPlanId(matching[0].id);
+                              }
+                            }}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="avip-bulk-group">
+                      {[
+                        ...(grantTier === "anime"
+                          ? []
+                          : [{ id: "plan", label: "📦 Багцаар" }]),
+                        { id: "days", label: "📅 Хоногоор" },
+                        { id: "date", label: "📆 Огноо" },
+                        { id: "lifetime", label: "♾️ Хугацаагүй" },
+                      ].map((m) => (
                         <button
                           key={m.id}
                           type="button"
+                          className={`avip-bulk-pill${grantMode === m.id ? " active" : ""}`}
                           onClick={() => setGrantMode(m.id)}
-                          style={{
-                            padding: "5px 11px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: 700,
-                            cursor: "pointer",
-                            border: active
-                              ? "1px solid var(--gold)"
-                              : "1px solid var(--border)",
-                            background: active
-                              ? "rgba(245, 197, 24, 0.18)"
-                              : "var(--surface)",
-                            color: active ? "var(--gold)" : "var(--text2)",
-                          }}
                         >
                           {m.label}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
-                </div>
 
-                {/* Mode-Specific Controls + Note Input */}
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))",
-                    gap: 12,
-                    alignItems: "end",
-                  }}
-                >
-                  <div>
-                    {grantMode === "plan" && grantTier !== "anime" && (
-                      <div>
-                        <label
-                          style={{
-                            display: "block",
-                            fontSize: 11.5,
-                            color: "var(--text3)",
-                            marginBottom: 5,
-                          }}
-                        >
-                          Сонгосон VIP багц:
-                        </label>
+                  <div className="avip-bulk-grid">
+                    <div>
+                      {grantMode === "plan" && grantTier !== "anime" && (
                         <select
+                          className="kat-auth-input avip-bulk-input"
                           value={selectedPlanId}
                           onChange={(e) => setSelectedPlanId(e.target.value)}
-                          style={{
-                            width: "100%",
-                            background: "var(--surface)",
-                            color: "#fff",
-                            border: "1px solid var(--border)",
-                            borderRadius: 8,
-                            padding: "9px 12px",
-                            fontSize: 13,
-                            fontWeight: 600,
-                          }}
                         >
-                          {(tierPlans.length > 0 ? tierPlans : vipPlans).map((plan) => (
-                            <option key={plan.id} value={plan.id}>
-                              {plan.title} — {Number(plan.price).toLocaleString()}₮
-                            </option>
-                          ))}
+                          {(tierPlans.length > 0 ? tierPlans : vipPlans).map(
+                            (plan) => (
+                              <option key={plan.id} value={plan.id}>
+                                {plan.title} — {Number(plan.price).toLocaleString()}₮
+                              </option>
+                            ),
+                          )}
                         </select>
-                      </div>
-                    )}
+                      )}
 
-                    {grantMode === "days" && (
-                      <div>
-                        <label
-                          style={{
-                            display: "block",
-                            fontSize: 11.5,
-                            color: "var(--text3)",
-                            marginBottom: 5,
-                          }}
-                        >
-                          Нэмэх хоногийн тоо (хэрэглэгчийн одоогийн хугацаан дээр нэмэгдэнэ):
-                        </label>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          {[3, 7, 14, 30, 60, 90, 180, 365].map((d) => (
+                      {grantMode === "days" && (
+                        <div className="avip-bulk-days-row">
+                          {[7, 14, 30, 90, 365].map((d) => (
                             <button
                               key={d}
                               type="button"
+                              className={`avip-bulk-day-chip${Number(customGrantDays) === d ? " active" : ""}`}
                               onClick={() => setCustomGrantDays(d)}
-                              style={{
-                                padding: "6px 9px",
-                                borderRadius: 7,
-                                fontSize: 11.5,
-                                fontWeight: 700,
-                                cursor: "pointer",
-                                border:
-                                  Number(customGrantDays) === d
-                                    ? "1px solid var(--gold)"
-                                    : "1px solid var(--border)",
-                                background:
-                                  Number(customGrantDays) === d
-                                    ? "rgba(245, 197, 24, 0.18)"
-                                    : "var(--surface)",
-                                color:
-                                  Number(customGrantDays) === d
-                                    ? "var(--gold)"
-                                    : "var(--text2)",
-                              }}
                             >
                               +{d}х
                             </button>
@@ -1334,375 +1189,82 @@ export default function AdminPage({
                             type="number"
                             min={1}
                             max={3650}
-                            className="search-input"
-                            style={{
-                              width: 82,
-                              padding: "6px 10px",
-                              fontSize: 13,
-                              textAlign: "center",
-                            }}
+                            className="kat-auth-input avip-bulk-days-input"
                             value={customGrantDays}
                             onChange={(e) => setCustomGrantDays(e.target.value)}
                           />
-                          <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                            хоног
-                          </span>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {grantMode === "date" && (
-                      <div>
-                        <label
-                          style={{
-                            display: "block",
-                            fontSize: 11.5,
-                            color: "var(--text3)",
-                            marginBottom: 5,
-                          }}
-                        >
-                          VIP эрх дуусах огноо сонгох:
-                        </label>
+                      {grantMode === "date" && (
                         <input
                           type="date"
-                          className="search-input"
-                          style={{
-                            width: "100%",
-                            padding: "8px 12px",
-                            fontSize: 13,
-                          }}
+                          className="kat-auth-input avip-bulk-input"
                           value={customGrantDate}
                           onChange={(e) => setCustomGrantDate(e.target.value)}
                         />
-                      </div>
-                    )}
+                      )}
 
-                    {(grantMode === "lifetime" ||
-                      (grantTier === "anime" && grantMode === "plan")) && (
-                      <div
-                        style={{
-                          padding: "9px 12px",
-                          background:
-                            grantTier === "anime"
-                              ? "rgba(99, 102, 241, 0.14)"
-                              : "rgba(245, 197, 24, 0.1)",
-                          border:
-                            grantTier === "anime"
-                              ? "1px dashed rgba(129, 140, 248, 0.55)"
-                              : "1px dashed rgba(245, 197, 24, 0.45)",
-                          borderRadius: 8,
-                          fontSize: 12.5,
-                          color: grantTier === "anime" ? "#c7d2fe" : "var(--gold)",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {grantTier === "anime" ? (
-                          <>
-                            🎌 Сонгосон хэрэглэгчид нууц{" "}
-                            <strong>Анимэ хэсгийг харах &amp; үзэх байнгын эрх</strong>{" "}
-                            олгоно (энгийн хэрэглэгчдэд энэ хэсэг огт харагдахгүй).
-                          </>
-                        ) : (
-                          <>
-                            ♾️ Сонгосон хэрэглэгчид хугацаа дуусахгүй{" "}
-                            <strong>Байнгын VIP (Lifetime)</strong> эрх олгоно.
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Grant Note / Reason Input */}
-                  <div>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 6,
-                        marginBottom: 5,
-                      }}
-                    >
-                      <label style={{ fontSize: 11.5, color: "var(--text3)" }}>
-                        Тэмдэглэл / Шалтгаан (заавал биш, түүхэнд хадгалагдана):
-                      </label>
-                      <div style={{ display: "flex", gap: 4 }}>
-                        {["Хаан Банк", "QPay", "Бэлэг 🎁", "Туршилт"].map(
-                          (preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() =>
-                                setGrantNote((prev) =>
-                                  prev === preset ? "" : preset,
-                                )
-                              }
-                              style={{
-                                background:
-                                  grantNote === preset
-                                    ? "rgba(62, 207, 142, 0.2)"
-                                    : "rgba(255,255,255,0.06)",
-                                border:
-                                  grantNote === preset
-                                    ? "1px solid #3ecf8e"
-                                    : "none",
-                                color:
-                                  grantNote === preset
-                                    ? "#3ecf8e"
-                                    : "var(--text3)",
-                                fontSize: 10.5,
-                                padding: "2px 6px",
-                                borderRadius: 4,
-                                cursor: "pointer",
-                              }}
-                            >
-                              {preset}
-                            </button>
-                          ),
-                        )}
-                      </div>
+                      {(grantMode === "lifetime" ||
+                        (grantTier === "anime" && grantMode === "plan")) && (
+                        <div className="avip-bulk-lifetime-note">
+                          ♾️ Хугацаа дуусахгүй байнгын эрх олгоно.
+                        </div>
+                      )}
                     </div>
+
                     <input
-                      className="search-input"
-                      style={{
-                        width: "100%",
-                        padding: "8px 12px",
-                        fontSize: 12.5,
-                      }}
-                      placeholder="Жишээ нь: Хаан банк 6000₮ шилжүүлэг, Урамшуулал..."
+                      className="kat-auth-input avip-bulk-input"
+                      placeholder="Тэмдэглэл (жнь: Хаан банк, QPay, Бэлэг…)"
                       value={grantNote}
                       onChange={(e) => setGrantNote(e.target.value)}
                     />
                   </div>
                 </div>
-              </div>
+              )}
 
-              {/* Search, Filter Pills & Sort Controls */}
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                  marginBottom: 14,
-                }}
-              >
-                <div style={{ position: "relative" }}>
-                  <input
-                    className="apikey-input"
-                    style={{
-                      width: "100%",
-                      marginBottom: 0,
-                      padding: "11px 38px 11px 16px",
-                      fontSize: 14,
-                      borderRadius: 9,
-                    }}
-                    placeholder="🔍 Хэрэглэгчийн Unique ID (жнь: 24628280), И-мэйл хаяг эсвэл нэр бичиж хайна уу..."
-                    value={userQuery}
-                    onChange={(e) => setUserQuery(e.target.value)}
-                  />
+              {/* Users List (Natural scroll on mobile, zero nested scroll-trap!) */}
+              {loadingUsers ? (
+                <div className="avip-list-empty">
+                  ⏳ Хэрэглэгчдийг ачааллаж байна…
+                </div>
+              ) : filteredUserList.length === 0 ? (
+                <div className="avip-list-empty avip-list-empty--dashed">
+                  <div>Таарах хэрэглэгч олдсонгүй.</div>
                   {userQuery && (
                     <button
                       type="button"
+                      className="btn btn-secondary"
+                      style={{ marginTop: 10, fontSize: 12.5 }}
                       onClick={() => setUserQuery("")}
-                      style={{
-                        position: "absolute",
-                        right: 10,
-                        top: "50%",
-                        transform: "translateY(-50%)",
-                        background: "transparent",
-                        border: "none",
-                        color: "var(--text3)",
-                        fontSize: 18,
-                        cursor: "pointer",
-                        padding: "2px 6px",
-                      }}
-                      title="Хайлт цэвэрлэх"
                     >
-                      ×
+                      Хайлт цэвэрлэх
                     </button>
                   )}
                 </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: 10,
-                  }}
-                >
-                  {/* Filter Pills */}
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {[
-                      { id: "all", label: `Бүгд (${userList.length})` },
-                      { id: "vip", label: "👑 Идэвхтэй VIP" },
-                      { id: "secret", label: "🔥 Идэвхтэй Secret" },
-                      { id: "anime", label: "🎌 Анимэ эрхтэй" },
-                      { id: "expiring", label: "⏳ Удахгүй дуусах" },
-                      { id: "expired", label: "⌛ VIP бус / Дууссан" },
-                      { id: "admin", label: "🛡️ Админууд" },
-                    ].map((f) => {
-                      const active = userFilter === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setUserFilter(f.id)}
-                          style={{
-                            padding: "5px 12px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: 600,
-                            cursor: "pointer",
-                            border: active
-                              ? "1px solid var(--gold)"
-                              : "1px solid var(--border)",
-                            background: active
-                              ? "rgba(245, 197, 24, 0.16)"
-                              : "var(--surface2)",
-                            color: active ? "var(--gold)" : "var(--text2)",
-                          }}
-                        >
-                          {f.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Sort Selector */}
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                      Эрэмбэлэх:
-                    </span>
-                    <select
-                      value={userSortBy}
-                      onChange={(e) => setUserSortBy(e.target.value)}
-                      style={{
-                        background: "var(--surface2)",
-                        color: "var(--text)",
-                        border: "1px solid var(--border)",
-                        borderRadius: 7,
-                        padding: "5px 10px",
-                        fontSize: 12,
-                      }}
-                    >
-                      <option value="created_at">Сүүлд бүртгүүлсэн</option>
-                      <option value="last_seen">Сүүлд сайтад орсон</option>
-                      <option value="vip_expiration">VIP дуусах хугацаагаар</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Users List */}
-              {loadingUsers ? (
-                <div
-                  style={{
-                    color: "var(--text3)",
-                    fontSize: 13,
-                    padding: "24px 0",
-                    textAlign: "center",
-                  }}
-                >
-                  Хэрэглэгчдийг ачааллаж байна…
-                </div>
-              ) : filteredUserList.length === 0 ? (
-                <div
-                  style={{
-                    color: "var(--text3)",
-                    fontSize: 13,
-                    padding: "24px 0",
-                    textAlign: "center",
-                    background: "var(--surface2)",
-                    borderRadius: 10,
-                    border: "1px dashed var(--border)",
-                  }}
-                >
-                  Таарах хэрэглэгч олдсонгүй.
-                </div>
               ) : (
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    maxHeight: 460,
-                    overflowY: "auto",
-                    paddingRight: 4,
-                  }}
-                >
+                <div className="avip-user-list">
                   {filteredUserList.map((u) => {
                     const st = getUserVipStatus(u);
                     const isPrimaryOwner = isOwnerEmail(u.email);
-                    const isExpanded = expandedUserId === u.id;
-                    const userGrants = grantHistory.filter(
-                      (g) => g.user_id === u.id,
-                    );
 
                     return (
                       <div
                         key={u.id}
-                        style={{
-                          background: "var(--surface2)",
-                          border: st.activeVip
-                            ? "1px solid rgba(245, 197, 24, 0.45)"
-                            : "1px solid var(--border)",
-                          borderRadius: 11,
-                          padding: "12px 16px",
-                          transition: "border-color 0.15s",
-                        }}
+                        className={`avip-user-card${st.activeVip ? " is-vip" : ""}${st.activeSecret ? " is-secret" : ""}`}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 12,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          {/* User Info Left */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 12,
-                              minWidth: 0,
-                              flex: "1 1 280px",
-                            }}
-                          >
-                            <div style={{ position: "relative", flexShrink: 0 }}>
+                        <div className="avip-user-card-main">
+                          <div className="avip-user-identity">
+                            <div className="avip-user-avatar-wrap">
                               {u.avatar_url ? (
                                 <img
                                   src={u.avatar_url}
                                   alt={u.full_name || u.email}
-                                  style={{
-                                    width: 40,
-                                    height: 40,
-                                    borderRadius: "50%",
-                                    objectFit: "cover",
-                                    border: st.activeVip
-                                      ? "2px solid var(--gold)"
-                                      : "1px solid var(--border)",
-                                  }}
+                                  className={`avip-user-avatar-img${st.activeVip ? " is-vip" : ""}`}
                                 />
                               ) : (
                                 <div
-                                  style={{
-                                    width: 40,
-                                    height: 40,
-                                    borderRadius: "50%",
-                                    background: st.activeVip
-                                      ? "linear-gradient(135deg, #f5c518, #ff8c00)"
-                                      : "var(--surface3)",
-                                    color: st.activeVip ? "#111" : "#fff",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    fontWeight: 800,
-                                    fontSize: 15,
-                                  }}
+                                  className={`avip-user-avatar-fallback${st.activeVip ? " is-vip" : ""}`}
                                 >
                                   {(u.full_name || u.email || "U")
                                     .slice(0, 1)
@@ -1711,136 +1273,19 @@ export default function AdminPage({
                               )}
                               {st.isOnline && (
                                 <span
+                                  className="avip-online-dot"
                                   title="Сүүлийн 15 минутад идэвхтэй"
-                                  style={{
-                                    position: "absolute",
-                                    right: 0,
-                                    bottom: 0,
-                                    width: 10,
-                                    height: 10,
-                                    borderRadius: "50%",
-                                    background: "#3ecf8e",
-                                    border: "2px solid var(--surface2)",
-                                  }}
                                 />
                               )}
                             </div>
 
-                            <div style={{ minWidth: 0 }}>
-                              <div
-                                style={{
-                                  fontSize: 14,
-                                  fontWeight: 700,
-                                  color: "#fff",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 6,
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                <span>
+                            <div className="avip-user-info">
+                              <div className="avip-user-name-line">
+                                <span className="avip-user-name">
                                   {u.full_name || u.username || "Хэрэглэгч"}
                                 </span>
-
-                                {u.unique_id && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleCopyUserField(
-                                        u.unique_id,
-                                        `uid_${u.id}`,
-                                      )
-                                    }
-                                    title="Unique ID хуулах"
-                                    style={{
-                                      fontSize: 11,
-                                      fontWeight: 700,
-                                      color:
-                                        copiedUserField === `uid_${u.id}`
-                                          ? "#3ecf8e"
-                                          : "var(--gold)",
-                                      background: "rgba(245,197,24,0.14)",
-                                      border: "1px solid rgba(245,197,24,0.3)",
-                                      padding: "1px 7px",
-                                      borderRadius: 5,
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {copiedUserField === `uid_${u.id}`
-                                      ? "✓ Хуулсан"
-                                      : `ID: ${u.unique_id}`}
-                                  </button>
-                                )}
-
-                                {st.activeVip && (
-                                  <span className="kat-badge-vip">
-                                    👑 VIP{" "}
-                                    {st.isLifetime
-                                      ? "(♾️ Хугацаагүй)"
-                                      : `(${st.daysLeft} хоног үлдсэн)`}
-                                  </span>
-                                )}
-
-                                {st.activeSecret && (
-                                  <span
-                                    className="kat-badge-admin"
-                                    style={{
-                                      background: "rgba(244, 63, 94, 0.2)",
-                                      border: "1px solid rgba(244, 63, 94, 0.5)",
-                                      color: "#fb7185",
-                                    }}
-                                  >
-                                    🔥 SECRET{" "}
-                                    {st.isSecretLifetime
-                                      ? "(♾️)"
-                                      : `(${st.secretDaysLeft}х)`}
-                                  </span>
-                                )}
-
-                                {st.activeAnime && (
-                                  <span className="kat-badge-anime">
-                                    🎌 АНИМЭ{" "}
-                                    {st.isAnimeLifetime
-                                      ? "(♾️)"
-                                      : `(${st.animeDaysLeft}х)`}
-                                  </span>
-                                )}
-
-                                {st.isExpiringSoon && (
-                                  <span
-                                    style={{
-                                      fontSize: 10.5,
-                                      fontWeight: 700,
-                                      background: "rgba(255, 159, 67, 0.18)",
-                                      color: "#ff9f43",
-                                      border: "1px solid rgba(255, 159, 67, 0.4)",
-                                      padding: "1px 6px",
-                                      borderRadius: 999,
-                                    }}
-                                  >
-                                    ⏳ Дуусаж буй
-                                  </span>
-                                )}
-
-                                {!st.activeVip && st.isExpired && (
-                                  <span
-                                    style={{
-                                      fontSize: 10.5,
-                                      fontWeight: 600,
-                                      background: "rgba(255, 255, 255, 0.06)",
-                                      color: "var(--text3)",
-                                      padding: "1px 7px",
-                                      borderRadius: 999,
-                                    }}
-                                  >
-                                    ⌛ Хугацаа дууссан ({st.expStr})
-                                  </span>
-                                )}
-
                                 {isPrimaryOwner ? (
-                                  <span className="kat-badge-admin">
-                                    👑 OWNER
-                                  </span>
+                                  <span className="kat-badge-admin">👑 OWNER</span>
                                 ) : (
                                   u.is_admin && (
                                     <span className="kat-badge-admin">
@@ -1850,19 +1295,28 @@ export default function AdminPage({
                                 )}
                               </div>
 
-                              {/* Second line: Email + Dates */}
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  color: "var(--text3)",
-                                  marginTop: 3,
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 10,
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                <span
+                              <div className="avip-user-contact-line">
+                                {u.unique_id && (
+                                  <button
+                                    type="button"
+                                    className={`avip-id-chip${copiedUserField === `uid_${u.id}` ? " is-copied" : ""}`}
+                                    onClick={() =>
+                                      handleCopyUserField(
+                                        u.unique_id,
+                                        `uid_${u.id}`,
+                                      )
+                                    }
+                                    title="Unique ID хуулах"
+                                  >
+                                    {copiedUserField === `uid_${u.id}`
+                                      ? "✓ Хуулсан"
+                                      : `ID: ${u.unique_id}`}
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  className="avip-email-inline-btn"
                                   onClick={() =>
                                     u.email &&
                                     handleCopyUserField(
@@ -1870,574 +1324,100 @@ export default function AdminPage({
                                       `email_${u.id}`,
                                     )
                                   }
-                                  style={{
-                                    cursor: u.email ? "pointer" : "default",
-                                    color:
-                                      copiedUserField === `email_${u.id}`
-                                        ? "#3ecf8e"
-                                        : "var(--text2)",
-                                  }}
                                   title="И-мэйл хуулах"
                                 >
                                   {copiedUserField === `email_${u.id}`
                                     ? "✓ И-мэйл хуулсан"
                                     : u.email || `@${u.username}`}
-                                </span>
+                                </button>
+                              </div>
 
-                                {st.activeVip && st.expStr && (
-                                  <span style={{ color: "var(--gold)" }}>
-                                    • VIP дуусах: <strong>{st.expStr}</strong>
+                              {/* Clean Status Badges Row */}
+                              <div className="avip-user-badges">
+                                {st.activeVip && (
+                                  <span className="kat-badge-vip">
+                                    👑 VIP{" "}
+                                    {st.isLifetime
+                                      ? "♾️"
+                                      : `${st.daysLeft}х · ${st.expStr}`}
                                   </span>
                                 )}
-
-                                {st.activeSecret && st.secretExpStr && (
-                                  <span style={{ color: "#fb7185" }}>
-                                    • Secret дуусах:{" "}
-                                    <strong>{st.secretExpStr}</strong>
+                                {st.activeSecret && (
+                                  <span className="avip-badge-secret">
+                                    🔥 Secret{" "}
+                                    {st.isSecretLifetime
+                                      ? "♾️"
+                                      : `${st.secretDaysLeft}х · ${st.secretExpStr}`}
                                   </span>
                                 )}
-
-                                {st.activeAnime && st.animeExpStr && (
-                                  <span style={{ color: "#a5b4fc" }}>
-                                    • Анимэ дуусах:{" "}
-                                    <strong>{st.animeExpStr}</strong>
+                                {st.activeAnime && (
+                                  <span className="kat-badge-anime">
+                                    🎌 Анимэ{" "}
+                                    {st.isAnimeLifetime
+                                      ? "♾️"
+                                      : `${st.animeDaysLeft}х`}
                                   </span>
                                 )}
-
+                                {st.isExpiringSoon && (
+                                  <span className="avip-badge-warn">
+                                    ⏳ Дуусаж буй
+                                  </span>
+                                )}
+                                {!st.activeVip && st.isExpired && (
+                                  <span className="avip-badge-muted">
+                                    ⌛ Дууссан ({st.expStr})
+                                  </span>
+                                )}
+                                {!st.activeVip &&
+                                  !st.activeSecret &&
+                                  !st.activeAnime &&
+                                  !st.isExpired && (
+                                    <span className="avip-badge-muted">
+                                      Энгийн хэрэглэгч
+                                    </span>
+                                  )}
                                 {u.last_seen && (
-                                  <span>
-                                    • Сүүлд орсон:{" "}
-                                    {formatRelativeTime(u.last_seen)}
+                                  <span className="avip-seen-txt">
+                                    · {formatRelativeTime(u.last_seen)}
                                   </span>
                                 )}
                               </div>
                             </div>
                           </div>
 
-                          {/* Action Buttons Right */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 8,
-                              flexWrap: "wrap",
-                            }}
-                          >
+                          {/* Thumb-First Actions */}
+                          <div className="avip-user-actions">
                             <button
                               type="button"
-                              className="btn btn-primary"
+                              className="btn btn-primary avip-open-sheet-btn"
+                              disabled={grantingUserId === u.id}
+                              onClick={() => setActiveVipSheetUserId(u.id)}
+                            >
+                              <span>⚡</span>
+                              <span>
+                                {st.activeVip || st.activeSecret || st.activeAnime
+                                  ? "Эрх сунгах / Удирдах"
+                                  : "Эрх олгох"}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className={`btn btn-secondary avip-quick-preset-btn avip-quick-preset-btn--${grantTier}`}
                               disabled={grantingUserId === u.id}
                               onClick={() => handleGrantVipToUser(u)}
-                              style={{
-                                padding: "7px 13px",
-                                fontSize: 12,
-                                background:
-                                  grantTier === "anime"
-                                    ? "linear-gradient(135deg, #6366f1, #4f46e5)"
-                                    : grantTier === "secret"
-                                      ? "linear-gradient(135deg, #f43f5e, #be123c)"
-                                      : "linear-gradient(135deg, #f5c518, #ff8c00)",
-                                color:
-                                  grantTier === "secret" || grantTier === "anime"
-                                    ? "#fff"
-                                    : "#111",
-                                fontWeight: 800,
-                                border: "none",
-                              }}
+                              title="Тохируулсан өгөгдмөл багцаар 1 дарж шууд олгох"
                             >
                               {grantingUserId === u.id
-                                ? "Олгож байна…"
+                                ? "…"
                                 : getActiveGrantPreviewLabel(
                                     st.activeVip,
                                     st.activeSecret,
                                     st.activeAnime,
                                   )}
                             </button>
-
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => {
-                                setExpandedUserId(isExpanded ? null : u.id);
-                                setConfirmRevokeUserId(null);
-                              }}
-                              style={{
-                                padding: "7px 11px",
-                                fontSize: 12,
-                                borderColor: isExpanded
-                                  ? "var(--gold)"
-                                  : "var(--border)",
-                                color: isExpanded
-                                  ? "var(--gold)"
-                                  : "var(--text2)",
-                              }}
-                            >
-                              ⚙️ Эрх удирдах {isExpanded ? "▲" : "▼"}
-                            </button>
                           </div>
                         </div>
-
-                        {/* Expanded Per-User Permission Drawer */}
-                        {isExpanded && (
-                          <div
-                            style={{
-                              marginTop: 12,
-                              paddingTop: 12,
-                              borderTop: "1px solid var(--border)",
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 10,
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                flexWrap: "wrap",
-                                gap: 10,
-                              }}
-                            >
-                              {/* Quick One-Click VIP Extensions */}
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 6,
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    fontSize: 11.5,
-                                    color: "var(--text3)",
-                                    marginRight: 2,
-                                  }}
-                                >
-                                  Хурдан VIP нэмэх:
-                                </span>
-                                {[
-                                  { label: "+7х VIP", opts: { customDays: 7, tier: "vip" } },
-                                  {
-                                    label: "+30х VIP",
-                                    opts: { customDays: 30, tier: "vip" },
-                                  },
-                                  {
-                                    label: "♾️ VIP",
-                                    opts: { isLifetime: true, tier: "vip" },
-                                  },
-                                ].map((q) => (
-                                  <button
-                                    key={q.label}
-                                    type="button"
-                                    disabled={grantingUserId === u.id}
-                                    onClick={() =>
-                                      handleGrantVipToUser(u, q.opts)
-                                    }
-                                    style={{
-                                      padding: "5px 10px",
-                                      borderRadius: 7,
-                                      fontSize: 11.5,
-                                      fontWeight: 700,
-                                      cursor: "pointer",
-                                      border:
-                                        "1px solid rgba(245, 197, 24, 0.35)",
-                                      background: "rgba(245, 197, 24, 0.1)",
-                                      color: "var(--gold)",
-                                    }}
-                                  >
-                                    {q.label}
-                                  </button>
-                                ))}
-                                {[
-                                  { label: "🔥 +7х Secret", opts: { customDays: 7, tier: "secret" } },
-                                  {
-                                    label: "🔥 +30х Secret",
-                                    opts: { customDays: 30, tier: "secret" },
-                                  },
-                                  {
-                                    label: "🔥 ♾️ Secret",
-                                    opts: { isLifetime: true, tier: "secret" },
-                                  },
-                                ].map((q) => (
-                                  <button
-                                    key={q.label}
-                                    type="button"
-                                    disabled={grantingUserId === u.id}
-                                    onClick={() =>
-                                      handleGrantVipToUser(u, q.opts)
-                                    }
-                                    style={{
-                                      padding: "5px 10px",
-                                      borderRadius: 7,
-                                      fontSize: 11.5,
-                                      fontWeight: 700,
-                                      cursor: "pointer",
-                                      border:
-                                        "1px solid rgba(244, 63, 94, 0.45)",
-                                      background: "rgba(244, 63, 94, 0.14)",
-                                      color: "#fb7185",
-                                    }}
-                                  >
-                                    {q.label}
-                                  </button>
-                                ))}
-                                {[
-                                  {
-                                    label: "🎌 +30х Анимэ",
-                                    opts: { customDays: 30, tier: "anime" },
-                                  },
-                                  {
-                                    label: "🎌 ♾️ Анимэ",
-                                    opts: { isLifetime: true, tier: "anime" },
-                                  },
-                                ].map((q) => (
-                                  <button
-                                    key={q.label}
-                                    type="button"
-                                    disabled={grantingUserId === u.id}
-                                    onClick={() =>
-                                      handleGrantVipToUser(u, q.opts)
-                                    }
-                                    style={{
-                                      padding: "5px 10px",
-                                      borderRadius: 7,
-                                      fontSize: 11.5,
-                                      fontWeight: 700,
-                                      cursor: "pointer",
-                                      border:
-                                        "1px solid rgba(129, 140, 248, 0.5)",
-                                      background: "rgba(99, 102, 241, 0.16)",
-                                      color: "#c7d2fe",
-                                    }}
-                                  >
-                                    {q.label}
-                                  </button>
-                                ))}
-                              </div>
-
-                              {/* Role & Revoke Controls */}
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 8,
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                {/* Admin Role Toggle */}
-                                {!isPrimaryOwner && (
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary"
-                                    disabled={grantingUserId === u.id}
-                                    onClick={() => handleToggleUserAdmin(u)}
-                                    style={{
-                                      padding: "5px 11px",
-                                      fontSize: 11.5,
-                                      borderColor: u.is_admin
-                                        ? "rgba(255,107,107,0.4)"
-                                        : "rgba(62,207,142,0.4)",
-                                      color: u.is_admin ? "#ff6b6b" : "#3ecf8e",
-                                    }}
-                                  >
-                                    {u.is_admin
-                                      ? "🛡️ Админ эрх хасах"
-                                      : "🛡️ Админ эрх олгох"}
-                                  </button>
-                                )}
-
-                                {/* Revoke VIP with Confirmation */}
-                                {st.activeVip &&
-                                  (confirmRevokeUserId === u.id ? (
-                                    <div
-                                      style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: 6,
-                                        background: "rgba(229, 9, 20, 0.14)",
-                                        border:
-                                          "1px solid rgba(229, 9, 20, 0.45)",
-                                        padding: "4px 8px",
-                                        borderRadius: 8,
-                                      }}
-                                    >
-                                      <span
-                                        style={{
-                                          fontSize: 11.5,
-                                          color: "#ff8080",
-                                          fontWeight: 600,
-                                        }}
-                                      >
-                                        VIP цуцлах уу?
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={grantingUserId === u.id}
-                                        onClick={() => handleRevokeUserVip(u)}
-                                        style={{
-                                          background: "var(--red)",
-                                          color: "#fff",
-                                          border: "none",
-                                          borderRadius: 5,
-                                          padding: "3px 8px",
-                                          fontSize: 11,
-                                          fontWeight: 700,
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        Тийм, цуцлах
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setConfirmRevokeUserId(null)
-                                        }
-                                        style={{
-                                          background: "transparent",
-                                          color: "var(--text2)",
-                                          border: "none",
-                                          fontSize: 11,
-                                          cursor: "pointer",
-                                          padding: "3px 6px",
-                                        }}
-                                      >
-                                        Болих
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary"
-                                      disabled={grantingUserId === u.id}
-                                      onClick={() =>
-                                        setConfirmRevokeUserId(u.id)
-                                      }
-                                      style={{
-                                        padding: "5px 11px",
-                                        fontSize: 11.5,
-                                        color: "#ff6b6b",
-                                        borderColor: "rgba(255,107,107,0.35)",
-                                      }}
-                                    >
-                                      ✕ VIP эрх цуцлах
-                                    </button>
-                                  ))}
-
-                                {/* Revoke Secret VIP */}
-                                {st.activeSecret &&
-                                  (confirmRevokeUserId === `secret_${u.id}` ? (
-                                    <div
-                                      style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: 6,
-                                        background: "rgba(244, 63, 94, 0.16)",
-                                        border:
-                                          "1px solid rgba(244, 63, 94, 0.5)",
-                                        padding: "4px 8px",
-                                        borderRadius: 8,
-                                      }}
-                                    >
-                                      <span
-                                        style={{
-                                          fontSize: 11.5,
-                                          color: "#fda4af",
-                                          fontWeight: 600,
-                                        }}
-                                      >
-                                        Secret цуцлах уу?
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={grantingUserId === u.id}
-                                        onClick={() =>
-                                          handleRevokeUserVip(u, "secret")
-                                        }
-                                        style={{
-                                          background: "#e11d48",
-                                          color: "#fff",
-                                          border: "none",
-                                          borderRadius: 5,
-                                          padding: "3px 8px",
-                                          fontSize: 11,
-                                          fontWeight: 700,
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        Тийм, цуцлах
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setConfirmRevokeUserId(null)
-                                        }
-                                        style={{
-                                          background: "transparent",
-                                          color: "var(--text2)",
-                                          border: "none",
-                                          fontSize: 11,
-                                          cursor: "pointer",
-                                          padding: "3px 6px",
-                                        }}
-                                      >
-                                        Болих
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary"
-                                      disabled={grantingUserId === u.id}
-                                      onClick={() =>
-                                        setConfirmRevokeUserId(`secret_${u.id}`)
-                                      }
-                                      style={{
-                                        padding: "5px 11px",
-                                        fontSize: 11.5,
-                                        color: "#fb7185",
-                                        borderColor: "rgba(244,63,94,0.4)",
-                                      }}
-                                    >
-                                      ✕ Secret эрх цуцлах
-                                    </button>
-                                  ))}
-
-                                {/* Revoke Private Anime Access */}
-                                {st.activeAnime &&
-                                  (confirmRevokeUserId === `anime_${u.id}` ? (
-                                    <div
-                                      style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: 6,
-                                        background: "rgba(99, 102, 241, 0.18)",
-                                        border:
-                                          "1px solid rgba(129, 140, 248, 0.55)",
-                                        padding: "4px 8px",
-                                        borderRadius: 8,
-                                      }}
-                                    >
-                                      <span
-                                        style={{
-                                          fontSize: 11.5,
-                                          color: "#c7d2fe",
-                                          fontWeight: 600,
-                                        }}
-                                      >
-                                        Анимэ эрх цуцлах уу?
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={grantingUserId === u.id}
-                                        onClick={() =>
-                                          handleRevokeUserVip(u, "anime")
-                                        }
-                                        style={{
-                                          background: "#4f46e5",
-                                          color: "#fff",
-                                          border: "none",
-                                          borderRadius: 5,
-                                          padding: "3px 8px",
-                                          fontSize: 11,
-                                          fontWeight: 700,
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        Тийм, цуцлах
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setConfirmRevokeUserId(null)
-                                        }
-                                        style={{
-                                          background: "transparent",
-                                          color: "var(--text2)",
-                                          border: "none",
-                                          fontSize: 11,
-                                          cursor: "pointer",
-                                          padding: "3px 6px",
-                                        }}
-                                      >
-                                        Болих
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary"
-                                      disabled={grantingUserId === u.id}
-                                      onClick={() =>
-                                        setConfirmRevokeUserId(`anime_${u.id}`)
-                                      }
-                                      style={{
-                                        padding: "5px 11px",
-                                        fontSize: 11.5,
-                                        color: "#a5b4fc",
-                                        borderColor: "rgba(129,140,248,0.45)",
-                                      }}
-                                    >
-                                      ✕ Анимэ эрх цуцлах
-                                    </button>
-                                  ))}
-                              </div>
-                            </div>
-
-                            {/* User's Recent Grant History */}
-                            {userGrants.length > 0 && (
-                              <div
-                                style={{
-                                  background: "var(--surface)",
-                                  border: "1px solid var(--border)",
-                                  borderRadius: 8,
-                                  padding: "8px 12px",
-                                  fontSize: 12,
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    color: "var(--text3)",
-                                    fontWeight: 600,
-                                    marginBottom: 4,
-                                  }}
-                                >
-                                  📜 Энэ хэрэглэгчийн сүүлийн эрх авсан түүх:
-                                </div>
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    flexDirection: "column",
-                                    gap: 4,
-                                  }}
-                                >
-                                  {userGrants.slice(0, 4).map((g) => (
-                                    <div
-                                      key={g.id}
-                                      style={{
-                                        display: "flex",
-                                        justifyContent: "space-between",
-                                        color: "var(--text2)",
-                                      }}
-                                    >
-                                      <span>
-                                        👑 <strong>{g.package_type}</strong>
-                                        {g.price > 0
-                                          ? ` (${Number(g.price).toLocaleString()}₮)`
-                                          : ""}
-                                      </span>
-                                      <span style={{ color: "var(--text3)" }}>
-                                        {new Date(
-                                          g.granted_at,
-                                        ).toLocaleString("mn-MN")}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -2445,21 +1425,46 @@ export default function AdminPage({
                   {userList.length >= userLimit && (
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary avip-load-more-btn"
                       onClick={() => setUserLimit((prev) => prev + 50)}
-                      style={{
-                        width: "100%",
-                        justifyContent: "center",
-                        marginTop: 6,
-                        padding: "9px",
-                        fontSize: 12.5,
-                      }}
                     >
                       Цааш үзэх (+50 хэрэглэгч ачаалах)
                     </button>
                   )}
                 </div>
               )}
+
+              {/* Native Mobile Bottom Sheet / Desktop Modal for Per-User VIP Granting */}
+              {activeVipSheetUserId && (() => {
+                const targetUser = userList.find(
+                  (u) => u.id === activeVipSheetUserId,
+                );
+                if (!targetUser) return null;
+                return (
+                  <AdminUserVipSheet
+                    user={targetUser}
+                    vipStatus={getUserVipStatus(targetUser)}
+                    vipPlans={vipPlans}
+                    initialTier={grantTier}
+                    initialMode={grantMode}
+                    initialPlanId={selectedPlanId}
+                    initialDays={customGrantDays}
+                    initialDate={customGrantDate}
+                    initialNote={grantNote}
+                    granting={grantingUserId === targetUser.id}
+                    isPrimaryOwner={isOwnerEmail(targetUser.email)}
+                    userGrants={grantHistory.filter(
+                      (g) => g.user_id === targetUser.id,
+                    )}
+                    onGrant={handleGrantVipToUser}
+                    onRevoke={handleRevokeUserVip}
+                    onToggleAdmin={handleToggleUserAdmin}
+                    onCopyField={handleCopyUserField}
+                    copiedUserField={copiedUserField}
+                    onClose={() => setActiveVipSheetUserId(null)}
+                  />
+                );
+              })()}
             </>
           )}
 

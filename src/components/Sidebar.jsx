@@ -220,15 +220,6 @@ export default function Sidebar({
           </button>
         )}
 
-        {(!hentaiOnly || !user) && (
-          <button
-            type="button"
-            className={`kat-nav-link${page === "settings" ? " active" : ""}`}
-            onClick={() => onNavigate("settings")}
-          >
-            Тохиргоо
-          </button>
-        )}
       </nav>
 
       <div className="kat-navbar-right">
@@ -582,17 +573,6 @@ export default function Sidebar({
                     )}
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  className="kat-user-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onNavigate("settings");
-                  }}
-                >
-                  <span>⚙️</span> Тохиргоо
-                </button>
 
                 <button
                   type="button"

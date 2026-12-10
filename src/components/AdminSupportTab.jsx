@@ -16,6 +16,7 @@ import {
   getSupportStatusMeta,
   formatTicketCode,
   prepareReceiptAttachment,
+  getReceiptSignedUrl,
   adminFetchSupportTickets,
   fetchSupportMessages,
   markSupportTicketRead,
@@ -27,17 +28,48 @@ import {
 } from "../utils/support";
 
 function formatWaitDuration(iso) {
-  if (!iso) return { text: "—", color: "var(--text3)" };
+  if (!iso) return { text: "—", color: "var(--text3)", urgent: false };
   const ms = Date.now() - new Date(iso).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return { text: "Саяхан", color: "#3ecf8e" };
+  if (!Number.isFinite(ms) || ms < 0) {
+    return { text: "Саяхан", color: "#3ecf8e", urgent: false };
+  }
   const mins = Math.floor(ms / 60000);
-  if (mins < 1) return { text: "Дөнгөж сая", color: "#3ecf8e" };
-  if (mins < 15) return { text: `${mins} мин`, color: "#3ecf8e" };
-  if (mins < 60) return { text: `${mins} мин`, color: "#f5c518" };
+  if (mins < 1) return { text: "Дөнгөж сая", color: "#3ecf8e", urgent: false };
+  if (mins < 15) return { text: `${mins} мин`, color: "#3ecf8e", urgent: false };
+  if (mins < 60) return { text: `${mins} мин`, color: "#f5c518", urgent: false };
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return { text: `${hrs} цаг`, color: "#fb7185" };
+  if (hrs < 24) return { text: `${hrs} цаг`, color: "#fb7185", urgent: true };
   const days = Math.floor(hrs / 24);
-  return { text: `${days} өдөр`, color: "#fb7185" };
+  return { text: `${days} өдөр`, color: "#fb7185", urgent: true };
+}
+
+function formatDayDivider(iso) {
+  if (!iso) return "";
+  try {
+    const dt = new Date(iso);
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const target = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+    const diffDays = Math.round((today - target) / 86400000);
+    if (diffDays === 0) return "Өнөөдөр";
+    if (diffDays === 1) return "Өчигдөр";
+    return dt.toLocaleDateString("mn-MN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+function getUserInitials(name, email) {
+  const src = String(name || email || "U").trim();
+  const parts = src.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return src.slice(0, 2).toUpperCase();
 }
 
 function getAiVerdictBadge(verdict) {
@@ -49,6 +81,7 @@ function getAiVerdictBadge(verdict) {
         color: "#3ecf8e",
         bg: "rgba(62, 207, 142, 0.14)",
         border: "rgba(62, 207, 142, 0.45)",
+        level: "good",
       };
     case "likely_match":
       return {
@@ -57,6 +90,7 @@ function getAiVerdictBadge(verdict) {
         color: "#3ecf8e",
         bg: "rgba(62, 207, 142, 0.12)",
         border: "rgba(62, 207, 142, 0.35)",
+        level: "good",
       };
     case "partial_match":
       return {
@@ -65,6 +99,7 @@ function getAiVerdictBadge(verdict) {
         color: "#f5c518",
         bg: "rgba(245, 197, 24, 0.14)",
         border: "rgba(245, 197, 24, 0.42)",
+        level: "warn",
       };
     case "mismatch":
       return {
@@ -73,6 +108,7 @@ function getAiVerdictBadge(verdict) {
         color: "#fb7185",
         bg: "rgba(251, 113, 133, 0.15)",
         border: "rgba(251, 113, 133, 0.45)",
+        level: "danger",
       };
     case "not_a_receipt":
       return {
@@ -81,11 +117,14 @@ function getAiVerdictBadge(verdict) {
         color: "#fb923c",
         bg: "rgba(251, 146, 60, 0.15)",
         border: "rgba(251, 146, 60, 0.45)",
+        level: "danger",
       };
     default:
       return null;
   }
 }
+
+const DAY_PRESETS = [7, 14, 30, 90, 365];
 
 export default function AdminSupportTab({ onToast }) {
   const { user, profile } = useAuth();
@@ -93,6 +132,7 @@ export default function AdminSupportTab({ onToast }) {
 
   const [statusFilter, setStatusFilter] = useState("active");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [quickLens, setQuickLens] = useState("all"); // "all" | "ai_ready" | "duplicate" | "unread"
   const [searchQuery, setSearchQuery] = useState("");
   const [tickets, setTickets] = useState([]);
   const [loadingTickets, setLoadingTickets] = useState(true);
@@ -101,6 +141,10 @@ export default function AdminSupportTab({ onToast }) {
   const [selectedTicketId, setSelectedTicketId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+
+  // Mobile native master-detail & segmented detail tab states (CSS-gated <= 960px)
+  const [mobileView, setMobileView] = useState("list"); // "list" | "detail"
+  const [mobileDetailTab, setMobileDetailTab] = useState("verify"); // "verify" | "chat"
 
   // Composer states
   const [replyBody, setReplyBody] = useState("");
@@ -122,19 +166,120 @@ export default function AdminSupportTab({ onToast }) {
   const [approving, setApproving] = useState(false);
   const [scanningAi, setScanningAi] = useState(false);
   const [reconcilingPaymentId, setReconcilingPaymentId] = useState(null);
+  const [copiedKey, setCopiedKey] = useState("");
 
-  // Lightbox inspector states
+  // Pro Lightbox inspector states
   const [inspectorImg, setInspectorImg] = useState(null);
+  const [inspectorIndex, setInspectorIndex] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [rotationDeg, setRotationDeg] = useState(0);
 
+  const rootRef = useRef(null);
   const fileInputRef = useRef(null);
   const chatEndRef = useRef(null);
   const autoScannedTicketsRef = useRef(new Set());
 
+  // Queue KPI insights computed from current fetched tickets
+  const queueMetrics = useMemo(() => {
+    let unreadCount = 0;
+    let aiReadyCount = 0;
+    let duplicateCount = 0;
+    for (const t of tickets) {
+      if ((Number(t.unread_by_admin) || 0) > 0) unreadCount += 1;
+      const v = t.ai_verification?.verdict;
+      if ((v === "verified_match" || v === "likely_match") && !t.granted_vip) {
+        aiReadyCount += 1;
+      }
+      if (t.duplicate_warning?.isDuplicate) duplicateCount += 1;
+    }
+    return {
+      total: tickets.length,
+      unreadCount,
+      aiReadyCount,
+      duplicateCount,
+    };
+  }, [tickets]);
+
+  const visibleTickets = useMemo(() => {
+    if (quickLens === "ai_ready") {
+      return tickets.filter((t) => {
+        const v = t.ai_verification?.verdict;
+        return (v === "verified_match" || v === "likely_match") && !t.granted_vip;
+      });
+    }
+    if (quickLens === "duplicate") {
+      return tickets.filter((t) => Boolean(t.duplicate_warning?.isDuplicate));
+    }
+    if (quickLens === "unread") {
+      return tickets.filter((t) => (Number(t.unread_by_admin) || 0) > 0);
+    }
+    return tickets;
+  }, [tickets, quickLens]);
+
   const selectedTicket = useMemo(
-    () => tickets.find((t) => t.id === selectedTicketId) || null,
-    [tickets, selectedTicketId],
+    () =>
+      visibleTickets.find((t) => t.id === selectedTicketId) ||
+      tickets.find((t) => t.id === selectedTicketId) ||
+      null,
+    [visibleTickets, tickets, selectedTicketId],
+  );
+
+  const selectedTicketIdx = useMemo(
+    () => visibleTickets.findIndex((t) => t.id === selectedTicket?.id),
+    [visibleTickets, selectedTicket?.id],
+  );
+
+  const handleCopyText = useCallback(
+    async (text, key, label) => {
+      if (!text) return;
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(String(text));
+        }
+        setCopiedKey(key);
+        onToast?.(`📋 ${label || "Хуулсан"}: ${text}`);
+        setTimeout(() => {
+          setCopiedKey((prev) => (prev === key ? "" : prev));
+        }, 1600);
+      } catch {
+        onToast?.(`📋 ${text}`);
+      }
+    },
+    [onToast],
+  );
+
+  const selectTicket = useCallback((ticket, { openMobileDetail = false } = {}) => {
+    if (!ticket) return;
+    setSelectedTicketId(ticket.id);
+    if (openMobileDetail) {
+      const catMeta = getSupportCategoryMeta(ticket.category);
+      const isPay =
+        catMeta.isPayment ||
+        Boolean(ticket.expected_amount) ||
+        Boolean(ticket.plan_title);
+      setMobileDetailTab(isPay ? "verify" : "chat");
+      setMobileView("detail");
+      if (rootRef.current?.scrollIntoView) {
+        try {
+          rootRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch {}
+      }
+    }
+  }, []);
+
+  const navigateRelativeTicket = useCallback(
+    (delta) => {
+      if (visibleTickets.length <= 1) return;
+      const baseIdx = selectedTicketIdx >= 0 ? selectedTicketIdx : 0;
+      const nextIdx = Math.max(
+        0,
+        Math.min(visibleTickets.length - 1, baseIdx + delta),
+      );
+      if (nextIdx !== baseIdx && visibleTickets[nextIdx]) {
+        selectTicket(visibleTickets[nextIdx]);
+      }
+    },
+    [visibleTickets, selectedTicketIdx, selectTicket],
   );
 
   useEffect(() => {
@@ -169,7 +314,7 @@ export default function AdminSupportTab({ onToast }) {
   const loadTicketsRef = useRef(loadTickets);
   loadTicketsRef.current = loadTickets;
 
-  // Realtime ticket queue listener for Admin (stable subscription; does not re-subscribe while searching/filtering)
+  // Realtime ticket queue listener for Admin
   useEffect(() => {
     const sb = getSupabase();
     if (!sb) return;
@@ -186,6 +331,33 @@ export default function AdminSupportTab({ onToast }) {
       },
     ]);
   }, []);
+
+  // Keyboard shortcuts (Esc closes Lightbox; J/K navigates queue when not typing)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" && inspectorImg) {
+        e.preventDefault();
+        setInspectorImg(null);
+        return;
+      }
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (inspectorImg) return;
+      if (e.key === "j" || e.key === "ArrowDown") {
+        if (visibleTickets.length > 1) {
+          e.preventDefault();
+          navigateRelativeTicket(1);
+        }
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        if (visibleTickets.length > 1) {
+          e.preventDefault();
+          navigateRelativeTicket(-1);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectorImg, visibleTickets.length, navigateRelativeTicket]);
 
   // Sync right-rail grant controls & User 360 whenever selectedTicket changes
   useEffect(() => {
@@ -326,6 +498,43 @@ export default function AdminSupportTab({ onToast }) {
     return out;
   }, [messages]);
 
+  const openReceiptInLightbox = useCallback(
+    async (attOrImg, idx = 0) => {
+      setZoomScale(1);
+      setRotationDeg(0);
+      setInspectorIndex(idx);
+      if (attOrImg?.url) {
+        setInspectorImg({
+          url: attOrImg.url,
+          fileName: attOrImg.fileName || "Баримт",
+        });
+        return;
+      }
+      const target = attOrImg || allReceiptAttachments[idx];
+      if (!target) return;
+      const resolvedUrl =
+        target.inline_data_url || (await getReceiptSignedUrl(target).catch(() => null));
+      if (resolvedUrl) {
+        setInspectorImg({
+          url: resolvedUrl,
+          fileName: target.file_name || "Баримт",
+        });
+      }
+    },
+    [allReceiptAttachments],
+  );
+
+  const stepLightboxAttachment = useCallback(
+    async (delta) => {
+      if (allReceiptAttachments.length <= 1) return;
+      const nextIdx =
+        (inspectorIndex + delta + allReceiptAttachments.length) %
+        allReceiptAttachments.length;
+      await openReceiptInLightbox(allReceiptAttachments[nextIdx], nextIdx);
+    },
+    [allReceiptAttachments, inspectorIndex, openReceiptInLightbox],
+  );
+
   const handleRunAiScan = useCallback(
     async (ticketArg, attArg) => {
       const targetTicket = ticketArg || selectedTicket;
@@ -377,6 +586,34 @@ export default function AdminSupportTab({ onToast }) {
     autoScannedTicketsRef.current.add(selectedTicket.id);
     handleRunAiScan(selectedTicket, allReceiptAttachments[0]);
   }, [selectedTicket, allReceiptAttachments, scanningAi, handleRunAiScan]);
+
+  const handleAttachFile = useCallback(
+    async (file) => {
+      if (!file) return;
+      try {
+        const prep = await prepareReceiptAttachment(file);
+        setReplyFiles((prev) => [...prev, prep].slice(0, 3));
+      } catch (err) {
+        onToast?.(`⚠️ ${err.message}`);
+      }
+    },
+    [onToast],
+  );
+
+  const handleComposerPaste = useCallback(
+    async (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((i) => i.type?.startsWith("image/"));
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        await handleAttachFile(file);
+        onToast?.("📎 Зураг хавсаргалаа");
+      }
+    },
+    [handleAttachFile, onToast],
+  );
 
   const handleSendAdminMessage = async (e) => {
     e?.preventDefault?.();
@@ -468,6 +705,7 @@ export default function AdminSupportTab({ onToast }) {
         `🎉 ${formatTicketCode(selectedTicket.ticket_no)} батлагдаж «${res.planTitle || "VIP"}» эрх амжилттай нээгдлээ!`,
       );
       setGrantNote("");
+      setInspectorImg(null);
       await loadTickets();
       const updatedMsgs = await fetchSupportMessages(selectedTicket.id);
       setMessages(updatedMsgs);
@@ -505,20 +743,31 @@ export default function AdminSupportTab({ onToast }) {
     }
   };
 
+  const handleQuickMacroToChat = useCallback((macro) => {
+    setReplyBody(macro.text);
+    setNextStatusAfterReply(macro.nextStatus || "");
+    setIsInternalNote(false);
+    setMobileDetailTab("chat");
+  }, []);
+
   const tierFilteredPlans = plans.filter((p) =>
     grantTier === "secret" ? isSecretPlan(p) : !isSecretPlan(p),
   );
 
+  const selectedAi = selectedTicket?.ai_verification || {};
+  const selectedAiDet = selectedAi.detected || {};
+  const selectedAiChecks = selectedAi.checks || {};
+  const selectedAiBadge = getAiVerdictBadge(selectedAi.verdict);
+  const selectedStatusMeta = selectedTicket
+    ? getSupportStatusMeta(selectedTicket.status)
+    : null;
+  const selectedCatMeta = selectedTicket
+    ? getSupportCategoryMeta(selectedTicket.category)
+    : null;
+
   if (migrationMissing) {
     return (
-      <div
-        style={{
-          background: "var(--surface)",
-          border: "1px solid rgba(245, 197, 24, 0.45)",
-          borderRadius: 16,
-          padding: "28px 26px",
-        }}
-      >
+      <div className="asup-migration-card">
         <h3 style={{ fontSize: 18, color: "var(--gold)", marginBottom: 8 }}>
           ⚙️ Support & Төлбөрийн баримтын хүснэгт идэвхжүүлэх шаардлагатай
         </h3>
@@ -541,22 +790,10 @@ export default function AdminSupportTab({ onToast }) {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {/* Top Filter & Search Bar */}
-      <div
-        style={{
-          background: "var(--surface)",
-          border: "1px solid var(--border)",
-          borderRadius: 14,
-          padding: "14px 18px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+    <div ref={rootRef} className="asup-shell">
+      {/* ── TOP COMMAND & TRIAGE BAR ── */}
+      <div className="asup-topbar">
+        <div className="asup-status-scroll">
           {[
             { id: "active", label: "🔥 Шийдвэрлэх" },
             { id: "awaiting_user", label: "🟠 Хэрэглэгчээс хүлээж буй" },
@@ -569,284 +806,357 @@ export default function AdminSupportTab({ onToast }) {
               <button
                 key={f.id}
                 type="button"
-                onClick={() => setStatusFilter(f.id)}
-                style={{
-                  padding: "7px 13px",
-                  borderRadius: 999,
-                  fontSize: 12.5,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  border: active
-                    ? "1px solid var(--gold)"
-                    : "1px solid var(--border)",
-                  background: active
-                    ? "rgba(245, 197, 24, 0.16)"
-                    : "var(--surface2)",
-                  color: active ? "var(--gold)" : "var(--text2)",
+                className={`asup-filter-pill${active ? " active" : ""}`}
+                onClick={() => {
+                  setStatusFilter(f.id);
+                  setQuickLens("all");
+                  setMobileView("list");
                 }}
               >
-                {f.label}
+                <span>{f.label}</span>
+                {active && (
+                  <span className="asup-pill-count">{tickets.length}</span>
+                )}
               </button>
             );
           })}
-
-          <select
-            className="kat-auth-input"
-            style={{ width: 170, padding: "6px 10px", fontSize: 12.5 }}
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-          >
-            <option value="all">Бүх төрөл</option>
-            <option value="payments">🧾 Төлбөр & Баримт</option>
-            <option value="vip_issue">👑 Эрхийн асуудал</option>
-            <option value="technical">🎬 Техникийн алдаа</option>
-            <option value="other">💬 Бусад</option>
-          </select>
         </div>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flex: "1 1 240px", maxWidth: 380 }}>
-          <input
-            type="text"
-            className="kat-auth-input"
-            style={{ flex: 1, padding: "7px 12px", fontSize: 12.5 }}
-            placeholder="Хайх: #UZ-1001, Unique ID, И-мэйл…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={loadTickets}
-            style={{ padding: "7px 12px", fontSize: 12.5 }}
-          >
-            🔄
-          </button>
+        <div className="asup-controls-row">
+          {/* Quick Smart Lens Badges */}
+          <div className="asup-lens-strip">
+            {queueMetrics.aiReadyCount > 0 && (
+              <button
+                type="button"
+                className={`asup-lens-chip asup-lens-chip--good${quickLens === "ai_ready" ? " active" : ""}`}
+                onClick={() =>
+                  setQuickLens((prev) => (prev === "ai_ready" ? "all" : "ai_ready"))
+                }
+                title="AI баримт таарсан, шууд эрх нээхэд бэлэн хүсэлтүүд"
+              >
+                🤖 Бэлэн ({queueMetrics.aiReadyCount})
+              </button>
+            )}
+            {queueMetrics.duplicateCount > 0 && (
+              <button
+                type="button"
+                className={`asup-lens-chip asup-lens-chip--danger${quickLens === "duplicate" ? " active" : ""}`}
+                onClick={() =>
+                  setQuickLens((prev) =>
+                    prev === "duplicate" ? "all" : "duplicate",
+                  )
+                }
+                title="Давхардсан баримтын сэрэмжлүүлэгтэй хүсэлтүүд"
+              >
+                🚨 Давхардсан ({queueMetrics.duplicateCount})
+              </button>
+            )}
+            {queueMetrics.unreadCount > 0 && (
+              <button
+                type="button"
+                className={`asup-lens-chip asup-lens-chip--unread${quickLens === "unread" ? " active" : ""}`}
+                onClick={() =>
+                  setQuickLens((prev) => (prev === "unread" ? "all" : "unread"))
+                }
+                title="Шинэ уншаагүй мессежтэй хүсэлтүүд"
+              >
+                📩 Уншаагүй ({queueMetrics.unreadCount})
+              </button>
+            )}
+          </div>
+
+          <div className="asup-search-cluster">
+            <select
+              className="kat-auth-input asup-cat-select"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="Хүсэлтийн төрөл шүүх"
+            >
+              <option value="all">Бүх төрөл</option>
+              <option value="payments">🧾 Төлбөр & Баримт</option>
+              <option value="vip_issue">👑 Эрхийн асуудал</option>
+              <option value="technical">🎬 Техникийн алдаа</option>
+              <option value="other">💬 Бусад</option>
+            </select>
+
+            <div className="asup-search-wrap">
+              <span className="asup-search-ico" aria-hidden="true">
+                🔎
+              </span>
+              <input
+                type="text"
+                className="kat-auth-input asup-search-input"
+                placeholder="Хайх: #UZ-1001, ID, И-мэйл…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="asup-search-clear"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Хайлт цэвэрлэх"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-secondary asup-refresh-btn"
+              onClick={loadTickets}
+              disabled={loadingTickets}
+              title="Жагсаалт шинэчлэх"
+              aria-label="Жагсаалт шинэчлэх"
+            >
+              <span className={loadingTickets ? "asup-spin" : ""}>🔄</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* 3-Pane Command Center */}
-      <div className="admin-support-3pane">
-        {/* ── PANE 1: SMART QUEUE ── */}
+      {/* ── MOBILE STICKY DETAIL NAVIGATION BAR (visible <= 960px when in detail) ── */}
+      {selectedTicket && (
         <div
-          style={{
-            background: "var(--surface)",
-            border: "1px solid var(--border)",
-            borderRadius: 14,
-            overflow: "hidden",
-            maxHeight: 690,
-            display: "flex",
-            flexDirection: "column",
-          }}
+          className={`asup-mobile-detail-header${mobileView === "detail" ? " is-open" : ""}`}
         >
-          <div
-            style={{
-              padding: "11px 14px",
-              borderBottom: "1px solid var(--border)",
-              fontSize: 12.5,
-              fontWeight: 700,
-              color: "var(--text2)",
-              display: "flex",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>Хүсэлтийн дараалал</span>
-            <span>{tickets.length}</span>
+          <div className="asup-mobile-detail-top">
+            <button
+              type="button"
+              className="asup-mobile-back-btn"
+              onClick={() => setMobileView("list")}
+            >
+              <span>←</span>
+              <span>Жагсаалт</span>
+              {queueMetrics.unreadCount > 0 && (
+                <span className="asup-mobile-unread-dot">
+                  {queueMetrics.unreadCount}
+                </span>
+              )}
+            </button>
+
+            <div className="asup-mobile-detail-title">
+              <div className="asup-mobile-code-row">
+                <span className="asup-mobile-code">
+                  {formatTicketCode(selectedTicket.ticket_no)}
+                </span>
+                {selectedTicket.expected_amount ? (
+                  <span className="asup-mobile-amt">
+                    {Number(selectedTicket.expected_amount).toLocaleString()}₮
+                  </span>
+                ) : null}
+              </div>
+              <div className="asup-mobile-sub">
+                {selectedTicket.user_name || selectedTicket.user_email}
+              </div>
+            </div>
+
+            <div className="asup-mobile-step-btns">
+              <button
+                type="button"
+                className="asup-step-btn"
+                disabled={selectedTicketIdx <= 0}
+                onClick={() => navigateRelativeTicket(-1)}
+                aria-label="Өмнөх хүсэлт"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                className="asup-step-btn"
+                disabled={
+                  selectedTicketIdx < 0 ||
+                  selectedTicketIdx >= visibleTickets.length - 1
+                }
+                onClick={() => navigateRelativeTicket(1)}
+                aria-label="Дараагийн хүсэлт"
+              >
+                ›
+              </button>
+            </div>
           </div>
 
-          <div style={{ overflowY: "auto", flex: 1 }}>
+          <div className="asup-mobile-seg-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileDetailTab === "verify"}
+              className={`asup-mobile-seg-btn${mobileDetailTab === "verify" ? " active" : ""}`}
+              onClick={() => setMobileDetailTab("verify")}
+            >
+              <span>⚡ Шалгах & Эрх</span>
+              {selectedTicket.duplicate_warning?.isDuplicate ? (
+                <span className="asup-seg-dot asup-seg-dot--danger">!</span>
+              ) : selectedAiBadge ? (
+                <span
+                  className="asup-seg-dot"
+                  style={{ background: selectedAiBadge.color }}
+                />
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileDetailTab === "chat"}
+              className={`asup-mobile-seg-btn${mobileDetailTab === "chat" ? " active" : ""}`}
+              onClick={() => setMobileDetailTab("chat")}
+            >
+              <span>💬 Чат</span>
+              <span className="asup-seg-count">{messages.length}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── 3-PANE COMMAND CENTER (Desktop) / MASTER-DETAIL (Mobile <= 960px) ── */}
+      <div
+        className="admin-support-3pane"
+        data-mobile-view={mobileView}
+        data-mobile-tab={mobileDetailTab}
+      >
+        {/* ── PANE 1: SMART QUEUE ── */}
+        <aside className="asup-pane asup-pane-queue">
+          <div className="asup-pane-header">
+            <div className="asup-pane-header-title">
+              <span>Хүсэлтийн дараалал</span>
+              <span className="asup-queue-count-pill">
+                {visibleTickets.length}
+              </span>
+            </div>
+            <span className="asup-kbd-hint" title="J / K товчоор шилжих">
+              J / K
+            </span>
+          </div>
+
+          <div className="asup-queue-list">
             {loadingTickets && tickets.length === 0 ? (
-              <div
-                style={{
-                  padding: 28,
-                  textAlign: "center",
-                  color: "var(--text3)",
-                  fontSize: 12.5,
-                }}
-              >
-                Уншиж байна…
+              <div className="asup-empty-state">
+                <div className="asup-empty-ico">⏳</div>
+                <div>Хүсэлтүүдийг ачааллаж байна…</div>
               </div>
-            ) : tickets.length === 0 ? (
-              <div
-                style={{
-                  padding: "40px 18px",
-                  textAlign: "center",
-                  color: "var(--text3)",
-                  fontSize: 13,
-                }}
-              >
-                🎉 Энэ шүүлтүүрт хүсэлт алга байна.
+            ) : visibleTickets.length === 0 ? (
+              <div className="asup-empty-state">
+                <div className="asup-empty-ico">🎉</div>
+                <div style={{ fontWeight: 700, color: "#fff" }}>
+                  Энэ шүүлтүүрт хүсэлт алга байна
+                </div>
+                {quickLens !== "all" && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ marginTop: 10, fontSize: 12, padding: "6px 12px" }}
+                    onClick={() => setQuickLens("all")}
+                  >
+                    Бүх хүсэлт харах
+                  </button>
+                )}
               </div>
             ) : (
-              tickets.map((t) => {
-                const active = t.id === selectedTicketId;
+              visibleTickets.map((t) => {
+                const active = t.id === selectedTicket?.id;
                 const cm = getSupportCategoryMeta(t.category);
                 const st = getSupportStatusMeta(t.status);
                 const unread = Number(t.unread_by_admin) || 0;
                 const wait = formatWaitDuration(t.last_message_at || t.created_at);
                 const aiBadge = getAiVerdictBadge(t.ai_verification?.verdict);
                 const isDup = Boolean(t.duplicate_warning?.isDuplicate);
+                const isSecret = t.requested_tier === "secret";
 
                 return (
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setSelectedTicketId(t.id)}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: "12px 14px",
-                      background: active
-                        ? "rgba(245, 197, 24, 0.1)"
-                        : "transparent",
-                      border: "none",
-                      borderBottom: "1px solid var(--border)",
-                      borderLeft: active
-                        ? "3px solid var(--gold)"
-                        : unread > 0
-                          ? "3px solid #e50914"
-                          : "3px solid transparent",
-                      cursor: "pointer",
-                      color: "#fff",
-                    }}
+                    className={`asup-ticket-card${active ? " active" : ""}${unread > 0 ? " unread" : ""}${isDup ? " is-dup" : ""}`}
+                    onClick={() => selectTicket(t, { openMobileDetail: true })}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 800,
-                          color: "var(--gold)",
-                        }}
-                      >
-                        {cm.icon} {formatTicketCode(t.ticket_no)}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color:
-                            t.status === "open" || t.status === "in_review"
-                              ? wait.color
-                              : "var(--text3)",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {wait.text}
-                      </span>
-                    </div>
+                    <div className="asup-ticket-top">
+                      <div className="asup-ticket-avatar" data-secret={isSecret ? "1" : "0"}>
+                        {getUserInitials(t.user_name, t.user_email)}
+                        {unread > 0 && <span className="asup-avatar-unread-dot" />}
+                      </div>
 
-                    <div
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 700,
-                        marginTop: 4,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {t.user_name || t.user_email || "Хэрэглэгч"}
-                      {t.user_unique_id && (
-                        <span
-                          style={{
-                            color: "var(--text3)",
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            marginLeft: 6,
-                          }}
-                        >
-                          #{t.user_unique_id}
-                        </span>
-                      )}
+                      <div className="asup-ticket-main">
+                        <div className="asup-ticket-code-line">
+                          <span className="asup-ticket-code">
+                            {cm.icon} {formatTicketCode(t.ticket_no)}
+                          </span>
+                          <span
+                            className="asup-ticket-wait"
+                            style={{
+                              color:
+                                t.status === "open" || t.status === "in_review"
+                                  ? wait.color
+                                  : "var(--text3)",
+                            }}
+                          >
+                            {wait.text}
+                          </span>
+                        </div>
+
+                        <div className="asup-ticket-user">
+                          <span className="asup-ticket-username">
+                            {t.user_name || t.user_email || "Хэрэглэгч"}
+                          </span>
+                          {t.user_unique_id && (
+                            <span className="asup-ticket-uid">
+                              #{t.user_unique_id}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <span className="asup-ticket-chevron" aria-hidden="true">
+                        ›
+                      </span>
                     </div>
 
                     {(t.plan_title || t.expected_amount) && (
                       <div
-                        style={{
-                          fontSize: 12,
-                          color:
-                            t.requested_tier === "secret"
-                              ? "#fb7185"
-                              : "#3ecf8e",
-                          fontWeight: 700,
-                          marginTop: 3,
-                        }}
+                        className={`asup-ticket-plan-pill${isSecret ? " is-secret" : ""}`}
                       >
-                        {t.requested_tier === "secret" ? "🔥 " : "👑 "}
-                        {t.plan_title || "Багц"}{" "}
-                        {t.expected_amount
-                          ? `· ${Number(t.expected_amount).toLocaleString()}₮`
-                          : ""}
+                        <span>
+                          {isSecret ? "🔥" : "👑"} {t.plan_title || "Багц"}
+                        </span>
+                        {t.expected_amount ? (
+                          <strong>
+                            {Number(t.expected_amount).toLocaleString()}₮
+                          </strong>
+                        ) : null}
                       </div>
                     )}
 
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                        flexWrap: "wrap",
-                        marginTop: 6,
-                      }}
-                    >
+                    <div className="asup-ticket-badges">
                       <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          color: st.color,
-                          background: st.bg,
-                          padding: "1px 7px",
-                          borderRadius: 999,
-                        }}
+                        className="asup-mini-badge"
+                        style={{ color: st.color, background: st.bg }}
                       >
                         {st.adminLabel}
                       </span>
                       {unread > 0 && (
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 800,
-                            background: "#e50914",
-                            color: "#fff",
-                            padding: "1px 6px",
-                            borderRadius: 999,
-                          }}
-                        >
+                        <span className="asup-mini-badge asup-mini-badge--unread">
                           +{unread}
                         </span>
                       )}
                       {isDup && (
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 800,
-                            background: "rgba(229, 9, 20, 0.25)",
-                            color: "#ff6b6b",
-                            border: "1px solid rgba(229, 9, 20, 0.6)",
-                            padding: "1px 6px",
-                            borderRadius: 999,
-                          }}
-                        >
+                        <span className="asup-mini-badge asup-mini-badge--dup">
                           🚨 Давхардсан
                         </span>
                       )}
                       {aiBadge && (
                         <span
+                          className="asup-mini-badge"
                           style={{
-                            fontSize: 10.5,
-                            fontWeight: 700,
                             color: aiBadge.color,
                             background: aiBadge.bg,
-                            padding: "1px 6px",
-                            borderRadius: 999,
                           }}
                         >
                           {aiBadge.short}
+                        </span>
+                      )}
+                      {t.granted_vip && (
+                        <span className="asup-mini-badge asup-mini-badge--granted">
+                          ✓ Эрх нээсэн
                         </span>
                       )}
                     </div>
@@ -855,225 +1165,275 @@ export default function AdminSupportTab({ onToast }) {
               })
             )}
           </div>
-        </div>
+        </aside>
 
-        {/* ── PANE 2: LIVE CONVERSATION & PINNED RECEIPTS ── */}
-        <div
-          style={{
-            background: "var(--surface)",
-            border: "1px solid var(--border)",
-            borderRadius: 14,
-            minHeight: 580,
-            maxHeight: 690,
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-          }}
-        >
+        {/* ── PANE 2: LIVE CONVERSATION & COMPACT EVIDENCE BAR ── */}
+        <section className="asup-pane asup-pane-chat">
           {!selectedTicket ? (
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "var(--text3)",
-                fontSize: 14,
-                padding: 32,
-              }}
-            >
-              Зүүн талын жагсаалтаас шалгах хүсэлтээ сонгоно уу.
+            <div className="asup-empty-state asup-empty-state--full">
+              <div className="asup-empty-ico">🎧</div>
+              <div style={{ fontWeight: 700, color: "#fff", marginBottom: 4 }}>
+                Хүсэлт сонгогдоогүй байна
+              </div>
+              <div>Зүүн талын жагсаалтаас шалгах хүсэлтээ сонгоно уу.</div>
             </div>
           ) : (
             <>
               {/* Thread Header */}
-              <div
-                style={{
-                  padding: "12px 16px",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: 10,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 14.5, fontWeight: 800, color: "#fff" }}>
-                    {formatTicketCode(selectedTicket.ticket_no)} —{" "}
-                    {selectedTicket.subject ||
-                      getSupportCategoryMeta(selectedTicket.category).label}
+              <div className="asup-thread-header">
+                <div className="asup-thread-identity">
+                  <div className="asup-thread-title-row">
+                    <span className="asup-thread-title">
+                      {formatTicketCode(selectedTicket.ticket_no)} —{" "}
+                      {selectedTicket.subject || selectedCatMeta?.label}
+                    </span>
+                    {selectedTicket.granted_vip && (
+                      <span className="asup-granted-pill">✓ Эрх нээгдсэн</span>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--text3)", marginTop: 2 }}>
-                    {selectedTicket.user_email} · ID:{" "}
-                    <strong style={{ color: "var(--gold)" }}>
-                      {selectedTicket.user_unique_id || "—"}
-                    </strong>
+
+                  <div className="asup-thread-meta-chips">
+                    {selectedTicket.user_unique_id && (
+                      <button
+                        type="button"
+                        className="asup-copy-chip asup-copy-chip--gold"
+                        onClick={() =>
+                          handleCopyText(
+                            selectedTicket.user_unique_id,
+                            "uid",
+                            "Unique ID",
+                          )
+                        }
+                        title="Unique ID хуулах"
+                      >
+                        <span>ID: {selectedTicket.user_unique_id}</span>
+                        <span>{copiedKey === "uid" ? "✓" : "📋"}</span>
+                      </button>
+                    )}
+                    {selectedTicket.user_email && (
+                      <button
+                        type="button"
+                        className="asup-copy-chip"
+                        onClick={() =>
+                          handleCopyText(
+                            selectedTicket.user_email,
+                            "email",
+                            "И-мэйл",
+                          )
+                        }
+                        title="И-мэйл хуулах"
+                      >
+                        <span>{selectedTicket.user_email}</span>
+                        <span>{copiedKey === "email" ? "✓" : "📋"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <select
-                  className="kat-auth-input"
-                  style={{ width: 190, padding: "6px 10px", fontSize: 12.5 }}
-                  value={selectedTicket.status}
-                  onChange={(e) => handleStatusChange(e.target.value)}
-                >
-                  <option value="open">🟡 Шинэ хүсэлт</option>
-                  <option value="in_review">🔵 Шалгаж буй</option>
-                  <option value="awaiting_user">🟠 Хэрэглэгчээс хүлээж буй</option>
-                  <option value="resolved">🟢 Шийдсэн</option>
-                  <option value="rejected">🔴 Татгалзсан</option>
-                  <option value="closed">⚪ Хаагдсан</option>
-                </select>
+                <div className="asup-thread-header-actions">
+                  <div className="asup-desktop-step-group">
+                    <button
+                      type="button"
+                      className="asup-step-btn"
+                      disabled={selectedTicketIdx <= 0}
+                      onClick={() => navigateRelativeTicket(-1)}
+                      title="Өмнөх хүсэлт (K)"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="asup-step-btn"
+                      disabled={
+                        selectedTicketIdx < 0 ||
+                        selectedTicketIdx >= visibleTickets.length - 1
+                      }
+                      onClick={() => navigateRelativeTicket(1)}
+                      title="Дараагийн хүсэлт (J)"
+                    >
+                      ↓
+                    </button>
+                  </div>
+
+                  <select
+                    className="kat-auth-input asup-status-select"
+                    value={selectedTicket.status}
+                    onChange={(e) => handleStatusChange(e.target.value)}
+                    style={{
+                      borderColor: selectedStatusMeta?.border,
+                      color: "#fff",
+                    }}
+                    aria-label="Хүсэлтийн төлөв солих"
+                  >
+                    <option value="open">🟡 Шинэ хүсэлт</option>
+                    <option value="in_review">🔵 Шалгаж буй</option>
+                    <option value="awaiting_user">🟠 Хэрэглэгчээс хүлээж буй</option>
+                    <option value="resolved">🟢 Шийдсэн</option>
+                    <option value="rejected">🔴 Татгалзсан</option>
+                    <option value="closed">⚪ Хаагдсан</option>
+                  </select>
+                </div>
               </div>
 
-              {/* Pinned Receipt Strip */}
+              {/* Compact Sleek Evidence Bar (replaces the giant empty yellow strip!) */}
               {allReceiptAttachments.length > 0 && (
-                <div
-                  style={{
-                    padding: "8px 16px",
-                    background: "rgba(245, 197, 24, 0.06)",
-                    borderBottom: "1px solid var(--border)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    overflowX: "auto",
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      color: "var(--gold)",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    📎 Баримтууд ({allReceiptAttachments.length}):
-                  </span>
-                  {allReceiptAttachments.map((att, idx) => (
-                    <ReceiptAttachmentPreview
-                      key={att.storage_path || idx}
-                      attachment={att}
-                      onZoom={(img) => {
-                        setZoomScale(1);
-                        setRotationDeg(0);
-                        setInspectorImg(img);
-                      }}
-                    />
-                  ))}
+                <div className="asup-evidence-bar">
+                  <div className="asup-evidence-thumbs">
+                    <span className="asup-evidence-label">
+                      📎 Баримт ({allReceiptAttachments.length})
+                    </span>
+                    {allReceiptAttachments.map((att, idx) => (
+                      <ReceiptAttachmentPreview
+                        key={att.storage_path || idx}
+                        attachment={att}
+                        variant="chip"
+                        onZoom={(img) => openReceiptInLightbox(img, idx)}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="asup-evidence-actions">
+                    {selectedAiBadge && (
+                      <span
+                        className="asup-evidence-verdict"
+                        style={{
+                          color: selectedAiBadge.color,
+                          background: selectedAiBadge.bg,
+                          borderColor: selectedAiBadge.border,
+                        }}
+                      >
+                        {selectedAiBadge.short}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="asup-evidence-inspect-btn"
+                      onClick={() =>
+                        openReceiptInLightbox(allReceiptAttachments[0], 0)
+                      }
+                    >
+                      🔍 Шалгах
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Messages Thread */}
-              <div
-                style={{
-                  flex: 1,
-                  overflowY: "auto",
-                  padding: "14px 16px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                {loadingMessages ? (
-                  <div
-                    style={{
-                      textAlign: "center",
-                      color: "var(--text3)",
-                      padding: 24,
-                      fontSize: 13,
-                    }}
+              {/* Mobile Shortcut Banner on Chat Tab to Jump Back to Quick Approve */}
+              {!selectedTicket.granted_vip &&
+                (selectedCatMeta?.isPayment || selectedTicket.expected_amount) && (
+                  <button
+                    type="button"
+                    className="asup-mobile-chat-cta"
+                    onClick={() => setMobileDetailTab("verify")}
                   >
+                    <span>
+                      ⚡{" "}
+                      {selectedTicket.plan_title || "Төлбөрийн хүсэлт"}{" "}
+                      {selectedTicket.expected_amount
+                        ? `· ${Number(selectedTicket.expected_amount).toLocaleString()}₮`
+                        : ""}
+                    </span>
+                    <strong>Шалгах & Эрх нээх →</strong>
+                  </button>
+                )}
+
+              {/* Messages Thread */}
+              <div className="asup-messages-scroll">
+                {loadingMessages ? (
+                  <div className="asup-empty-state">
                     Харилцааг ачааллаж байна…
                   </div>
+                ) : messages.length === 0 ? (
+                  <div className="asup-empty-state">
+                    Мессеж байхгүй байна.
+                  </div>
                 ) : (
-                  messages.map((m) => {
+                  messages.map((m, idx) => {
+                    const prevDay =
+                      idx > 0
+                        ? formatDayDivider(messages[idx - 1].created_at)
+                        : "";
+                    const curDay = formatDayDivider(m.created_at);
+                    const showDayDivider = curDay && curDay !== prevDay;
+
                     const isAdminMsg = m.sender_role === "admin";
                     const isSystem = m.sender_role === "system";
                     const atts = Array.isArray(m.attachments) ? m.attachments : [];
 
-                    if (isSystem) {
-                      return (
-                        <div
-                          key={m.id}
-                          style={{
-                            background: "rgba(62, 207, 142, 0.14)",
-                            border: "1px solid rgba(62, 207, 142, 0.45)",
-                            borderRadius: 10,
-                            padding: "10px 14px",
-                            fontSize: 12.5,
-                            color: "#d1fae5",
-                            whiteSpace: "pre-wrap",
-                          }}
-                        >
-                          {m.body}
-                        </div>
-                      );
-                    }
-
                     return (
-                      <div
-                        key={m.id}
-                        style={{
-                          alignSelf: isAdminMsg ? "flex-end" : "flex-start",
-                          maxWidth: "85%",
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: isAdminMsg ? "flex-end" : "flex-start",
-                          gap: 4,
-                        }}
-                      >
-                        <div style={{ fontSize: 11, color: "var(--text3)" }}>
-                          <strong>
-                            {m.is_internal_note
-                              ? `🔒 Дотоод тэмдэглэл (${m.sender_name || "Админ"})`
-                              : isAdminMsg
-                                ? `🛡️ ${m.sender_name || "Админ"}`
-                                : `👤 ${m.sender_name || "Хэрэглэгч"}`}
-                          </strong>{" "}
-                          ·{" "}
-                          {new Date(m.created_at).toLocaleTimeString("mn-MN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </div>
-
-                        {m.body && (
-                          <div
-                            style={{
-                              background: m.is_internal_note
-                                ? "rgba(245, 197, 24, 0.16)"
-                                : isAdminMsg
-                                  ? "rgba(56, 189, 248, 0.18)"
-                                  : "var(--surface2)",
-                              border: m.is_internal_note
-                                ? "1px dashed rgba(245, 197, 24, 0.55)"
-                                : isAdminMsg
-                                  ? "1px solid rgba(56, 189, 248, 0.45)"
-                                  : "1px solid var(--border)",
-                              color: "#fff",
-                              padding: "9px 13px",
-                              borderRadius: 12,
-                              fontSize: 13,
-                              lineHeight: 1.45,
-                              whiteSpace: "pre-wrap",
-                            }}
-                          >
-                            {m.body}
+                      <div key={m.id} className="asup-msg-group">
+                        {showDayDivider && (
+                          <div className="asup-day-divider">
+                            <span>{curDay}</span>
                           </div>
                         )}
 
-                        {atts.map((att, idx) => (
-                          <ReceiptAttachmentPreview
-                            key={att.storage_path || idx}
-                            attachment={att}
-                            onZoom={(img) => {
-                              setZoomScale(1);
-                              setRotationDeg(0);
-                              setInspectorImg(img);
-                            }}
-                          />
-                        ))}
+                        {isSystem ? (
+                          <div className="asup-system-card">{m.body}</div>
+                        ) : (
+                          <div
+                            className={`asup-msg-row${isAdminMsg ? " is-admin" : " is-user"}`}
+                          >
+                            <div className="asup-msg-meta">
+                              <strong>
+                                {m.is_internal_note
+                                  ? `🔒 Дотоод тэмдэглэл (${m.sender_name || "Админ"})`
+                                  : isAdminMsg
+                                    ? `🛡️ ${m.sender_name || "Админ"}`
+                                    : `👤 ${m.sender_name || "Хэрэглэгч"}`}
+                              </strong>
+                              <span>·</span>
+                              <span>
+                                {new Date(m.created_at).toLocaleTimeString(
+                                  "mn-MN",
+                                  {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  },
+                                )}
+                              </span>
+                            </div>
+
+                            {m.body && (
+                              <div
+                                className={`asup-msg-bubble${
+                                  m.is_internal_note
+                                    ? " is-note"
+                                    : isAdminMsg
+                                      ? " is-admin"
+                                      : " is-user"
+                                }`}
+                              >
+                                {m.body}
+                              </div>
+                            )}
+
+                            {atts.length > 0 && (
+                              <div className="asup-msg-atts">
+                                {atts.map((att, attIdx) => (
+                                  <ReceiptAttachmentPreview
+                                    key={att.storage_path || attIdx}
+                                    attachment={att}
+                                    onZoom={(img) => {
+                                      const globalIdx =
+                                        allReceiptAttachments.findIndex(
+                                          (x) =>
+                                            x === att ||
+                                            (x.storage_path &&
+                                              x.storage_path ===
+                                                att.storage_path),
+                                        );
+                                      openReceiptInLightbox(
+                                        img,
+                                        globalIdx >= 0 ? globalIdx : 0,
+                                      );
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -1082,35 +1442,16 @@ export default function AdminSupportTab({ onToast }) {
               </div>
 
               {/* Canned Replies Macro Strip */}
-              <div
-                style={{
-                  padding: "8px 12px",
-                  borderTop: "1px solid var(--border)",
-                  background: "var(--surface2)",
-                  display: "flex",
-                  gap: 6,
-                  overflowX: "auto",
-                }}
-              >
+              <div className="asup-macro-strip">
                 {ADMIN_CANNED_REPLIES.map((macro) => (
                   <button
                     key={macro.id}
                     type="button"
+                    className="asup-macro-chip"
                     onClick={() => {
                       setReplyBody(macro.text);
                       setNextStatusAfterReply(macro.nextStatus || "");
                       setIsInternalNote(false);
-                    }}
-                    style={{
-                      whiteSpace: "nowrap",
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      padding: "4px 10px",
-                      borderRadius: 999,
-                      background: "var(--surface)",
-                      border: "1px solid var(--border)",
-                      color: "var(--text2)",
-                      cursor: "pointer",
                     }}
                     title={macro.text}
                   >
@@ -1122,49 +1463,76 @@ export default function AdminSupportTab({ onToast }) {
               {/* Admin Reply Composer */}
               <form
                 onSubmit={handleSendAdminMessage}
-                style={{
-                  padding: "10px 12px",
-                  borderTop: "1px solid var(--border)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
+                className={`asup-composer${isInternalNote ? " is-note-mode" : ""}`}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    fontSize: 11.5,
-                  }}
-                >
-                  <label
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      color: isInternalNote ? "var(--gold)" : "var(--text3)",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isInternalNote}
-                      onChange={(e) => setIsInternalNote(e.target.checked)}
-                    />
-                    🔒 Зөвхөн админуудад харагдах дотоод тэмдэглэл
-                  </label>
+                <div className="asup-composer-top">
+                  <div className="asup-composer-mode-seg">
+                    <button
+                      type="button"
+                      className={`asup-mode-pill${!isInternalNote ? " active" : ""}`}
+                      onClick={() => setIsInternalNote(false)}
+                    >
+                      💬 Хэрэглэгчид
+                    </button>
+                    <button
+                      type="button"
+                      className={`asup-mode-pill is-note${isInternalNote ? " active" : ""}`}
+                      onClick={() => setIsInternalNote(true)}
+                    >
+                      🔒 Дотоод тэмдэглэл
+                    </button>
+                  </div>
+
                   {nextStatusAfterReply && !isInternalNote && (
-                    <span style={{ color: "#38bdf8" }}>
-                      Илгээсний дараах төлөв:{" "}
+                    <span className="asup-next-status-chip">
+                      Төлөв →{" "}
                       <strong>
                         {getSupportStatusMeta(nextStatusAfterReply).adminLabel}
                       </strong>
+                      <button
+                        type="button"
+                        onClick={() => setNextStatusAfterReply("")}
+                        aria-label="Төлөв солихыг цуцлах"
+                      >
+                        ✕
+                      </button>
                     </span>
                   )}
                 </div>
 
-                <div style={{ display: "flex", gap: 8 }}>
+                {/* Staged Attachment Previews (was previously invisible!) */}
+                {replyFiles.length > 0 && (
+                  <div className="asup-staged-files">
+                    {replyFiles.map((rf, idx) => (
+                      <div key={idx} className="asup-staged-chip">
+                        {rf.previewUrl ? (
+                          <img
+                            src={rf.previewUrl}
+                            alt={rf.fileName}
+                            className="asup-staged-thumb"
+                          />
+                        ) : (
+                          <span>📄</span>
+                        )}
+                        <span className="asup-staged-name">{rf.fileName}</span>
+                        <button
+                          type="button"
+                          className="asup-staged-rm"
+                          onClick={() =>
+                            setReplyFiles((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                          aria-label="Хавсралт устгах"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="asup-composer-row">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1173,35 +1541,29 @@ export default function AdminSupportTab({ onToast }) {
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
                       e.target.value = "";
-                      if (!f) return;
-                      try {
-                        const prep = await prepareReceiptAttachment(f);
-                        setReplyFiles((prev) => [...prev, prep].slice(0, 3));
-                      } catch (err) {
-                        onToast?.(`⚠️ ${err.message}`);
-                      }
+                      await handleAttachFile(f);
                     }}
                   />
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="btn btn-secondary asup-attach-btn"
                     onClick={() => fileInputRef.current?.click()}
-                    style={{ padding: "8px 10px" }}
-                    title="Зураг хавсаргах"
+                    title="Зураг эсвэл PDF хавсаргах (Ctrl+V дэмжинэ)"
+                    aria-label="Зураг хавсаргах"
                   >
                     📎
                   </button>
                   <textarea
                     rows={2}
-                    className="kat-auth-input"
-                    style={{ flex: 1, resize: "none", fontFamily: "inherit" }}
+                    className="kat-auth-input asup-composer-input"
                     placeholder={
                       isInternalNote
-                        ? "Админы дотоод тэмдэглэл бичих…"
-                        : "Хэрэглэгчид хариу бичих…"
+                        ? "Зөвхөн админуудад харагдах тэмдэглэл бичих…"
+                        : "Хариу бичих… (Зураг Ctrl+V хийж болно)"
                     }
                     value={replyBody}
                     onChange={(e) => setReplyBody(e.target.value)}
+                    onPaste={handleComposerPaste}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -1211,58 +1573,34 @@ export default function AdminSupportTab({ onToast }) {
                   />
                   <button
                     type="submit"
-                    className="btn btn-primary"
+                    className={`btn btn-primary asup-send-btn${isInternalNote ? " is-note" : ""}`}
                     disabled={
                       sendingReply ||
                       (!replyBody.trim() && replyFiles.length === 0)
                     }
-                    style={{ padding: "8px 16px", fontWeight: 700 }}
                   >
-                    {sendingReply ? "…" : "Илгээх"}
+                    {sendingReply ? "…" : isInternalNote ? "Хадгалах" : "Илгээх"}
                   </button>
                 </div>
               </form>
             </>
           )}
-        </div>
+        </section>
 
-        {/* ── PANE 3: AI COPILOT, 1-CLICK GRANT & USER 360 ── */}
-        <div
-          className="admin-support-right-rail"
-          style={{ display: "flex", flexDirection: "column", gap: 12 }}
-        >
-          {selectedTicket && (
+        {/* ── PANE 3: AI VERIFICATION, VISUAL RECEIPT, 1-CLICK GRANT & USER 360 ── */}
+        <aside className="asup-pane-rail admin-support-right-rail">
+          {selectedTicket ? (
             <>
               {/* Fraud / Duplicate Warning Banner */}
               {selectedTicket.duplicate_warning?.isDuplicate && (
-                <div
-                  style={{
-                    background: "rgba(229, 9, 20, 0.18)",
-                    border: "1.5px solid rgba(229, 9, 20, 0.75)",
-                    borderRadius: 12,
-                    padding: "12px 14px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 800,
-                      color: "#ff6b6b",
-                      marginBottom: 4,
-                    }}
-                  >
+                <div className="asup-fraud-card">
+                  <div className="asup-fraud-title">
                     🚨 АНХААР: ДАВХАРДСАН БАРИМТ!
                   </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: "#fecdd3",
-                      lineHeight: 1.45,
-                    }}
-                  >
+                  <div className="asup-fraud-body">
                     Энэ баримтын зураг эсвэл гүйлгээний дугаар өмнө нь дараах
                     хүсэлт дээр ашиглагдсан байна:
-                    <ul style={{ margin: "6px 0 0 16px", padding: 0 }}>
+                    <ul>
                       {(selectedTicket.duplicate_warning.matches || []).map(
                         (m, i) => (
                           <li key={i}>
@@ -1277,177 +1615,283 @@ export default function AdminSupportTab({ onToast }) {
                 </div>
               )}
 
-              {/* Card A: Gemini AI Receipt Copilot */}
-              <div
-                style={{
-                  background: "var(--surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 14,
-                  padding: "14px 16px",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: 10,
-                  }}
-                >
-                  <span style={{ fontSize: 13, fontWeight: 800, color: "#fff" }}>
+              {/* Card A: Visual Receipt + AI Verification Copilot */}
+              <div className="asup-rail-card">
+                <div className="asup-rail-card-head">
+                  <span className="asup-rail-card-title">
                     🤖 AI Баримт Шалгагч
                   </span>
                   {allReceiptAttachments.length > 0 && (
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary asup-rescan-btn"
                       disabled={scanningAi}
                       onClick={() =>
                         handleRunAiScan(selectedTicket, allReceiptAttachments[0])
                       }
-                      style={{ fontSize: 11, padding: "4px 9px" }}
                     >
-                      {scanningAi ? "Шалгаж байна…" : "🔄 Дахин уншуулах"}
+                      <span className={scanningAi ? "asup-spin" : ""}>🔄</span>
+                      <span>{scanningAi ? "Шалгаж байна…" : "Дахин уншуулах"}</span>
                     </button>
                   )}
                 </div>
 
                 {allReceiptAttachments.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "var(--text3)" }}>
+                  <div className="asup-muted-note">
                     Энэ хүсэлтэд баримтын зураг хавсаргаагүй байна.
                   </div>
-                ) : (() => {
-                  const ai = selectedTicket.ai_verification || {};
-                  const det = ai.detected || {};
-                  const checks = ai.checks || {};
-                  const badge = getAiVerdictBadge(ai.verdict);
-                  return (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      {badge && (
-                        <div
-                          style={{
-                            padding: "7px 10px",
-                            borderRadius: 8,
-                            background: badge.bg,
-                            border: `1px solid ${badge.border}`,
-                            color: badge.color,
-                            fontSize: 12,
-                            fontWeight: 700,
-                          }}
-                        >
-                          {badge.label}
-                        </div>
-                      )}
+                ) : (
+                  <div className="asup-ai-body">
+                    {/* Interactive Hero Receipt Preview right inside Verification Card */}
+                    <ReceiptAttachmentPreview
+                      attachment={allReceiptAttachments[0]}
+                      variant="card"
+                      onZoom={(img) => openReceiptInLightbox(img, 0)}
+                    />
+                    {allReceiptAttachments.length > 1 && (
+                      <div className="asup-more-receipts-row">
+                        {allReceiptAttachments.slice(1).map((att, idx) => (
+                          <ReceiptAttachmentPreview
+                            key={att.storage_path || idx}
+                            attachment={att}
+                            variant="chip"
+                            onZoom={(img) => openReceiptInLightbox(img, idx + 1)}
+                          />
+                        ))}
+                      </div>
+                    )}
 
+                    {/* Verdict Banner */}
+                    {selectedAiBadge ? (
                       <div
+                        className="asup-verdict-banner"
                         style={{
-                          fontSize: 12,
-                          display: "grid",
-                          gridTemplateColumns: "95px 1fr",
-                          rowGap: 5,
-                          columnGap: 8,
+                          background: selectedAiBadge.bg,
+                          borderColor: selectedAiBadge.border,
+                          color: selectedAiBadge.color,
                         }}
                       >
-                        <span style={{ color: "var(--text3)" }}>Банк:</span>
-                        <strong style={{ color: "#fff" }}>
-                          {det.bankName || "—"}
-                        </strong>
+                        <span>{selectedAiBadge.label}</span>
+                        {typeof selectedAiDet.confidence === "number" && (
+                          <span className="asup-confidence-pill">
+                            {Math.round(selectedAiDet.confidence * 100)}%
+                          </span>
+                        )}
+                      </div>
+                    ) : scanningAi ? (
+                      <div className="asup-verdict-banner asup-verdict-banner--scan">
+                        ⏳ Gemini AI баримтыг шинжилж байна…
+                      </div>
+                    ) : null}
 
-                        <span style={{ color: "var(--text3)" }}>Дүн:</span>
+                    {/* 3-Point Smart Verification Matrix */}
+                    <div className="asup-checks-matrix">
+                      <div
+                        className={`asup-check-tile ${
+                          selectedAiChecks.accountMatch === true
+                            ? "is-ok"
+                            : selectedAiChecks.accountMatch === "masked_partial"
+                              ? "is-warn"
+                              : selectedAiChecks.accountMatch === false &&
+                                  selectedAiDet.recipientAccount
+                                ? "is-bad"
+                                : ""
+                        }`}
+                      >
+                        <span className="asup-check-k">🏦 Данс</span>
+                        <strong className="asup-check-v">
+                          {selectedAiChecks.accountMatch === true
+                            ? "✓ Таарсан"
+                            : selectedAiChecks.accountMatch === "masked_partial"
+                              ? "◐ Хэсэгчлэн"
+                              : selectedAiChecks.accountMatch === false &&
+                                  selectedAiDet.recipientAccount
+                                ? "✕ Зөрүүтэй"
+                                : "—"}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`asup-check-tile ${
+                          selectedAiChecks.amountMatch === "exact" ||
+                          selectedAiChecks.amountMatch === "overpaid"
+                            ? "is-ok"
+                            : selectedAiChecks.amountMatch === "underpaid"
+                              ? "is-bad"
+                              : ""
+                        }`}
+                      >
+                        <span className="asup-check-k">💰 Дүн</span>
+                        <strong className="asup-check-v">
+                          {selectedAiChecks.amountMatch === "exact"
+                            ? "✓ Яг таарсан"
+                            : selectedAiChecks.amountMatch === "overpaid"
+                              ? "↑ Илүү"
+                              : selectedAiChecks.amountMatch === "underpaid"
+                                ? "✕ Дутуу"
+                                : "—"}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`asup-check-tile ${
+                          selectedAiChecks.memoMatch ? "is-ok" : ""
+                        }`}
+                      >
+                        <span className="asup-check-k">🔖 Утга/ID</span>
+                        <strong className="asup-check-v">
+                          {selectedAiChecks.memoMatch === "unique_id"
+                            ? "✓ ID таарсан"
+                            : selectedAiChecks.memoMatch === "email"
+                              ? "✓ И-мэйл"
+                              : "— Байхгүй"}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {/* Extracted Fields Grid */}
+                    <div className="asup-kv-grid">
+                      <span className="asup-kv-label">Банк:</span>
+                      <strong className="asup-kv-val">
+                        {selectedAiDet.bankName || "—"}
+                      </strong>
+
+                      <span className="asup-kv-label">Дүн:</span>
+                      <div className="asup-kv-val-inline">
                         <strong
                           style={{
                             color:
-                              checks.amountMatch === "exact" ||
-                              checks.amountMatch === "overpaid"
+                              selectedAiChecks.amountMatch === "exact" ||
+                              selectedAiChecks.amountMatch === "overpaid"
                                 ? "#3ecf8e"
-                                : checks.amountMatch === "underpaid"
+                                : selectedAiChecks.amountMatch === "underpaid"
                                   ? "#fb7185"
                                   : "#fff",
                           }}
                         >
-                          {det.amount != null
-                            ? `${Number(det.amount).toLocaleString()}₮`
+                          {selectedAiDet.amount != null
+                            ? `${Number(selectedAiDet.amount).toLocaleString()}₮`
                             : "—"}{" "}
-                          {checks.amountMatch === "exact"
+                          {selectedAiChecks.amountMatch === "exact"
                             ? "✓"
-                            : checks.amountMatch === "underpaid"
+                            : selectedAiChecks.amountMatch === "underpaid"
                               ? "(Дутуу!)"
                               : ""}
                         </strong>
+                        {selectedAiDet.amount != null &&
+                          Number(selectedAiDet.amount) > 0 &&
+                          Number(selectedAiDet.amount) !== Number(grantAmount) &&
+                          !selectedTicket.granted_vip && (
+                            <button
+                              type="button"
+                              className="asup-inline-use-btn"
+                              onClick={() =>
+                                setGrantAmount(Number(selectedAiDet.amount))
+                              }
+                              title="AI илрүүлсэн дүнг бүртгэх дүн рүү хуулах"
+                            >
+                              Ашиглах
+                            </button>
+                          )}
+                      </div>
 
-                        <span style={{ color: "var(--text3)" }}>Хүлээн авагч:</span>
+                      <span className="asup-kv-label">Хүлээн авагч:</span>
+                      <div className="asup-kv-val-inline">
                         <strong
                           style={{
                             color:
-                              checks.accountMatch === true
+                              selectedAiChecks.accountMatch === true
                                 ? "#3ecf8e"
-                                : checks.accountMatch === false &&
-                                    det.recipientAccount
+                                : selectedAiChecks.accountMatch === false &&
+                                    selectedAiDet.recipientAccount
                                   ? "#fb7185"
                                   : "#fff",
                             wordBreak: "break-all",
                           }}
                         >
-                          {det.recipientAccount || "—"}{" "}
-                          {checks.accountMatch === true
+                          {selectedAiDet.recipientAccount || "—"}{" "}
+                          {selectedAiChecks.accountMatch === true
                             ? "✓"
-                            : checks.accountMatch === false &&
-                                det.recipientAccount
+                            : selectedAiChecks.accountMatch === false &&
+                                selectedAiDet.recipientAccount
                               ? "(Зөрүүтэй!)"
                               : ""}
                         </strong>
+                        {selectedAiDet.recipientAccount && (
+                          <button
+                            type="button"
+                            className="asup-mini-copy-ico"
+                            onClick={() =>
+                              handleCopyText(
+                                selectedAiDet.recipientAccount,
+                                "acct",
+                                "Данс",
+                              )
+                            }
+                            aria-label="Данс хуулах"
+                          >
+                            {copiedKey === "acct" ? "✓" : "📋"}
+                          </button>
+                        )}
+                      </div>
 
-                        <span style={{ color: "var(--text3)" }}>Утга:</span>
-                        <span
-                          style={{
-                            color: checks.memoMatch ? "#3ecf8e" : "var(--text2)",
-                            wordBreak: "break-word",
-                          }}
-                        >
-                          {det.memo || "—"} {checks.memoMatch ? "✓" : ""}
-                        </span>
+                      <span className="asup-kv-label">Утга:</span>
+                      <span
+                        className="asup-kv-val"
+                        style={{
+                          color: selectedAiChecks.memoMatch
+                            ? "#3ecf8e"
+                            : "var(--text2)",
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {selectedAiDet.memo || "—"}{" "}
+                        {selectedAiChecks.memoMatch ? "✓" : ""}
+                      </span>
 
-                        <span style={{ color: "var(--text3)" }}>Огноо/Код:</span>
+                      <span className="asup-kv-label">Огноо/Код:</span>
+                      <div className="asup-kv-val-inline">
                         <span style={{ color: "var(--text2)", fontSize: 11.5 }}>
-                          {[det.transactionDate, det.transactionRef]
+                          {[selectedAiDet.transactionDate, selectedAiDet.transactionRef]
                             .filter(Boolean)
                             .join(" · ") || "—"}
                         </span>
+                        {selectedAiDet.transactionRef && (
+                          <button
+                            type="button"
+                            className="asup-mini-copy-ico"
+                            onClick={() =>
+                              handleCopyText(
+                                selectedAiDet.transactionRef,
+                                "txref",
+                                "Гүйлгээний код",
+                              )
+                            }
+                            aria-label="Гүйлгээний код хуулах"
+                          >
+                            {copiedKey === "txref" ? "✓" : "📋"}
+                          </button>
+                        )}
                       </div>
                     </div>
-                  );
-                })()}
+                  </div>
+                )}
               </div>
 
               {/* Card B: Atomic 1-Click Approve & Grant */}
               <div
-                style={{
-                  background: "var(--surface)",
-                  border: selectedTicket.granted_vip
-                    ? "1px solid rgba(62, 207, 142, 0.5)"
-                    : "1px solid rgba(245, 197, 24, 0.45)",
-                  borderRadius: 14,
-                  padding: "14px 16px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
+                className={`asup-rail-card asup-grant-card${
+                  selectedTicket.granted_vip ? " is-granted" : ""
+                }`}
               >
-                <div style={{ fontSize: 13.5, fontWeight: 800, color: "#fff" }}>
-                  ⚡ 1-Click Төлбөр Баталж Эрх Нээх
+                <div className="asup-rail-card-head">
+                  <span className="asup-rail-card-title">
+                    ⚡ 1-Click Төлбөр Баталж Эрх Нээх
+                  </span>
                 </div>
 
                 {selectedTicket.granted_vip ? (
-                  <div
-                    style={{
-                      padding: "10px 12px",
-                      borderRadius: 10,
-                      background: "rgba(62, 207, 142, 0.14)",
-                      color: "#3ecf8e",
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                    }}
-                  >
+                  <div className="asup-granted-box">
                     ✓ Энэ хүсэлтээр{" "}
                     {selectedTicket.granted_tier === "secret"
                       ? "Secret (18+)"
@@ -1455,10 +1899,11 @@ export default function AdminSupportTab({ onToast }) {
                     эрх аль хэдийн олгогдсон байна.
                   </div>
                 ) : (
-                  <>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                  <div className="asup-grant-form">
+                    <div className="asup-tier-grid">
                       <button
                         type="button"
+                        className={`asup-tier-btn${grantTier === "vip" ? " active-vip" : ""}`}
                         onClick={() => {
                           setGrantTier("vip");
                           const first = plans.find((p) => !isSecretPlan(p));
@@ -1467,27 +1912,12 @@ export default function AdminSupportTab({ onToast }) {
                             setGrantAmount(Number(first.price) || 0);
                           }
                         }}
-                        style={{
-                          padding: "7px 10px",
-                          borderRadius: 8,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: "pointer",
-                          border:
-                            grantTier === "vip"
-                              ? "1px solid var(--gold)"
-                              : "1px solid var(--border)",
-                          background:
-                            grantTier === "vip"
-                              ? "rgba(245, 197, 24, 0.16)"
-                              : "var(--surface2)",
-                          color: grantTier === "vip" ? "var(--gold)" : "var(--text2)",
-                        }}
                       >
                         👑 Энгийн VIP
                       </button>
                       <button
                         type="button"
+                        className={`asup-tier-btn${grantTier === "secret" ? " active-secret" : ""}`}
                         onClick={() => {
                           setGrantTier("secret");
                           const first = plans.find((p) => isSecretPlan(p));
@@ -1496,28 +1926,12 @@ export default function AdminSupportTab({ onToast }) {
                             setGrantAmount(Number(first.price) || 0);
                           }
                         }}
-                        style={{
-                          padding: "7px 10px",
-                          borderRadius: 8,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: "pointer",
-                          border:
-                            grantTier === "secret"
-                              ? "1px solid #fb7185"
-                              : "1px solid var(--border)",
-                          background:
-                            grantTier === "secret"
-                              ? "rgba(244, 63, 94, 0.18)"
-                              : "var(--surface2)",
-                          color: grantTier === "secret" ? "#fb7185" : "var(--text2)",
-                        }}
                       >
                         🔥 Secret (18+)
                       </button>
                     </div>
 
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div className="asup-grant-mode-row">
                       {[
                         { id: "plan", label: "Багцаар" },
                         { id: "days", label: "Хоногоор" },
@@ -1526,24 +1940,8 @@ export default function AdminSupportTab({ onToast }) {
                         <button
                           key={m.id}
                           type="button"
+                          className={`asup-grant-mode-btn${grantMode === m.id ? " active" : ""}`}
                           onClick={() => setGrantMode(m.id)}
-                          style={{
-                            flex: 1,
-                            padding: "5px 8px",
-                            borderRadius: 7,
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            cursor: "pointer",
-                            border:
-                              grantMode === m.id
-                                ? "1px solid rgba(255,255,255,0.45)"
-                                : "1px solid var(--border)",
-                            background:
-                              grantMode === m.id
-                                ? "rgba(255,255,255,0.12)"
-                                : "var(--surface2)",
-                            color: "#fff",
-                          }}
                         >
                           {m.label}
                         </button>
@@ -1552,8 +1950,7 @@ export default function AdminSupportTab({ onToast }) {
 
                     {grantMode === "plan" && (
                       <select
-                        className="kat-auth-input"
-                        style={{ width: "100%", fontSize: 12.5 }}
+                        className="kat-auth-input asup-full-input"
                         value={grantPlanId}
                         onChange={(e) => {
                           setGrantPlanId(e.target.value);
@@ -1572,26 +1969,39 @@ export default function AdminSupportTab({ onToast }) {
                     )}
 
                     {grantMode === "days" && (
-                      <input
-                        type="number"
-                        min={1}
-                        className="kat-auth-input"
-                        style={{ width: "100%", fontSize: 12.5 }}
-                        value={grantCustomDays}
-                        onChange={(e) => setGrantCustomDays(e.target.value)}
-                        placeholder="Олгох хоногийн тоо"
-                      />
+                      <div className="asup-days-wrap">
+                        <div className="asup-day-presets">
+                          {DAY_PRESETS.map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              className={`asup-day-chip${Number(grantCustomDays) === d ? " active" : ""}`}
+                              onClick={() => setGrantCustomDays(d)}
+                            >
+                              {d}х
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="number"
+                          min={1}
+                          className="kat-auth-input asup-full-input"
+                          value={grantCustomDays}
+                          onChange={(e) => setGrantCustomDays(e.target.value)}
+                          placeholder="Олгох хоногийн тоо"
+                        />
+                      </div>
                     )}
 
-                    <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 8, alignItems: "center" }}>
-                      <span style={{ fontSize: 12, color: "var(--text3)" }}>
+                    <div className="asup-amount-row">
+                      <label className="asup-amount-label" htmlFor="asup-grant-amount">
                         Бүртгэх дүн (₮):
-                      </span>
+                      </label>
                       <input
+                        id="asup-grant-amount"
                         type="number"
                         min={0}
-                        className="kat-auth-input"
-                        style={{ width: "100%", fontSize: 12.5, padding: "6px 10px" }}
+                        className="kat-auth-input asup-amount-input"
                         value={grantAmount}
                         onChange={(e) => setGrantAmount(e.target.value)}
                       />
@@ -1599,79 +2009,107 @@ export default function AdminSupportTab({ onToast }) {
 
                     <input
                       type="text"
-                      className="kat-auth-input"
-                      style={{ width: "100%", fontSize: 12, padding: "7px 10px" }}
+                      className="kat-auth-input asup-full-input"
                       placeholder="Нэмэлт тэмдэглэл (заавал биш)…"
                       value={grantNote}
                       onChange={(e) => setGrantNote(e.target.value)}
                     />
 
-                    <div style={{ display: "flex", gap: 8 }}>
+                    <div className="asup-action-pair">
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn btn-primary asup-approve-btn"
                         disabled={approving}
                         onClick={handleApproveAndGrant}
-                        style={{
-                          flex: 1,
-                          background: "#3ecf8e",
-                          color: "#0b1310",
-                          fontWeight: 800,
-                          border: "none",
-                          padding: "10px 12px",
-                          fontSize: 12.5,
-                          justifyContent: "center",
-                        }}
                       >
-                        {approving
-                          ? "Нээж байна…"
-                          : "✅ Баталж Эрх Нээх"}
+                        {approving ? "Нээж байна…" : "✅ Баталж Эрх Нээх"}
                       </button>
 
                       <button
                         type="button"
-                        className="btn btn-secondary"
+                        className="btn btn-secondary asup-reject-btn"
                         onClick={() => handleStatusChange("rejected")}
-                        style={{
-                          borderColor: "rgba(251, 113, 133, 0.5)",
-                          color: "#fb7185",
-                          padding: "10px 12px",
-                          fontSize: 12,
-                        }}
                       >
                         ❌ Татгалзах
                       </button>
                     </div>
-                  </>
+
+                    {/* Quick Issue Reply Chips right inside Verify panel for 1-tap mobile triage */}
+                    <div className="asup-quick-issue-row">
+                      {ADMIN_CANNED_REPLIES.filter((m) =>
+                        ["need_full_receipt", "not_received_yet", "amount_mismatch"].includes(
+                          m.id,
+                        ),
+                      ).map((macro) => (
+                        <button
+                          key={macro.id}
+                          type="button"
+                          className="asup-quick-issue-chip"
+                          onClick={() => handleQuickMacroToChat(macro)}
+                          title="Чат руу бэлэн хариу оруулах"
+                        >
+                          {macro.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
 
               {/* Card C: User 360 Context & QPay Reconcile */}
-              <div
-                style={{
-                  background: "var(--surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 14,
-                  padding: "14px 16px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 800, color: "#fff" }}>
-                  👤 Хэрэглэгчийн Төлөв & QPay Түүх
+              <div className="asup-rail-card">
+                <div className="asup-rail-card-head">
+                  <span className="asup-rail-card-title">
+                    👤 Хэрэглэгчийн Төлөв & QPay Түүх
+                  </span>
                 </div>
-                {targetUserProfile ? (
-                  <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.5 }}>
-                    <div>
-                      Энгийн VIP:{" "}
-                      <strong
-                        style={{
-                          color: hasActiveStandardVip(targetUserProfile)
-                            ? "#3ecf8e"
-                            : "var(--text3)",
-                        }}
+
+                {(selectedTicket.user_unique_id || selectedTicket.user_email) && (
+                  <div className="asup-thread-meta-chips" style={{ marginTop: 0 }}>
+                    {selectedTicket.user_unique_id && (
+                      <button
+                        type="button"
+                        className="asup-copy-chip asup-copy-chip--gold"
+                        onClick={() =>
+                          handleCopyText(
+                            selectedTicket.user_unique_id,
+                            "uid-rail",
+                            "Unique ID",
+                          )
+                        }
                       >
+                        <span>ID: {selectedTicket.user_unique_id}</span>
+                        <span>{copiedKey === "uid-rail" ? "✓" : "📋"}</span>
+                      </button>
+                    )}
+                    {selectedTicket.user_email && (
+                      <button
+                        type="button"
+                        className="asup-copy-chip"
+                        onClick={() =>
+                          handleCopyText(
+                            selectedTicket.user_email,
+                            "email-rail",
+                            "И-мэйл",
+                          )
+                        }
+                      >
+                        <span>{selectedTicket.user_email}</span>
+                        <span>{copiedKey === "email-rail" ? "✓" : "📋"}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {targetUserProfile ? (
+                  <div className="asup-user360-tiles">
+                    <div
+                      className={`asup-status-tile${
+                        hasActiveStandardVip(targetUserProfile) ? " is-vip" : ""
+                      }`}
+                    >
+                      <span className="asup-status-tile-k">👑 Энгийн VIP</span>
+                      <strong className="asup-status-tile-v">
                         {hasActiveStandardVip(targetUserProfile)
                           ? targetUserProfile.vip_expiration
                             ? `${new Date(targetUserProfile.vip_expiration).toLocaleDateString("mn-MN")} хүртэл`
@@ -1679,15 +2117,14 @@ export default function AdminSupportTab({ onToast }) {
                           : "Идэвхгүй"}
                       </strong>
                     </div>
-                    <div>
-                      Secret (18+):{" "}
-                      <strong
-                        style={{
-                          color: hasActiveSecretVip(targetUserProfile)
-                            ? "#fb7185"
-                            : "var(--text3)",
-                        }}
-                      >
+
+                    <div
+                      className={`asup-status-tile${
+                        hasActiveSecretVip(targetUserProfile) ? " is-secret" : ""
+                      }`}
+                    >
+                      <span className="asup-status-tile-k">🔥 Secret (18+)</span>
+                      <strong className="asup-status-tile-v">
                         {hasActiveSecretVip(targetUserProfile)
                           ? targetUserProfile.secret_vip_expiration
                             ? `${new Date(targetUserProfile.secret_vip_expiration).toLocaleDateString("mn-MN")} хүртэл`
@@ -1697,37 +2134,16 @@ export default function AdminSupportTab({ onToast }) {
                     </div>
                   </div>
                 ) : (
-                  <div style={{ fontSize: 12, color: "var(--text3)" }}>
-                    Профайл ачааллаж байна…
-                  </div>
+                  <div className="asup-muted-note">Профайл ачааллаж байна…</div>
                 )}
 
                 {targetUserPayments.length > 0 && (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 5,
-                      marginTop: 4,
-                    }}
-                  >
-                    <div style={{ fontSize: 11.5, color: "var(--text3)", fontWeight: 700 }}>
+                  <div className="asup-pay-history">
+                    <div className="asup-pay-history-head">
                       Сүүлийн төлбөрийн оролдлогууд:
                     </div>
                     {targetUserPayments.map((pmt) => (
-                      <div
-                        key={pmt.id}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 6,
-                          padding: "6px 8px",
-                          borderRadius: 7,
-                          background: "var(--surface2)",
-                          fontSize: 11.5,
-                        }}
-                      >
+                      <div key={pmt.id} className="asup-pay-row">
                         <div>
                           <strong>
                             {Number(pmt.amount || 0).toLocaleString()}₮
@@ -1760,98 +2176,172 @@ export default function AdminSupportTab({ onToast }) {
                 )}
               </div>
             </>
+          ) : (
+            <div className="asup-rail-card asup-muted-note">
+              Хүсэлт сонгогдмогц AI баримт шалгагч болон 1-Click эрх нээгч энд
+              харагдана.
+            </div>
           )}
-        </div>
+        </aside>
       </div>
 
-      {/* Interactive Zoom & Rotate Receipt Lightbox */}
+      {/* ── PRO INTERACTIVE RECEIPT INSPECTOR LIGHTBOX ── */}
       {inspectorImg && (
         <div
+          className="asup-lightbox-backdrop"
           onClick={() => setInspectorImg(null)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 12000,
-            background: "rgba(0, 0, 0, 0.92)",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-          }}
         >
+          {/* Top Toolbar */}
           <div
+            className="asup-lightbox-toolbar"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              display: "flex",
-              gap: 8,
-              marginBottom: 14,
-              flexWrap: "wrap",
-              justifyContent: "center",
-            }}
           >
-            {[1, 1.75, 2.5].map((z) => (
+            <div className="asup-lightbox-tools-group">
+              {allReceiptAttachments.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary asup-lb-btn"
+                    onClick={() => stepLightboxAttachment(-1)}
+                    aria-label="Өмнөх баримт"
+                  >
+                    ‹
+                  </button>
+                  <span className="asup-lb-counter">
+                    {inspectorIndex + 1} / {allReceiptAttachments.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary asup-lb-btn"
+                    onClick={() => stepLightboxAttachment(1)}
+                    aria-label="Дараагийн баримт"
+                  >
+                    ›
+                  </button>
+                </>
+              )}
+
+              {[1, 1.75, 2.5].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  className={`btn btn-secondary asup-lb-btn${zoomScale === z ? " active" : ""}`}
+                  onClick={() => setZoomScale(z)}
+                >
+                  🔍 {Math.round(z * 100)}%
+                </button>
+              ))}
+
               <button
-                key={z}
                 type="button"
-                className="btn btn-secondary"
-                onClick={() => setZoomScale(z)}
-                style={{
-                  borderColor: zoomScale === z ? "var(--gold)" : undefined,
-                  color: zoomScale === z ? "var(--gold)" : undefined,
-                }}
+                className="btn btn-secondary asup-lb-btn"
+                onClick={() => setRotationDeg((d) => (d + 90) % 360)}
               >
-                🔍 {Math.round(z * 100)}%
+                ↻ 90°
               </button>
-            ))}
+
+              <a
+                href={inspectorImg.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary asup-lb-btn"
+                style={{ textDecoration: "none" }}
+              >
+                ↗ Эх зураг
+              </a>
+            </div>
+
             <button
               type="button"
-              className="btn btn-secondary"
-              onClick={() => setRotationDeg((d) => (d + 90) % 360)}
-            >
-              ↻ 90° эргүүлэх
-            </button>
-            <a
-              href={inspectorImg.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary"
-              style={{ textDecoration: "none" }}
-            >
-              ↗ Эх зураг нээх
-            </a>
-            <button
-              type="button"
-              className="btn btn-primary"
+              className="btn btn-primary asup-lb-btn"
               onClick={() => setInspectorImg(null)}
             >
               ✕ Хаах
             </button>
           </div>
 
+          {/* Zoomable Image Stage */}
           <div
+            className="asup-lightbox-stage"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              maxWidth: "94vw",
-              maxHeight: "82vh",
-              overflow: "auto",
-              padding: 12,
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > 0) {
+                setZoomScale((prev) => {
+                  const next = prev + (e.deltaY < 0 ? 0.25 : -0.25);
+                  return Math.max(0.75, Math.min(3.5, Number(next.toFixed(2))));
+                });
+              }
             }}
           >
             <img
               src={inspectorImg.url}
               alt={inspectorImg.fileName}
+              className="asup-lightbox-img"
+              onDoubleClick={() =>
+                setZoomScale((prev) => (prev > 1.2 ? 1 : 2))
+              }
               style={{
-                maxWidth: "88vw",
-                maxHeight: "78vh",
-                objectFit: "contain",
-                borderRadius: 10,
                 transform: `scale(${zoomScale}) rotate(${rotationDeg}deg)`,
-                transformOrigin: "center center",
-                transition: "transform 0.18s ease",
               }}
             />
           </div>
+
+          {/* Embedded AI Verification & Quick Approve HUD */}
+          {selectedTicket && (
+            <div
+              className="asup-lightbox-hud"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="asup-lightbox-hud-info">
+                <span className="asup-lb-code">
+                  {formatTicketCode(selectedTicket.ticket_no)}
+                </span>
+                {selectedAiDet.amount != null && (
+                  <span>
+                    AI Дүн:{" "}
+                    <strong style={{ color: "#3ecf8e" }}>
+                      {Number(selectedAiDet.amount).toLocaleString()}₮
+                    </strong>
+                  </span>
+                )}
+                {selectedTicket.expected_amount != null && (
+                  <span>
+                    Хүлээгдэж буй:{" "}
+                    <strong>
+                      {Number(selectedTicket.expected_amount).toLocaleString()}₮
+                    </strong>
+                  </span>
+                )}
+                {selectedAiDet.recipientAccount && (
+                  <span>
+                    Данс: <strong>{selectedAiDet.recipientAccount}</strong>
+                  </span>
+                )}
+                {selectedAiBadge && (
+                  <span
+                    className="asup-mini-badge"
+                    style={{
+                      color: selectedAiBadge.color,
+                      background: selectedAiBadge.bg,
+                    }}
+                  >
+                    {selectedAiBadge.short}
+                  </span>
+                )}
+              </div>
+
+              {!selectedTicket.granted_vip && (
+                <button
+                  type="button"
+                  className="btn btn-primary asup-approve-btn asup-lb-approve"
+                  disabled={approving}
+                  onClick={handleApproveAndGrant}
+                >
+                  {approving ? "Нээж байна…" : "✅ Баталж Эрх Нээх"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

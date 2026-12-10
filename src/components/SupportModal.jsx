@@ -42,7 +42,11 @@ function formatMsgTime(iso) {
   }
 }
 
-export function ReceiptAttachmentPreview({ attachment, onZoom }) {
+export function ReceiptAttachmentPreview({
+  attachment,
+  onZoom,
+  variant = "default",
+}) {
   const [url, setUrl] = useState(() => attachment?.inline_data_url || null);
   const [loading, setLoading] = useState(!attachment?.inline_data_url);
   const isPdf =
@@ -73,6 +77,14 @@ export function ReceiptAttachmentPreview({ attachment, onZoom }) {
   }, [attachment]);
 
   if (loading) {
+    if (variant === "chip") {
+      return (
+        <div className="asup-receipt-chip asup-receipt-chip--loading">
+          <span className="asup-receipt-chip-thumb">⏳</span>
+          <span className="asup-receipt-chip-name">Ачааллаж байна…</span>
+        </div>
+      );
+    }
     return (
       <div
         style={{
@@ -93,7 +105,7 @@ export function ReceiptAttachmentPreview({ attachment, onZoom }) {
     return (
       <div
         style={{
-          padding: "8px 12px",
+          padding: variant === "chip" ? "6px 10px" : "8px 12px",
           borderRadius: 8,
           background: "rgba(255,255,255,0.04)",
           border: "1px solid var(--border)",
@@ -112,30 +124,98 @@ export function ReceiptAttachmentPreview({ attachment, onZoom }) {
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "9px 14px",
-          borderRadius: 10,
-          background: "rgba(245, 197, 24, 0.12)",
-          border: "1px solid rgba(245, 197, 24, 0.4)",
-          color: "var(--gold)",
-          fontSize: 12.5,
-          fontWeight: 700,
-          textDecoration: "none",
-        }}
+        className={variant === "chip" ? "asup-receipt-chip asup-receipt-chip--pdf" : undefined}
+        style={
+          variant === "chip"
+            ? undefined
+            : {
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "9px 14px",
+                borderRadius: 10,
+                background: "rgba(245, 197, 24, 0.12)",
+                border: "1px solid rgba(245, 197, 24, 0.4)",
+                color: "var(--gold)",
+                fontSize: 12.5,
+                fontWeight: 700,
+                textDecoration: "none",
+              }
+        }
       >
         <span>📄</span>
-        <span>{attachment?.file_name || "PDF Баримт нээх"}</span>
+        <span className={variant === "chip" ? "asup-receipt-chip-name" : undefined}>
+          {attachment?.file_name || "PDF Баримт нээх"}
+        </span>
       </a>
+    );
+  }
+
+  if (variant === "chip") {
+    return (
+      <button
+        type="button"
+        className="asup-receipt-chip"
+        onClick={() =>
+          onZoom?.({
+            url,
+            fileName: attachment?.file_name || "Баримт",
+            attachment,
+          })
+        }
+        title="Дарж бүтэн дэлгэцээр томруулж шалгах"
+      >
+        <img
+          src={url}
+          alt={attachment?.file_name || "Төлбөрийн баримт"}
+          className="asup-receipt-chip-img"
+        />
+        <span className="asup-receipt-chip-meta">
+          <span className="asup-receipt-chip-name">
+            {attachment?.file_name || "Төлбөрийн баримт"}
+          </span>
+          <span className="asup-receipt-chip-cta">🔍 Томруулах</span>
+        </span>
+      </button>
+    );
+  }
+
+  if (variant === "card") {
+    return (
+      <button
+        type="button"
+        className="asup-receipt-hero-card"
+        onClick={() =>
+          onZoom?.({
+            url,
+            fileName: attachment?.file_name || "Баримт",
+            attachment,
+          })
+        }
+        title="Дарж томруулж шалгах"
+      >
+        <img
+          src={url}
+          alt={attachment?.file_name || "Төлбөрийн баримт"}
+          className="asup-receipt-hero-img"
+        />
+        <span className="asup-receipt-hero-overlay">
+          <span>🔍 Бүтэн дэлгэцээр томруулах</span>
+        </span>
+      </button>
     );
   }
 
   return (
     <button
       type="button"
-      onClick={() => onZoom?.({ url, fileName: attachment?.file_name || "Баримт" })}
+      onClick={() =>
+        onZoom?.({
+          url,
+          fileName: attachment?.file_name || "Баримт",
+          attachment,
+        })
+      }
       style={{
         display: "inline-block",
         padding: 0,
@@ -144,7 +224,7 @@ export function ReceiptAttachmentPreview({ attachment, onZoom }) {
         borderRadius: 10,
         overflow: "hidden",
         cursor: "zoom-in",
-        maxWidth: 240,
+        maxWidth: 220,
         position: "relative",
       }}
       title="Дарж томруулж харах"
@@ -155,7 +235,7 @@ export function ReceiptAttachmentPreview({ attachment, onZoom }) {
         style={{
           display: "block",
           width: "100%",
-          maxHeight: 220,
+          maxHeight: 200,
           objectFit: "cover",
         }}
       />
