@@ -177,6 +177,7 @@ export default {
         service: "mykino-r2-media",
         bucket: "mykino-videos",
         publicBaseUrl: env.PUBLIC_BASE_URL || "",
+        statsEnabled: true,
       });
     }
 
@@ -326,14 +327,19 @@ export default {
         return jsonResponse({ ok: true });
       }
 
-      // List objects
+      // List objects (supports cursor pagination up to 1000 per page)
       if (request.method === "GET" && path === "/files") {
         const prefix = url.searchParams.get("prefix") || "";
+        const cursor = url.searchParams.get("cursor") || undefined;
         const limit = Math.min(
-          200,
+          1000,
           Math.max(1, Number(url.searchParams.get("limit")) || 100),
         );
-        const listed = await env.VIDEOS.list({ prefix, limit });
+        const listed = await env.VIDEOS.list({
+          prefix,
+          limit,
+          ...(cursor ? { cursor } : {}),
+        });
         return jsonResponse({
           ok: true,
           objects: (listed.objects || []).map((o) => ({
@@ -343,6 +349,131 @@ export default {
             publicUrl: buildPublicUrl(env, o.key),
           })),
           truncated: Boolean(listed.truncated),
+          cursor: listed.truncated ? listed.cursor || null : null,
+        });
+      }
+
+      // Bucket-wide live storage & usage statistics (cursor-paginated across all objects)
+      if (request.method === "GET" && path === "/stats") {
+        let cursor = undefined;
+        let truncated = false;
+        let totalBytes = 0;
+        let totalObjects = 0;
+        const categories = {
+          tv: { count: 0, bytes: 0 },
+          movie: { count: 0, bytes: 0 },
+          uploads: { count: 0, bytes: 0 },
+          other: { count: 0, bytes: 0 },
+        };
+        const monthlyMap = new Map();
+        const titleMap = new Map();
+        const allFiles = [];
+
+        const MAX_PAGES = 50;
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const listed = await env.VIDEOS.list({
+            limit: 1000,
+            ...(cursor ? { cursor } : {}),
+          });
+          const objects = listed.objects || [];
+          for (const o of objects) {
+            const size = Number(o.size) || 0;
+            const key = String(o.key || "");
+            const uploadedIso =
+              o.uploaded instanceof Date
+                ? o.uploaded.toISOString()
+                : String(o.uploaded || "");
+            totalObjects += 1;
+            totalBytes += size;
+
+            const segs = key.split("/");
+            const top = segs[0] || "";
+            if (top === "tv") {
+              categories.tv.count += 1;
+              categories.tv.bytes += size;
+            } else if (top === "movie") {
+              categories.movie.count += 1;
+              categories.movie.bytes += size;
+            } else if (top === "uploads") {
+              categories.uploads.count += 1;
+              categories.uploads.bytes += size;
+            } else {
+              categories.other.count += 1;
+              categories.other.bytes += size;
+            }
+
+            if ((top === "tv" || top === "movie") && /^\d+$/.test(segs[1] || "")) {
+              const titleKey = `${top}_${segs[1]}`;
+              const prev = titleMap.get(titleKey) || {
+                key: titleKey,
+                mediaType: top,
+                tmdbId: Number(segs[1]),
+                fileCount: 0,
+                totalBytes: 0,
+                latestUploaded: "",
+              };
+              prev.fileCount += 1;
+              prev.totalBytes += size;
+              if (uploadedIso && uploadedIso > prev.latestUploaded) {
+                prev.latestUploaded = uploadedIso;
+              }
+              titleMap.set(titleKey, prev);
+            }
+
+            if (uploadedIso.length >= 7) {
+              const monthKey = uploadedIso.slice(0, 7);
+              const mPrev = monthlyMap.get(monthKey) || {
+                month: monthKey,
+                count: 0,
+                bytes: 0,
+              };
+              mPrev.count += 1;
+              mPrev.bytes += size;
+              monthlyMap.set(monthKey, mPrev);
+            }
+
+            allFiles.push({
+              key,
+              size,
+              uploaded: uploadedIso,
+              publicUrl: buildPublicUrl(env, key),
+            });
+          }
+
+          if (!listed.truncated || !listed.cursor) {
+            truncated = false;
+            break;
+          }
+          truncated = true;
+          cursor = listed.cursor;
+        }
+
+        const largestFiles = [...allFiles]
+          .sort((a, b) => b.size - a.size)
+          .slice(0, 40);
+        const recentFiles = [...allFiles]
+          .sort((a, b) => String(b.uploaded).localeCompare(String(a.uploaded)))
+          .slice(0, 30);
+        const byTitle = Array.from(titleMap.values())
+          .sort((a, b) => b.totalBytes - a.totalBytes)
+          .slice(0, 50);
+        const monthlyUploads = Array.from(monthlyMap.values()).sort((a, b) =>
+          a.month.localeCompare(b.month),
+        );
+
+        return jsonResponse({
+          ok: true,
+          bucket: "mykino-videos",
+          publicBaseUrl: env.PUBLIC_BASE_URL || "",
+          fetchedAt: new Date().toISOString(),
+          totalBytes,
+          totalObjects,
+          truncated,
+          categories,
+          monthlyUploads,
+          byTitle,
+          largestFiles,
+          recentFiles,
         });
       }
 

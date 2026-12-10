@@ -23,6 +23,7 @@ import AdminCatalogTab from "../components/AdminCatalogTab";
 import AdminCategoryLabelsTab from "../components/AdminCategoryLabelsTab";
 import AdminReportTab from "../components/AdminReportTab";
 import AdminSupportTab from "../components/AdminSupportTab";
+import AdminCloudflareStatsTab from "../components/AdminCloudflareStatsTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import { useSupportNotifications } from "../utils/support";
 import {
@@ -674,6 +675,7 @@ export default function AdminPage({
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
           { id: "categories", label: "🏷️ Ангилал орчуулга" },
           { id: "report", label: "📊 Админ тайлан" },
+          { id: "cloudflare", label: "☁️ Cloudflare Статистик" },
           {
             id: "support",
             label: "🎧 Тусламж & Төлбөр",
@@ -758,6 +760,15 @@ export default function AdminPage({
       {/* ── TAB 3B: ADMIN ACTIVITY REPORT (DAILY HENTAI & EPISODES PER ADMIN) ── */}
       {activeAdminTab === "report" && (
         <AdminReportTab
+          catalog={catalog}
+          onSelect={onSelect}
+          onToast={showToast}
+        />
+      )}
+
+      {/* ── TAB 3B-2: CLOUDFLARE R2 STORAGE & COST STATISTICS ── */}
+      {activeAdminTab === "cloudflare" && (
+        <AdminCloudflareStatsTab
           catalog={catalog}
           onSelect={onSelect}
           onToast={showToast}
