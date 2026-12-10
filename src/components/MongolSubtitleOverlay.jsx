@@ -9,6 +9,10 @@ import {
   uploadMongolSrtText,
   deleteMongolSubtitle,
   parseSrtToCues,
+  parseSrtBlocksDetailed,
+  buildSrtFromEditableBlocks,
+  formatSrtTimestamp,
+  parseSrtTimestamp,
   getActiveSubtitleCues,
   splitSubtitleSlots,
   parseIframePlayerMessage,
@@ -271,10 +275,21 @@ export default function MongolSubtitleOverlay({
   const [offsetDraft, setOffsetDraft] = useState("");
   const [savingBakedSync, setSavingBakedSync] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
+  const [toolbarHovered, setToolbarHovered] = useState(false);
   const [subMenuOpen, setSubMenuOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [adminEditMode, setAdminEditMode] = useState(false);
+  const adminEditModeRef = useRef(false);
+  adminEditModeRef.current = adminEditMode;
+  const [editBlocks, setEditBlocks] = useState([]);
+  const [editingCueIdx, setEditingCueIdx] = useState(null);
+  const [pinnedEditIndices, setPinnedEditIndices] = useState(() => new Set());
+  const [editDirty, setEditDirty] = useState(false);
+  const [savingEditedSrt, setSavingEditedSrt] = useState(false);
   const [hudToast, setHudToast] = useState("");
+  const editDirtyRef = useRef(false);
+  editDirtyRef.current = editDirty;
   const [iframeUiState, setIframeUiState] = useState("unknown");
   const [nativeFsActive, setNativeFsActive] = useState(() =>
     Boolean(getFullscreenElement()),
@@ -339,7 +354,10 @@ export default function MongolSubtitleOverlay({
     };
     load();
 
-    const onSubChanged = () => load();
+    const onSubChanged = () => {
+      if (editDirtyRef.current) return;
+      load();
+    };
     window.addEventListener("streambert:mongol-subs-changed", onSubChanged);
     return () => {
       cancelled = true;
@@ -362,6 +380,11 @@ export default function MongolSubtitleOverlay({
       setOffsetSec(loadEpisodeSyncOffset(subKey));
       setTranscriptOpen(false);
       setTranscriptQuery("");
+      setAdminEditMode(false);
+      setEditBlocks([]);
+      setEditingCueIdx(null);
+      setPinnedEditIndices(new Set());
+      setEditDirty(false);
     }
     if (subKeyChanged || sourceChanged) {
       setDismissedSyncHint(false);
@@ -497,7 +520,14 @@ export default function MongolSubtitleOverlay({
 
   // Show viewer sync pill briefly when mouse moves or screen is touched
   useEffect(() => {
-    const showControls = () => {
+    let lastX = -1;
+    let lastY = -1;
+    const showControls = (e) => {
+      if (e?.type === "mousemove") {
+        if (e.clientX === lastX && e.clientY === lastY) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+      }
       setControlsVisible(true);
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       hideTimerRef.current = setTimeout(() => {
@@ -513,6 +543,20 @@ export default function MongolSubtitleOverlay({
     };
   }, []);
 
+  // Reset hover/HUD/popover state cleanly when entering or leaving fullscreen
+  useEffect(() => {
+    setToolbarHovered(false);
+    customizerHoverRef.current = false;
+    if (playerFullscreen || nativeFsActive) {
+      setSubMenuOpen(false);
+      setTranscriptOpen(false);
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      if (!isPausedRef.current) {
+        setControlsVisible(false);
+      }
+    }
+  }, [playerFullscreen, nativeFsActive]);
+
   // Close Settings ("Загвар") / Transcript ("Бичвэр") popovers on outside click, iframe click, or Escape
   useEffect(() => {
     if (!subMenuOpen && !transcriptOpen) return;
@@ -524,6 +568,11 @@ export default function MongolSubtitleOverlay({
       const target = e.target;
       if (toolbarRef.current?.contains(target)) return;
       if (transcriptRef.current?.contains(target)) return;
+      // Keep the admin subtitle editor pinned open while playing/pausing/scrubbing the video!
+      if (adminEditModeRef.current && transcriptOpenRef.current) {
+        setSubMenuOpen(false);
+        return;
+      }
       closePopovers();
     };
     const onKeyDown = (e) => {
@@ -1084,6 +1133,223 @@ export default function MongolSubtitleOverlay({
     [nativePlayback?.active, currentTime, setExactOffset],
   );
 
+  const loadEditableBlocks = useCallback(async () => {
+    const raw = await loadMongolSubtitleText(subKey);
+    const parsed = raw ? parseSrtBlocksDetailed(raw) : [];
+    if (parsed.length > 0) return parsed;
+    return cuesRef.current.map((c, idx) => {
+      const startStr = formatSrtTimestamp(c.start);
+      const endStr = formatSrtTimestamp(c.end);
+      return {
+        id: idx + 1,
+        startSec: c.start,
+        endSec: c.end,
+        startStr,
+        endStr,
+        timeLine: `${startStr} --> ${endStr}`,
+        text: c.rawText || c.text || "",
+      };
+    });
+  }, [subKey]);
+
+  const applyDraftBlocks = useCallback((nextBlocks) => {
+    setEditBlocks(nextBlocks);
+    setEditDirty(true);
+    const previewSrt = buildSrtFromEditableBlocks(nextBlocks);
+    if (previewSrt && previewSrt.includes("-->")) {
+      setCues(parseSrtToCues(previewSrt));
+    }
+  }, []);
+
+  const enterAdminEditMode = useCallback(
+    async (focusIdx = null) => {
+      if (!isAdmin) return;
+      setSubMenuOpen(false);
+      setTranscriptOpen(true);
+      setAdminEditMode(true);
+      let working = editBlocks;
+      if (!editDirtyRef.current || working.length === 0) {
+        working = await loadEditableBlocks();
+        setEditBlocks(working);
+      }
+      if (typeof focusIdx === "number" && focusIdx >= 0 && focusIdx < working.length) {
+        setEditingCueIdx(focusIdx);
+      } else {
+        const curActive = getActiveSubtitleCues(cuesRef.current, effectiveTimeRef.current)[0];
+        const curIdx = curActive
+          ? working.findIndex(
+              (b) =>
+                Math.abs(b.startSec - curActive.start) < 0.15 &&
+                Math.abs(b.endSec - curActive.end) < 0.15,
+            )
+          : -1;
+        setEditingCueIdx(curIdx >= 0 ? curIdx : working.length > 0 ? 0 : null);
+      }
+    },
+    [isAdmin, editBlocks, loadEditableBlocks],
+  );
+
+  const handleEditCueField = useCallback(
+    (idx, patch) => {
+      setPinnedEditIndices((prev) => {
+        if (prev.has(idx)) return prev;
+        const nextSet = new Set(prev);
+        nextSet.add(idx);
+        return nextSet;
+      });
+      const next = editBlocks.map((b, i) => {
+        if (i !== idx) return b;
+        const merged = { ...b, ...patch };
+        const startSec =
+          patch.startStr !== undefined
+            ? parseSrtTimestamp(patch.startStr)
+            : merged.startSec;
+        const endSec =
+          patch.endStr !== undefined
+            ? Math.max(startSec, parseSrtTimestamp(patch.endStr))
+            : Math.max(startSec, merged.endSec);
+        return { ...merged, startSec, endSec };
+      });
+      applyDraftBlocks(next);
+    },
+    [editBlocks, applyDraftBlocks],
+  );
+
+  const handleNudgeCueTime = useCallback(
+    (idx, deltaSec) => {
+      const next = editBlocks.map((b, i) => {
+        if (i !== idx) return b;
+        const durationSec = Math.max(0.4, (b.endSec || 0) - (b.startSec || 0));
+        const nextStart = Math.max(0, (b.startSec || 0) + deltaSec);
+        const nextEnd = Math.max(nextStart + durationSec, (b.endSec || 0) + deltaSec);
+        return {
+          ...b,
+          startSec: nextStart,
+          endSec: nextEnd,
+          startStr: formatSrtTimestamp(nextStart),
+          endStr: formatSrtTimestamp(nextEnd),
+        };
+      });
+      applyDraftBlocks(next);
+    },
+    [editBlocks, applyDraftBlocks],
+  );
+
+  const handleSnapCueToVideoTime = useCallback(
+    (idx) => {
+      const liveSec = Math.max(0, effectiveTimeRef.current);
+      const next = editBlocks.map((b, i) => {
+        if (i !== idx) return b;
+        const durationSec = Math.max(0.8, (b.endSec || 0) - (b.startSec || 0));
+        const nextEnd = liveSec + durationSec;
+        return {
+          ...b,
+          startSec: liveSec,
+          endSec: nextEnd,
+          startStr: formatSrtTimestamp(liveSec),
+          endStr: formatSrtTimestamp(nextEnd),
+        };
+      });
+      applyDraftBlocks(next);
+      showHudToast(`🎯 ${fmtClock(liveSec)} цагт таарууллаа`);
+    },
+    [editBlocks, applyDraftBlocks, showHudToast],
+  );
+
+  const handleInsertCueAfter = useCallback(
+    (idx) => {
+      const refCue = editBlocks[idx];
+      const nextCue = editBlocks[idx + 1];
+      const startSec = refCue
+        ? Number(refCue.endSec || 0) + 0.1
+        : Math.max(0, effectiveTimeRef.current);
+      const defaultEnd = startSec + 2.5;
+      const endSec =
+        nextCue && nextCue.startSec > startSec + 0.5
+          ? Math.min(defaultEnd, nextCue.startSec - 0.05)
+          : defaultEnd;
+      const startStr = formatSrtTimestamp(startSec);
+      const endStr = formatSrtTimestamp(Math.max(startSec + 0.5, endSec));
+      const newBlock = {
+        id: idx + 2,
+        startSec,
+        endSec: Math.max(startSec + 0.5, endSec),
+        startStr,
+        endStr,
+        timeLine: `${startStr} --> ${endStr}`,
+        text: "Шинэ мөр",
+      };
+      const insertAt = Math.min(editBlocks.length, Math.max(0, idx + 1));
+      const next = [
+        ...editBlocks.slice(0, insertAt),
+        newBlock,
+        ...editBlocks.slice(insertAt),
+      ].map((b, i) => ({ ...b, id: i + 1 }));
+      applyDraftBlocks(next);
+      setEditingCueIdx(insertAt);
+      setTranscriptQuery("");
+    },
+    [editBlocks, applyDraftBlocks],
+  );
+
+  const handleDeleteEditCue = useCallback(
+    (idx) => {
+      const next = editBlocks
+        .filter((_, i) => i !== idx)
+        .map((b, i) => ({ ...b, id: i + 1 }));
+      applyDraftBlocks(next);
+      setEditingCueIdx(null);
+    },
+    [editBlocks, applyDraftBlocks],
+  );
+
+  const handleDiscardAdminEdits = useCallback(async () => {
+    setEditDirty(false);
+    editDirtyRef.current = false;
+    setEditingCueIdx(null);
+    const [freshCues, freshBlocks] = await Promise.all([
+      loadMongolSubtitleCues(subKey),
+      loadEditableBlocks(),
+    ]);
+    setCues(freshCues);
+    setEditBlocks(freshBlocks);
+    showHudToast("↩ Өөрчлөлтийг буцаалаа");
+  }, [subKey, loadEditableBlocks, showHudToast]);
+
+  const handleSaveAdminEditedSrt = useCallback(async () => {
+    if (!isAdmin || !subKey || savingEditedSrt) return;
+    const cleanSrt = buildSrtFromEditableBlocks(editBlocks);
+    if (!cleanSrt || !cleanSrt.includes("-->")) {
+      showHudToast("⚠ Хадгалах хүчинтэй .SRT мөр алга");
+      return;
+    }
+    setSavingEditedSrt(true);
+    try {
+      const entry = getMongolSubtitleEntry(subKey);
+      const res = await uploadMongolSrtText({
+        key: subKey,
+        srtContent: cleanSrt,
+        fileName: entry?.fileName || `${subKey}.mn.srt`,
+        title: entry?.title || mediaTitle || subKey,
+      });
+      const normalized = parseSrtBlocksDetailed(cleanSrt);
+      setEditBlocks(normalized);
+      setCues(parseSrtToCues(cleanSrt));
+      setEditDirty(false);
+      editDirtyRef.current = false;
+      setEditingCueIdx(null);
+      if (isSupabaseReady() && res && res.dbOk === false) {
+        showHudToast("⚠ Локал хадгалагдлаа (Supabase синк алдаа)");
+      } else {
+        showHudToast("✓ Хадмал засагдаж бүх үзэгчдэд хадгалагдлаа!");
+      }
+    } catch {
+      showHudToast("❌ Хадмал хадгалахад алдаа гарлаа");
+    } finally {
+      setSavingEditedSrt(false);
+    }
+  }, [isAdmin, subKey, savingEditedSrt, editBlocks, mediaTitle, showHudToast]);
+
   const handleBakeSyncForAllViewers = useCallback(async () => {
     const activeOffset = clampSyncOffsetSec(offsetSecRef.current);
     if (!isAdmin || !subKey || activeOffset === 0 || savingBakedSync) return;
@@ -1215,20 +1481,38 @@ export default function MongolSubtitleOverlay({
   }, [transcriptOpen, cues, activeCues]);
 
   useEffect(() => {
-    if (!transcriptOpen || activeTranscriptIdx < 0) return;
+    if (!transcriptOpen || activeTranscriptIdx < 0 || editingCueIdx !== null) return;
     try {
       transcriptActiveRef.current?.scrollIntoView?.({
         block: "nearest",
         behavior: "smooth",
       });
     } catch {}
-  }, [transcriptOpen, activeTranscriptIdx]);
+  }, [transcriptOpen, activeTranscriptIdx, editingCueIdx]);
 
   const filteredTranscript = useMemo(() => {
     if (!transcriptOpen) return [];
     const q = transcriptQuery.trim().toLowerCase();
+    if (adminEditMode && editBlocks.length > 0) {
+      return editBlocks
+        .map((blk, idx) => ({
+          cue: { start: blk.startSec, end: blk.endSec, text: blk.text },
+          block: blk,
+          idx,
+        }))
+        .filter(({ block, idx }) => {
+          if (!q) return true;
+          if (idx === editingCueIdx || pinnedEditIndices.has(idx)) return true;
+          return (
+            String(idx + 1).includes(q) ||
+            block.text.toLowerCase().includes(q) ||
+            block.startStr.toLowerCase().includes(q) ||
+            fmtClock(block.startSec).includes(q)
+          );
+        });
+    }
     return cues
-      .map((cue, idx) => ({ cue, idx }))
+      .map((cue, idx) => ({ cue, block: null, idx }))
       .filter(({ cue }) => {
         if (!q) return true;
         return (
@@ -1236,7 +1520,15 @@ export default function MongolSubtitleOverlay({
           fmtClock(cue.start).includes(q)
         );
       });
-  }, [transcriptOpen, cues, transcriptQuery]);
+  }, [
+    transcriptOpen,
+    adminEditMode,
+    editBlocks,
+    cues,
+    transcriptQuery,
+    editingCueIdx,
+    pinnedEditIndices,
+  ]);
 
   const bgAlpha = Math.max(0, Math.min(100, Number(subPrefs.bgOpacity ?? 74))) / 100;
   const isTransparentBg = bgAlpha <= 0.02;
@@ -1310,9 +1602,8 @@ export default function MongolSubtitleOverlay({
   const isNativeVideoOverlay = Boolean(
     nativePlayback?.active && nativePlayback?.isNativeVideo,
   );
-  const dockedAbove = Boolean(
-    toolbarPortalEl && !playerFullscreen && !nativeFsActive,
-  );
+  const isFullscreenActive = Boolean(playerFullscreen || nativeFsActive);
+  const dockedAbove = Boolean(toolbarPortalEl && !isFullscreenActive);
   const toolbarVisible = dockedAbove
     ? true
     : nativePlayback?.active
@@ -1320,13 +1611,19 @@ export default function MongolSubtitleOverlay({
         isPaused ||
         subMenuOpen ||
         transcriptOpen ||
+        toolbarHovered ||
         showToolbarAlert
-      : controlsVisible || subMenuOpen || transcriptOpen || showToolbarAlert;
+      : controlsVisible ||
+        subMenuOpen ||
+        transcriptOpen ||
+        toolbarHovered ||
+        showToolbarAlert;
   const toolsExpanded = subMenuOpen;
 
-  const toolbarAndTranscriptNodes = hasSub ? (
+  const toolbarAndTranscriptNodes =
+    hasSub && !isFullscreenActive ? (
     <>
-      {(subMenuOpen || transcriptOpen) && (
+      {(subMenuOpen || (transcriptOpen && !(dockedAbove && adminEditMode))) && (
         <div
           className="mn-sub-sheet-backdrop"
           onClick={(e) => {
@@ -1344,9 +1641,13 @@ export default function MongolSubtitleOverlay({
         onClick={(e) => e.stopPropagation()}
         onMouseEnter={() => {
           customizerHoverRef.current = true;
+          if (!dockedAbove && toolbarVisible) {
+            setToolbarHovered(true);
+          }
         }}
         onMouseLeave={() => {
           customizerHoverRef.current = false;
+          setToolbarHovered(false);
         }}
       >
         <div className="mn-sub-sheet-handle" aria-hidden="true" />
@@ -1440,9 +1741,15 @@ export default function MongolSubtitleOverlay({
               </button>
               <button
                 type="button"
-                className={`mn-sub-tool-btn mn-sub-icon-btn mn-sub-secondary-icon${transcriptOpen ? " active" : ""}`}
+                className={`mn-sub-tool-btn mn-sub-icon-btn mn-sub-secondary-icon${transcriptOpen && !adminEditMode ? " active" : ""}`}
                 onClick={() => {
-                  setTranscriptOpen((v) => !v);
+                  if (transcriptOpen && adminEditMode) {
+                    setAdminEditMode(false);
+                    setEditingCueIdx(null);
+                  } else {
+                    setAdminEditMode(false);
+                    setTranscriptOpen((v) => !v);
+                  }
                   setSubMenuOpen(false);
                 }}
                 title="Хадмалын бүрэн бичвэр (дарж үсрэх)"
@@ -1452,6 +1759,28 @@ export default function MongolSubtitleOverlay({
                 <TranscriptIcon size={14} />
                 {dockedAbove && <span className="mn-sub-dock-btn-label">Бичвэр</span>}
               </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className={`mn-sub-tool-btn mn-sub-admin-edit-btn${transcriptOpen && adminEditMode ? " active" : ""}${editDirty ? " is-dirty" : ""}`}
+                  onClick={() => {
+                    if (transcriptOpen && adminEditMode) {
+                      setTranscriptOpen(false);
+                    } else {
+                      enterAdminEditMode();
+                    }
+                  }}
+                  title="Админ: хадмалын мөр засаж хадгалах"
+                  aria-label="Хадмал засах"
+                >
+                  <span>✏️</span>
+                  {dockedAbove && (
+                    <span className="mn-sub-dock-btn-label mn-sub-dock-btn-label--always">
+                      Засах{editDirty ? " ●" : ""}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 className={`mn-sub-tool-btn mn-sub-more-btn${subMenuOpen ? " active" : ""}${offsetSec !== 0 ? " has-offset" : ""}`}
@@ -1891,11 +2220,11 @@ export default function MongolSubtitleOverlay({
           </div>
         </div>
 
-      {/* Clickable & Searchable Transcript Drawer */}
+      {/* Clickable, Searchable & Admin-Editable Transcript Drawer */}
       {transcriptOpen && (
         <div
           ref={transcriptRef}
-          className={`mn-sub-transcript${dockedAbove ? " mn-sub-transcript--docked" : ""}`}
+          className={`mn-sub-transcript${dockedAbove ? " mn-sub-transcript--docked" : ""}${adminEditMode ? " mn-sub-transcript--edit" : ""}`}
           onClick={(e) => e.stopPropagation()}
           role="dialog"
           aria-label="Хадмалын бичвэр"
@@ -1903,33 +2232,110 @@ export default function MongolSubtitleOverlay({
           <div className="mn-sub-sheet-handle" aria-hidden="true" />
           <div className="mn-sub-transcript-head">
             <span className="mn-sub-transcript-title">
-              ☰ Хадмалын бичвэр ({cues.length})
+              {adminEditMode
+                ? `✏️ Хадмал засах (${editBlocks.length || cues.length})`
+                : `☰ Хадмалын бичвэр (${cues.length})`}
             </span>
-            <button
-              type="button"
-              className="mn-sub-tool-btn"
-              onClick={() => setTranscriptOpen(false)}
-              title="Хаах"
-            >
-              ✕
-            </button>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className={`mn-sub-tool-btn${adminEditMode ? " active" : ""}`}
+                  onClick={() => {
+                    if (adminEditMode) {
+                      setAdminEditMode(false);
+                      setEditingCueIdx(null);
+                    } else {
+                      enterAdminEditMode();
+                    }
+                  }}
+                  title="Хадмал засах горим асаах/унтраах"
+                >
+                  {adminEditMode ? "👁 Унших" : "✏️ Засах"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={() => setTranscriptOpen(false)}
+                title="Хаах"
+              >
+                ✕
+              </button>
+            </div>
           </div>
           <input
             type="text"
             className="mn-sub-transcript-search"
-            placeholder="🔍 Хадмалаас хайх..."
+            placeholder={
+              adminEditMode
+                ? "🔍 Засах мөр хайх (текст, дугаар, цаг)…"
+                : "🔍 Хадмалаас хайх..."
+            }
             value={transcriptQuery}
-            onChange={(e) => setTranscriptQuery(e.target.value)}
+            onChange={(e) => {
+              setTranscriptQuery(e.target.value);
+              setPinnedEditIndices(new Set());
+            }}
           />
-          <div className="mn-sub-transcript-sync-tip">
-            🎯 Видео <b>{fmtClock(currentTime)}</b> — яг хэлэгдэж буй мөрийн <b>🎯</b> дээр дарж 1 даралтаар тааруулна
-            {offsetSec !== 0 && (
-              <span className="mn-sub-transcript-sync-pill">
-                {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
-              </span>
-            )}
-          </div>
-          {isAdmin && offsetSec !== 0 && (
+          {!adminEditMode ? (
+            <div className="mn-sub-transcript-sync-tip">
+              🎯 Видео <b>{fmtClock(currentTime)}</b> — яг хэлэгдэж буй мөрийн <b>🎯</b> дээр дарж 1 даралтаар тааруулна
+              {offsetSec !== 0 && (
+                <span className="mn-sub-transcript-sync-pill">
+                  {offsetSec > 0 ? `+${offsetSec.toFixed(1)}с` : `${offsetSec.toFixed(1)}с`}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="mn-sub-admin-edit-bar">
+              <div className="mn-sub-admin-edit-bar-top">
+                <span className="mn-sub-admin-edit-hint">
+                  {editDirty
+                    ? "● Хадгалаагүй өөрчлөлт байна (видео дээр шууд харагдана)"
+                    : "Аль ч мөр дээр дараад шууд засаж хадгална"}
+                </span>
+                <button
+                  type="button"
+                  className="mn-sub-admin-mini-btn"
+                  onClick={() =>
+                    handleInsertCueAfter(
+                      editingCueIdx != null
+                        ? editingCueIdx
+                        : activeTranscriptIdx >= 0
+                          ? activeTranscriptIdx
+                          : editBlocks.length - 1,
+                    )
+                  }
+                >
+                  ➕ Мөр нэмэх
+                </button>
+              </div>
+              {editDirty && (
+                <div className="mn-sub-admin-save-row">
+                  <button
+                    type="button"
+                    className="mn-sub-admin-save-btn"
+                    disabled={savingEditedSrt}
+                    onClick={handleSaveAdminEditedSrt}
+                  >
+                    {savingEditedSrt
+                      ? "⏳ Хадгалж байна…"
+                      : "💾 Бүх үзэгчдэд хадгалах"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mn-sub-admin-discard-btn"
+                    disabled={savingEditedSrt}
+                    onClick={handleDiscardAdminEdits}
+                  >
+                    ↩ Буцаах
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {isAdmin && offsetSec !== 0 && !adminEditMode && (
             <button
               type="button"
               className="mn-sub-sync-save-btn mn-sub-sync-save-btn--drawer"
@@ -1947,8 +2353,115 @@ export default function MongolSubtitleOverlay({
                 Тохирох мөр олдсонгүй
               </div>
             ) : (
-              filteredTranscript.map(({ cue, idx }) => {
+              filteredTranscript.map(({ cue, block, idx }) => {
                 const isCur = idx === activeTranscriptIdx;
+                const isEditingThis = adminEditMode && editingCueIdx === idx && block;
+
+                if (isEditingThis) {
+                  return (
+                    <div
+                      key={`edit_${idx}`}
+                      ref={isCur ? transcriptActiveRef : null}
+                      className="mn-sub-inline-editor"
+                    >
+                      <div className="mn-sub-inline-editor-head">
+                        <span className="mn-sub-inline-num">#{idx + 1}</span>
+                        <input
+                          type="text"
+                          className="mn-sub-inline-ts"
+                          value={block.startStr}
+                          aria-label="Эхлэх цаг"
+                          onChange={(e) =>
+                            handleEditCueField(idx, { startStr: e.target.value })
+                          }
+                        />
+                        <span style={{ opacity: 0.55, fontSize: 11 }}>→</span>
+                        <input
+                          type="text"
+                          className="mn-sub-inline-ts"
+                          value={block.endStr}
+                          aria-label="Дуусах цаг"
+                          onChange={(e) =>
+                            handleEditCueField(idx, { endStr: e.target.value })
+                          }
+                        />
+                      </div>
+
+                      <textarea
+                        className="mn-sub-inline-textarea"
+                        rows={Math.min(4, Math.max(2, block.text.split("\n").length))}
+                        value={block.text}
+                        autoFocus
+                        aria-label="Хадмалын текст засах"
+                        onChange={(e) =>
+                          handleEditCueField(idx, { text: e.target.value })
+                        }
+                        onKeyDown={(e) => {
+                          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                            e.preventDefault();
+                            handleSaveAdminEditedSrt();
+                          }
+                        }}
+                      />
+
+                      <div className="mn-sub-inline-tools">
+                        <div className="mn-sub-inline-tools-left">
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn"
+                            onClick={() => handleNudgeCueTime(idx, -0.5)}
+                            title="Энэ мөрийг 0.5с урагшлуулах"
+                          >
+                            −0.5с
+                          </button>
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn"
+                            onClick={() => handleNudgeCueTime(idx, 0.5)}
+                            title="Энэ мөрийг 0.5с хойшлуулах"
+                          >
+                            +0.5с
+                          </button>
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn"
+                            onClick={() => handleSnapCueToVideoTime(idx)}
+                            title="Одоогийн видео цагт эхлэх цагийг тааруулах"
+                          >
+                            🎯 {fmtClock(effectiveTime)}
+                          </button>
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn"
+                            onClick={() => handleInsertCueAfter(idx)}
+                            title="Доор нь шинэ мөр нэмэх"
+                          >
+                            ➕ Доор
+                          </button>
+                        </div>
+
+                        <div className="mn-sub-inline-tools-right">
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn is-danger"
+                            onClick={() => handleDeleteEditCue(idx)}
+                            title="Энэ мөрийг устгах"
+                          >
+                            🗑
+                          </button>
+                          <button
+                            type="button"
+                            className="mn-sub-admin-mini-btn is-done"
+                            onClick={() => setEditingCueIdx(null)}
+                          >
+                            ✓ Хаах
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={`${cue.start}_${idx}`}
@@ -1959,8 +2472,16 @@ export default function MongolSubtitleOverlay({
                       type="button"
                       className={`mn-sub-transcript-row${isCur ? " active" : ""}`}
                       onClick={() => {
-                        seekPlayerTo(Math.max(0, cue.start - offsetSec));
-                        showHudToast(`▶ ${fmtClock(cue.start)}`);
+                        const targetSec = Math.max(0, cue.start - offsetSec);
+                        if (adminEditMode) {
+                          setEditingCueIdx(idx);
+                          if (Math.abs(effectiveTimeRef.current - targetSec) > 3) {
+                            seekPlayerTo(targetSec);
+                          }
+                        } else {
+                          seekPlayerTo(targetSec);
+                          showHudToast(`▶ ${fmtClock(cue.start)}`);
+                        }
                       }}
                     >
                       <span className="mn-sub-transcript-time">
@@ -1968,6 +2489,20 @@ export default function MongolSubtitleOverlay({
                       </span>
                       <span className="mn-sub-transcript-text">{cue.text}</span>
                     </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="mn-sub-transcript-edit-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          enterAdminEditMode(idx);
+                        }}
+                        title="Энэ мөрийг засах"
+                        aria-label={`${fmtClock(cue.start)} мөрийг засах`}
+                      >
+                        ✏️
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="mn-sub-transcript-sync-btn"

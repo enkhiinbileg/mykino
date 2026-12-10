@@ -26,6 +26,7 @@ import AdminSupportTab from "../components/AdminSupportTab";
 import AdminCloudflareStatsTab from "../components/AdminCloudflareStatsTab";
 import AdminQuickManageModal from "../components/AdminQuickManageModal";
 import AdminUserVipSheet from "../components/AdminUserVipSheet";
+import AdminSubtitlesTab from "../components/AdminSubtitlesTab";
 import { useSupportNotifications } from "../utils/support";
 import {
   getGeminiKeyPoolStatus,
@@ -680,6 +681,7 @@ export default function AdminPage({
         {[
           { id: "add", label: "➕ Кино нэмэх" },
           { id: "catalog", label: `🎬 Сайтын каталог (${catalog.length})` },
+          { id: "subtitles", label: "📝 Хадмал засах" },
           { id: "categories", label: "🏷️ Ангилал орчуулга" },
           { id: "report", label: "📊 Админ тайлан" },
           { id: "cloudflare", label: "☁️ Cloudflare Статистик" },
@@ -730,6 +732,15 @@ export default function AdminPage({
           onOpenModal={setEditingItem}
           onToast={showToast}
           onGoToAddTab={() => setActiveAdminTab("add")}
+        />
+      )}
+
+      {/* ── TAB 2B: DEDICATED SUBTITLE EDITOR & MANAGER ── */}
+      {activeAdminTab === "subtitles" && (
+        <AdminSubtitlesTab
+          catalog={catalog}
+          onSelect={onSelect}
+          onToast={showToast}
         />
       )}
 

@@ -176,8 +176,48 @@ export default function NativeHlsPlayer({
   const [previewCues, setPreviewCues] = useState([]);
   const lastNonZeroVolRef = useRef(volume > 0 ? volume : 0.8);
   const controlsHoverRef = useRef(false);
+  const lastMousePosRef = useRef({ x: -1, y: -1 });
+  const wasFullscreenRef = useRef(false);
+  const waitingTimerRef = useRef(null);
+  const stallRecoveryTimerRef = useRef(null);
+  const lastAdvancingTimeRef = useRef(-1);
   const openMenuRef = useRef(openMenu);
   openMenuRef.current = openMenu;
+
+  const clearBuffering = useCallback(() => {
+    if (waitingTimerRef.current) {
+      clearTimeout(waitingTimerRef.current);
+      waitingTimerRef.current = null;
+    }
+    if (stallRecoveryTimerRef.current) {
+      clearTimeout(stallRecoveryTimerRef.current);
+      stallRecoveryTimerRef.current = null;
+    }
+    setBuffering(false);
+  }, []);
+
+  const scheduleBuffering = useCallback(() => {
+    if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+    waitingTimerRef.current = setTimeout(() => {
+      const v = videoRef.current;
+      if (v && !v.paused && v.readyState < 3) {
+        setBuffering(true);
+      }
+    }, 220);
+
+    if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
+    stallRecoveryTimerRef.current = setTimeout(() => {
+      const v = videoRef.current;
+      if (v && !v.paused && !hlsRef.current && v.readyState < 3) {
+        try {
+          if (Number.isFinite(v.currentTime) && v.currentTime > 0) {
+            v.currentTime = v.currentTime + 0.001;
+          }
+          v.play()?.catch?.(() => {});
+        } catch {}
+      }
+    }, 7000);
+  }, []);
 
   // Load subtitle cues for timeline hover-scrub dialogue previews
   useEffect(() => {
@@ -243,7 +283,18 @@ export default function NativeHlsPlayer({
       const cssFs =
         typeof document !== "undefined" &&
         document.documentElement.getAttribute("data-player-fullscreen") === "1";
-      setIsFullscreen(nativeFs || videoFs || cssFs);
+      const nextFs = nativeFs || videoFs || cssFs;
+      const enteredFs = !wasFullscreenRef.current && nextFs;
+      if (wasFullscreenRef.current !== nextFs) {
+        // Layout jump on fullscreen enter/exit moves controls away from the cursor without firing mouseleave
+        controlsHoverRef.current = false;
+      }
+      wasFullscreenRef.current = nextFs;
+      setIsFullscreen(nextFs);
+      if (enteredFs && video && !video.paused && !openMenuRef.current) {
+        if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
+        setUiVisible(false);
+      }
       if (nativeFs && playerWrapRef?.current && getFullscreenElement() === playerWrapRef.current) {
         tryLockMobileLandscape();
       }
@@ -439,6 +490,8 @@ export default function NativeHlsPlayer({
     return () => {
       if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
       if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
+      if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+      if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
     };
   }, []);
 
@@ -600,6 +653,13 @@ export default function NativeHlsPlayer({
 
   const handleToggleFullscreen = useCallback(() => {
     if (!playerWrapRef) return;
+    const enteringFs = !(
+      Boolean(getFullscreenElement()) ||
+      Boolean(videoRef.current?.webkitDisplayingFullscreen || nativeVideoFsRef.current) ||
+      (typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-player-fullscreen") === "1")
+    );
+    controlsHoverRef.current = false;
     toggleContainerFullscreen({
       wrapEl: playerWrapRef.current,
       videoEl: videoRef.current,
@@ -612,7 +672,12 @@ export default function NativeHlsPlayer({
         syncVideoTextTracks();
       },
     });
-    revealUi();
+    if (enteringFs && videoRef.current && !videoRef.current.paused && !openMenuRef.current) {
+      if (hideUiTimerRef.current) clearTimeout(hideUiTimerRef.current);
+      setUiVisible(false);
+    } else {
+      revealUi();
+    }
   }, [playerWrapRef, setPlayerFullscreen, syncVideoTextTracks, revealUi]);
 
   // Cinema keyboard shortcuts: Space/K (play/pause), ←/→ (±5s), J/L (±10s), ↑/↓ (volume), M (mute), F (fullscreen)
@@ -761,8 +826,12 @@ export default function NativeHlsPlayer({
   return (
     <div
       className={`native-hls-player${hudVisible ? " hud-visible" : " native-hls-player--idle"}${paused ? " is-paused" : ""}`}
-      onMouseMove={() => {
-        if (!touchActiveRef.current) revealUi();
+      onMouseMove={(e) => {
+        if (touchActiveRef.current) return;
+        const prev = lastMousePosRef.current;
+        if (prev.x === e.clientX && prev.y === e.clientY) return;
+        lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+        revealUi();
       }}
       onTouchStart={() => {
         touchActiveRef.current = true;
@@ -786,9 +855,12 @@ export default function NativeHlsPlayer({
             handleToggleFullscreen();
           }
         }}
-        onWaiting={() => setBuffering(true)}
-        onPlaying={() => setBuffering(false)}
-        onCanPlay={() => setBuffering(false)}
+        onWaiting={scheduleBuffering}
+        onStalled={scheduleBuffering}
+        onPlaying={clearBuffering}
+        onCanPlay={clearBuffering}
+        onCanPlayThrough={clearBuffering}
+        onLoadedData={clearBuffering}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
@@ -800,19 +872,19 @@ export default function NativeHlsPlayer({
         onProgress={(e) => updateBuffered(e.currentTarget)}
         onPlay={(e) => {
           setPaused(false);
-          setBuffering(false);
+          clearBuffering();
           syncOverlay(e.currentTarget);
           revealUi();
         }}
         onSeeked={(e) => {
-          setBuffering(false);
+          clearBuffering();
           syncOverlay(e.currentTarget);
         }}
         onRateChange={(e) => syncOverlay(e.currentTarget)}
         onPause={(e) => {
           const v = e.currentTarget;
           setPaused(true);
-          setBuffering(false);
+          clearBuffering();
           syncOverlay(v);
           setUiVisible(true);
           if (metadataReadyRef.current && Number.isFinite(v.duration) && v.duration > 0) {
@@ -823,6 +895,15 @@ export default function NativeHlsPlayer({
           const v = e.currentTarget;
           const ct = v.currentTime || 0;
           const dur = Number.isFinite(v.duration) ? v.duration : 0;
+          if (
+            !v.paused &&
+            (v.readyState >= 3 ||
+              (lastAdvancingTimeRef.current >= 0 &&
+                Math.abs(ct - lastAdvancingTimeRef.current) > 0.02))
+          ) {
+            clearBuffering();
+          }
+          lastAdvancingTimeRef.current = ct;
           if (!restoredPosRef.current && dur > 0) {
             const didSeek = restorePositionIfNeeded(v, dur);
             if (didSeek) {
@@ -842,7 +923,7 @@ export default function NativeHlsPlayer({
         }}
         onEnded={(e) => {
           setPaused(true);
-          setBuffering(false);
+          clearBuffering();
           syncOverlay(e.currentTarget);
           onEnded?.();
         }}

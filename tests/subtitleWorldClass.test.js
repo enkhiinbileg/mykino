@@ -523,7 +523,7 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
     }
   });
 
-  it("portals subtitle toolbar cleanly above video via toolbarPortalEl and returns inside player in fullscreen", async () => {
+  it("portals subtitle toolbar cleanly above video via toolbarPortalEl and hides it completely in fullscreen while keeping subtitles active", async () => {
     vi.useFakeTimers();
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const subKey = "tv_999333_s1e1";
@@ -565,7 +565,7 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
       expect(playerWrap.querySelector(".mn-sub-toolbar")).toBeNull();
       expect(playerWrap.querySelector(".mn-sub-pill")?.textContent).toBe("Дээд баарны туршилт");
 
-      // Fullscreen mode: toolbar automatically moves back inside playerWrap
+      // Fullscreen mode: toolbar is completely hidden in both dockHost and playerWrap, subtitles remain visible
       await act(async () => {
         root.render(
           React.createElement(MongolSubtitleOverlay, {
@@ -577,7 +577,7 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
               isNativeVideo: true,
               currentTime: 3,
               duration: 600,
-              paused: false,
+              paused: true,
               controlsVisible: true,
             },
           }),
@@ -585,9 +585,28 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
       });
 
       expect(dockHost.querySelector(".mn-sub-toolbar")).toBeNull();
-      const fsToolbar = playerWrap.querySelector(".mn-sub-toolbar");
-      expect(fsToolbar).toBeTruthy();
-      expect(fsToolbar.classList.contains("mn-sub-toolbar--docked")).toBe(false);
+      expect(playerWrap.querySelector(".mn-sub-toolbar")).toBeNull();
+      expect(playerWrap.querySelector(".mn-sub-pill")?.textContent).toBe("Дээд баарны туршилт");
+
+      // Exiting fullscreen: toolbar returns cleanly above player inside dockHost
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            toolbarPortalEl: dockHost,
+            playerFullscreen: false,
+            nativePlayback: {
+              active: true,
+              isNativeVideo: true,
+              currentTime: 3,
+              duration: 600,
+              paused: false,
+              controlsVisible: false,
+            },
+          }),
+        );
+      });
+      expect(dockHost.querySelector(".mn-sub-toolbar.mn-sub-toolbar--docked")).toBeTruthy();
     } finally {
       await act(async () => {
         root.unmount();
@@ -972,6 +991,78 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
         root.unmount();
       });
       stage.remove();
+    }
+  });
+
+  it("hides the fullscreen subtitle toolbar immediately when entering fullscreen during playback and does not stick via player-wrap:hover", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const fs = await import("fs");
+    const path = await import("path");
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/global.css"),
+      "utf8",
+    );
+    expect(css).not.toMatch(/\.player-wrap:hover\s+\.mn-sub-toolbar/);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    container.requestFullscreen = vi.fn().mockResolvedValue(undefined);
+    const root = createRoot(container);
+    const syncSpy = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(NativeHlsPlayer, {
+            src: "https://cdn.uzverse.site/movie/916224/suzume.mkv",
+            playerWrapRef: { current: container },
+            onPlaybackSync: syncSpy,
+          }),
+        );
+      });
+
+      const video = container.querySelector("video");
+      Object.defineProperty(video, "paused", { value: false, configurable: true });
+      await act(async () => {
+        video.dispatchEvent(new Event("play"));
+      });
+
+      // Simulate hovering the bottom controls bar (e.g. moving mouse to click Fullscreen)
+      const controls = container.querySelector(".native-hls-controls");
+      await act(async () => {
+        controls.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const fsBtn = container.querySelector('button[aria-label="Бүтэн дэлгэц"]');
+      expect(fsBtn).toBeTruthy();
+
+      syncSpy.mockClear();
+      await act(async () => {
+        fsBtn.click();
+      });
+
+      // Entering fullscreen while playing must immediately report controlsVisible: false (no stuck HUD)
+      const latestSync = syncSpy.mock.calls.at(-1)?.[0];
+      expect(latestSync?.controlsVisible).toBe(false);
+
+      // Moving mouse in fullscreen wakes HUD, and after 3.2s idle it auto-hides cleanly
+      const player = container.querySelector(".native-hls-player");
+      await act(async () => {
+        player.dispatchEvent(
+          new MouseEvent("mousemove", { bubbles: true, clientX: 240, clientY: 180 }),
+        );
+      });
+      expect(syncSpy.mock.calls.at(-1)?.[0]?.controlsVisible).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3300);
+      });
+      expect(syncSpy.mock.calls.at(-1)?.[0]?.controlsVisible).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
     }
   });
 });

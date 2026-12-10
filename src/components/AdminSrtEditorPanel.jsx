@@ -13,6 +13,7 @@ import {
   shiftSrtBlocksTimestamps,
   replaceTextInSrtBlocks,
   formatSrtTimestamp,
+  parseSrtTimestamp,
   analyzeSubtitleBlockQuality,
   polishSrtBlocksNetflixQc,
   detectStretchedAsrLeadIns,
@@ -45,6 +46,7 @@ export default function AdminSrtEditorPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [onlyQcIssues, setOnlyQcIssues] = useState(false);
+  const [pinnedEditedIndices, setPinnedEditedIndices] = useState(() => new Set());
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -189,6 +191,7 @@ export default function AdminSrtEditorPanel({
         qc: qcByIndex[idx],
       }))
       .filter(({ block, idx, srcText, qc }) => {
+        if (pinnedEditedIndices.has(idx)) return true;
         if (onlyQcIssues && (!qc || qc.issues.length === 0)) return false;
         if (!q) return true;
         return (
@@ -198,7 +201,7 @@ export default function AdminSrtEditorPanel({
           srcText.toLowerCase().includes(q)
         );
       });
-  }, [blocks, search, sourceByIndex, qcByIndex, onlyQcIssues]);
+  }, [blocks, search, sourceByIndex, qcByIndex, onlyQcIssues, pinnedEditedIndices]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -219,10 +222,59 @@ export default function AdminSrtEditorPanel({
   };
 
   const handleCueChange = (idx, patch) => {
+    setPinnedEditedIndices((prev) => {
+      if (prev.has(idx)) return prev;
+      const nextSet = new Set(prev);
+      nextSet.add(idx);
+      return nextSet;
+    });
     setBlocks((prev) =>
-      prev.map((b, i) => (i === idx ? { ...b, ...patch } : b)),
+      prev.map((b, i) => {
+        if (i !== idx) return b;
+        const next = { ...b, ...patch };
+        if (patch.startStr !== undefined) {
+          next.startSec = parseSrtTimestamp(patch.startStr);
+        }
+        if (patch.endStr !== undefined) {
+          next.endSec = Math.max(next.startSec ?? 0, parseSrtTimestamp(patch.endStr));
+        }
+        return next;
+      }),
     );
     setDirty(true);
+  };
+
+  const handleInsertAfterCue = (idx) => {
+    const cur = blocks[idx];
+    const nextBlk = blocks[idx + 1];
+    const startSec = cur ? Number(cur.endSec || 0) + 0.1 : 0;
+    const defaultEnd = startSec + 2.5;
+    const endSec =
+      nextBlk && nextBlk.startSec > startSec + 0.5
+        ? Math.min(defaultEnd, nextBlk.startSec - 0.05)
+        : defaultEnd;
+    const startStr = formatSrtTimestamp(startSec);
+    const endStr = formatSrtTimestamp(Math.max(startSec + 0.5, endSec));
+    const insertAt = Math.min(blocks.length, Math.max(0, idx + 1));
+    const newCue = {
+      id: insertAt + 1,
+      startSec,
+      endSec: Math.max(startSec + 0.5, endSec),
+      startStr,
+      endStr,
+      timeLine: `${startStr} --> ${endStr}`,
+      text: "Шинэ хадмалын мөр",
+    };
+    const nextBlocks = [
+      ...blocks.slice(0, insertAt),
+      newCue,
+      ...blocks.slice(insertAt),
+    ].map((b, i) => ({ ...b, id: i + 1 }));
+    setBlocks(nextBlocks);
+    setDirty(true);
+    setSearch("");
+    setOnlyQcIssues(false);
+    setPage(Math.floor(insertAt / PAGE_SIZE) + 1);
   };
 
   const handleDeleteCue = (idx) => {
@@ -387,6 +439,7 @@ export default function AdminSrtEditorPanel({
       setBlocks(normalizedBlocks);
       setRawText(cleanSrt);
       setHasEntry(true);
+      lastLoadedSigRef.current = getSubEntrySig(subKey);
       dirtyRef.current = false;
       setDirty(false);
       if (isSupabaseReady() && saved && saved.dbOk === false) {
@@ -420,8 +473,23 @@ export default function AdminSrtEditorPanel({
     onShowToast?.(`🗑 ${episodeLabel || "Кино"}-ийн .SRT хадмал устгагдлаа.`);
   };
 
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && dirtyRef.current) {
+        e.preventDefault();
+        handleSaveRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div
+      className="asrt-editor-panel"
       style={{
         marginTop: embedded ? 0 : 14,
         background: "rgba(15, 23, 42, 0.55)",
@@ -466,6 +534,7 @@ export default function AdminSrtEditorPanel({
               type="button"
               onClick={() => {
                 setOnlyQcIssues((v) => !v);
+                setPinnedEditedIndices(new Set());
                 setPage(1);
               }}
               title={
@@ -755,6 +824,7 @@ export default function AdminSrtEditorPanel({
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
+              setPinnedEditedIndices(new Set());
               setPage(1);
             }}
           />
@@ -962,15 +1032,26 @@ export default function AdminSrtEditorPanel({
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => handleDeleteCue(idx)}
-                  style={{ padding: "2px 6px", fontSize: 11, color: "#ff6b6b" }}
-                  title="Энэ мөрийг устгах"
-                >
-                  ✕
-                </button>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => handleInsertAfterCue(idx)}
+                    style={{ padding: "2px 7px", fontSize: 11, color: "#6ee7b7" }}
+                    title="Доор нь шинэ мөр нэмэх"
+                  >
+                    ➕
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => handleDeleteCue(idx)}
+                    style={{ padding: "2px 6px", fontSize: 11, color: "#ff6b6b" }}
+                    title="Энэ мөрийг устгах"
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
 
               {srcText && (
@@ -1039,6 +1120,34 @@ export default function AdminSrtEditorPanel({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Sticky Bottom Save Bar whenever there are unsaved changes */}
+      {dirty && (
+        <div className="asrt-sticky-save-bar">
+          <span className="asrt-sticky-save-msg">
+            ● Хадгалаагүй өөрчлөлт байна (Ctrl+S)
+          </span>
+          <div className="asrt-sticky-save-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={saving}
+              onClick={() => loadSubtitles({ forceReload: true, forceRemote: false })}
+              style={{ padding: "7px 12px", fontSize: 12 }}
+            >
+              ↩ Буцаах
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary asrt-sticky-save-btn"
+              disabled={saving}
+              onClick={handleSave}
+            >
+              {saving ? "⏳ Хадгалж байна…" : "💾 .SRT Хадгалах"}
+            </button>
+          </div>
         </div>
       )}
     </div>
