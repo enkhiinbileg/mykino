@@ -67,13 +67,17 @@ export { guessDefaultAdminCategories };
 export function detectVideoUrlKind(url = "") {
   const clean = String(url || "").trim();
   if (!clean) return null;
-  if (/(?:\.r2\.dev|cloudflarestorage\.com|\/storage\/v1\/object\/public\/)/i.test(clean)) {
+  if (
+    /(?:cdn\.uzverse\.site|\.r2\.dev|cloudflarestorage\.com|r2-media[^/]*\.workers\.dev\/v\/|\/storage\/v1\/object\/public\/)/i.test(
+      clean,
+    )
+  ) {
     return { id: "r2", label: "R2 / Direct", tone: "ok" };
   }
   if (/\.m3u8(?:$|[?#])/i.test(clean)) {
     return { id: "hls", label: "HLS (.m3u8)", tone: "ok" };
   }
-  if (/\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(clean)) {
+  if (/\.(mp4|webm|mov|m4v|mkv|ogv|ogg)(?:$|[?#])/i.test(clean)) {
     return { id: "mp4", label: "MP4 / Direct", tone: "ok" };
   }
   if (/^https?:\/\//i.test(clean)) {

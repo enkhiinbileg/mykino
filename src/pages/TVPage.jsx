@@ -4016,7 +4016,7 @@ export default function TVPage({
                 )}
                 <MongolSubtitleOverlay
                   subKey={`tv_${item.id}_s${selectedSeason}e${selectedEp.episode_number}`}
-                  webviewLoading={webviewLoading}
+                  webviewLoading={usingNativeHls ? false : webviewLoading}
                   iframeRef={webviewRef}
                   playerWrapRef={playerWrapRef}
                   toolbarPortalEl={subDockEl}
@@ -4033,7 +4033,11 @@ export default function TVPage({
                   genres={displayGenres.map((g) => g.name || g).slice(0, 3)}
                   nativePlayback={nativePlayback}
                   playerSource={playerSource}
-                  sourceLabel={getPlayerSourceLabel(playerSource)}
+                  sourceLabel={
+                    usingCustomVideo && !usingNativeHls
+                      ? "Өөрийн embed"
+                      : getPlayerSourceLabel(playerSource)
+                  }
                   isForeignDub={sourceIsForeignDub(playerSource)}
                   supportsAutoSync={
                     !isElectron && sourceSupportsPostMessageSync(playerSource)

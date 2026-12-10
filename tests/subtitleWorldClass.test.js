@@ -28,7 +28,9 @@ import {
 } from "../src/utils/mongolSubtitles.js";
 import MongolSubtitleOverlay from "../src/components/MongolSubtitleOverlay.jsx";
 import AdminSrtEditorPanel from "../src/components/AdminSrtEditorPanel.jsx";
-import NativeHlsPlayer from "../src/components/NativeHlsPlayer.jsx";
+import NativeHlsPlayer, {
+  isDirectVideoUrl,
+} from "../src/components/NativeHlsPlayer.jsx";
 
 describe("World-Class Subtitle System (Netflix / Crunchyroll / Apple TV+)", () => {
   afterEach(() => {
@@ -857,6 +859,119 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
         root.unmount();
       });
       container.remove();
+    }
+  });
+
+  it("recognizes .mkv, .ogv/.ogg, and Cloudflare R2/CDN URLs as direct videos for NativeHlsPlayer subtitle sync", () => {
+    expect(
+      isDirectVideoUrl(
+        "https://cdn.uzverse.site/movie/916224/1796809754741_1397__db_suzume_no_tojimari_-__dual_audio_10bit_.mkv",
+      ),
+    ).toBe(true);
+    expect(isDirectVideoUrl("https://example.com/anime/ep1.mkv?token=abc")).toBe(true);
+    expect(isDirectVideoUrl("https://example.com/clip.ogv")).toBe(true);
+    expect(isDirectVideoUrl("https://pub-abc.r2.dev/movie/916224/stream")).toBe(true);
+    expect(
+      isDirectVideoUrl("https://mykino-r2-media.erka050719.workers.dev/v/movie/916224/file.mkv"),
+    ).toBe(true);
+    expect(isDirectVideoUrl("https://cdn.uzverse.site/movie/916224/sub.srt")).toBe(false);
+    expect(isDirectVideoUrl("https://cdn.uzverse.site/posters/cover.webp")).toBe(false);
+    expect(isDirectVideoUrl("https://embed.vidrift.net/movie/916224")).toBe(false);
+  });
+
+  it("never locks the Загвар customizer open during sync alerts and closes cleanly via button, X, outside click, and Escape", async () => {
+    vi.useFakeTimers();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const subKey = "movie_916224_panel_test";
+    localStorage.setItem(
+      `mongolSrt_${subKey}`,
+      "1\n00:01:09,430 --> 00:01:12,000\nЭэж ээ?\n",
+    );
+
+    const stage = document.createElement("div");
+    const dockHost = document.createElement("div");
+    const playerWrap = document.createElement("div");
+    const outsideEl = document.createElement("div");
+    stage.appendChild(dockHost);
+    stage.appendChild(playerWrap);
+    stage.appendChild(outsideEl);
+    document.body.appendChild(stage);
+    const root = createRoot(playerWrap);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(MongolSubtitleOverlay, {
+            subKey,
+            toolbarPortalEl: dockHost,
+            webviewLoading: false,
+            playerSource: "vidnest",
+            sourceLabel: "Vidnest",
+            supportsAutoSync: false,
+            syncTargetLabel: "Vidrift",
+            onSwitchToSyncSource: vi.fn(),
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1200);
+      });
+
+      // Sync warning is visible, yet Загвар customizer MUST stay closed until explicitly clicked
+      expect(dockHost.querySelector(".mn-sub-sync-row")).toBeTruthy();
+      const extraTray = dockHost.querySelector(".mn-sub-tools-extra");
+      const moreBtn = dockHost.querySelector(".mn-sub-more-btn");
+      expect(extraTray?.classList.contains("open")).toBe(false);
+      expect(moreBtn?.getAttribute("aria-expanded")).toBe("false");
+
+      // 1. Open and close via Загвар toggle button
+      await act(async () => {
+        moreBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(true);
+
+      await act(async () => {
+        moreBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(false);
+
+      // 2. Open and close via header ✕ button
+      await act(async () => {
+        moreBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(true);
+      const closeBtn = dockHost.querySelector('button[aria-label="Тохиргоо хаах"]');
+      expect(closeBtn).toBeTruthy();
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(false);
+
+      // 3. Open and close via outside click
+      await act(async () => {
+        moreBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(true);
+      await act(async () => {
+        outsideEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      });
+      expect(extraTray?.classList.contains("open")).toBe(false);
+
+      // 4. Open and close via Escape key
+      await act(async () => {
+        moreBtn.click();
+      });
+      expect(extraTray?.classList.contains("open")).toBe(true);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(extraTray?.classList.contains("open")).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      stage.remove();
     }
   });
 });

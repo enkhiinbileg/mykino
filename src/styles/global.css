@@ -15806,6 +15806,22 @@ body.compact-mode .card-poster-bottom .card-type-label {
 
 .mn-sub-dock-sheet-head {
     display: none;
+    flex-direction: column;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mn-sub-dock-sheet-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mn-sub-dock-sheet-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #fff;
 }
 
 .mn-sub-toolbar.mn-sub-toolbar--docked {
@@ -15954,6 +15970,10 @@ body.compact-mode .card-poster-bottom .card-type-label {
         animation: mnSubFadeIn 130ms ease both;
     }
 
+    .mn-sub-toolbar.mn-sub-toolbar--docked .mn-sub-tools-extra.open .mn-sub-dock-sheet-head {
+        display: flex;
+    }
+
     .mn-sub-transcript.mn-sub-transcript--docked {
         position: absolute;
         top: calc(100% + 8px);
@@ -16062,26 +16082,14 @@ body.compact-mode .card-poster-bottom .card-type-label {
 
     .mn-sub-toolbar.mn-sub-toolbar--docked.expanded .mn-sub-dock-sheet-head {
         display: flex;
-        flex-direction: column;
-        padding-bottom: 6px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
 
     .mn-sub-toolbar.mn-sub-toolbar--docked.expanded .mn-sub-dock-sheet-head .mn-sub-sheet-handle {
         display: block;
     }
 
-    .mn-sub-dock-sheet-head-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-
     .mn-sub-dock-sheet-title {
         font-size: 14px;
-        font-weight: 700;
-        color: #fff;
     }
 
     /* Clean full-width title inside portrait video now that no pill competes at top-right */

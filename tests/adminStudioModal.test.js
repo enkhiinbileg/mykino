@@ -20,11 +20,21 @@ describe("Admin Content Studio (AdminQuickManageModal)", () => {
       id: "r2",
       tone: "ok",
     });
+    expect(
+      detectVideoUrlKind("https://cdn.uzverse.site/movie/916224/suzume.mkv"),
+    ).toMatchObject({
+      id: "r2",
+      tone: "ok",
+    });
     expect(detectVideoUrlKind("https://cdn.example.com/master.m3u8")).toMatchObject({
       id: "hls",
       tone: "ok",
     });
     expect(detectVideoUrlKind("https://cdn.example.com/movie.mp4?token=1")).toMatchObject({
+      id: "mp4",
+      tone: "ok",
+    });
+    expect(detectVideoUrlKind("https://cdn.example.com/movie.mkv")).toMatchObject({
       id: "mp4",
       tone: "ok",
     });

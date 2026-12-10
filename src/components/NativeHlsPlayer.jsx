@@ -27,14 +27,18 @@ import {
   PipIcon,
 } from "./Icons";
 
-const VIDEO_EXT_RE = /\.(m3u8|mp4|webm|mov|m4v)(?:$|[?#])/i;
+const VIDEO_EXT_RE = /\.(m3u8|mp4|webm|mov|m4v|mkv|ogv|ogg)(?:$|[?#])/i;
+const NON_VIDEO_EXT_RE =
+  /\.(srt|vtt|ass|ssa|txt|json|html?|jpe?g|png|webp|gif|svg|css|js)(?:$|[?#])/i;
+const DIRECT_MEDIA_HOST_RE =
+  /(?:^https?:\/\/(?:cdn\.uzverse\.site|[^/]+\.r2\.dev|[^/]+\.cloudflarestorage\.com)\/|^https?:\/\/[^/]*r2-media[^/]*\.workers\.dev\/v\/|\/storage\/v1\/object\/public\/)/i;
 
 export function isDirectVideoUrl(url) {
   if (!url || typeof url !== "string") return false;
   const trimmed = url.trim();
   if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith("/")) return false;
   if (VIDEO_EXT_RE.test(trimmed)) return true;
-  if (trimmed.includes("/storage/v1/object/public/") && !trimmed.endsWith(".srt")) {
+  if (DIRECT_MEDIA_HOST_RE.test(trimmed) && !NON_VIDEO_EXT_RE.test(trimmed)) {
     return true;
   }
   return false;

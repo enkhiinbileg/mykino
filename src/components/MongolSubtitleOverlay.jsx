@@ -283,6 +283,8 @@ export default function MongolSubtitleOverlay({
   const hudTimerRef = useRef(null);
   const customizerHoverRef = useRef(false);
   const transcriptActiveRef = useRef(null);
+  const toolbarRef = useRef(null);
+  const transcriptRef = useRef(null);
 
   const baseTimeRef = useRef(0);
   const basePerfRef = useRef(performance.now());
@@ -454,11 +456,12 @@ export default function MongolSubtitleOverlay({
     };
   }, []);
 
-  // Allow Escape key to exit CSS viewport fullscreen cleanly
+  // Allow Escape key to exit CSS viewport fullscreen cleanly (close open popovers first)
   useEffect(() => {
     if (!playerFullscreen) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape") {
+        if (subMenuOpenRef.current || transcriptOpenRef.current) return;
         exitAnyFullscreen(setPlayerFsRef.current);
       }
     };
@@ -510,17 +513,62 @@ export default function MongolSubtitleOverlay({
     };
   }, []);
 
-  // Auto-collapse mobile subtitle tuning popover when playback resumes and native HUD hides
+  // Close Settings ("Загвар") / Transcript ("Бичвэр") popovers on outside click, iframe click, or Escape
+  useEffect(() => {
+    if (!subMenuOpen && !transcriptOpen) return;
+    const closePopovers = () => {
+      setSubMenuOpen(false);
+      setTranscriptOpen(false);
+    };
+    const onOutsidePointer = (e) => {
+      const target = e.target;
+      if (toolbarRef.current?.contains(target)) return;
+      if (transcriptRef.current?.contains(target)) return;
+      closePopovers();
+    };
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (e.target?.classList?.contains?.("mn-sub-time-input")) return;
+      closePopovers();
+    };
+    const onWindowBlur = () => {
+      setTimeout(() => {
+        if (document.activeElement?.tagName === "IFRAME") {
+          closePopovers();
+        }
+      }, 0);
+    };
+    document.addEventListener("pointerdown", onOutsidePointer, true);
+    document.addEventListener("mousedown", onOutsidePointer, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onOutsidePointer, true);
+      document.removeEventListener("mousedown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [subMenuOpen, transcriptOpen]);
+
+  // Auto-collapse in-player subtitle tuning popover when playback resumes and native HUD hides
   useEffect(() => {
     if (
       nativePlayback?.active &&
       nativePlayback.controlsVisible === false &&
       !isPaused &&
-      !customizerHoverRef.current
+      !customizerHoverRef.current &&
+      (!toolbarPortalEl || playerFullscreen || nativeFsActive)
     ) {
       setSubMenuOpen(false);
     }
-  }, [nativePlayback?.active, nativePlayback?.controlsVisible, isPaused]);
+  }, [
+    nativePlayback?.active,
+    nativePlayback?.controlsVisible,
+    isPaused,
+    toolbarPortalEl,
+    playerFullscreen,
+    nativeFsActive,
+  ]);
 
   const postDisableVidriftSubtitle = (win, offValue = "off") => {
     if (!win) return;
@@ -1274,7 +1322,7 @@ export default function MongolSubtitleOverlay({
         transcriptOpen ||
         showToolbarAlert
       : controlsVisible || subMenuOpen || transcriptOpen || showToolbarAlert;
-  const toolsExpanded = subMenuOpen || showToolbarAlert;
+  const toolsExpanded = subMenuOpen;
 
   const toolbarAndTranscriptNodes = hasSub ? (
     <>
@@ -1291,6 +1339,7 @@ export default function MongolSubtitleOverlay({
       )}
 
       <div
+        ref={toolbarRef}
         className={`mn-sub-toolbar${dockedAbove ? " mn-sub-toolbar--docked" : ""}${toolbarVisible ? " visible" : ""}${showToolbarAlert ? " sync-alert" : ""}${toolsExpanded ? " expanded" : ""}${isNativeVideoOverlay ? " mn-sub-toolbar--native" : ""}`}
         onClick={(e) => e.stopPropagation()}
         onMouseEnter={() => {
@@ -1310,6 +1359,19 @@ export default function MongolSubtitleOverlay({
                   : `⚠ ${syncModeLabel} — монгол хадмал авто-синкгүй`
                 : `⚠ ${syncModeLabel} — давхар хадмал гарвал CC унтраах эсвэл ${syncTargetLabel} ашиглана уу`}
             </span>
+            {showSyncNotice && !subMenuOpen && (
+              <button
+                type="button"
+                className="mn-sub-tool-btn"
+                onClick={() => {
+                  setSubMenuOpen(true);
+                  setTranscriptOpen(false);
+                }}
+                title="Хадмалын цагийг гараар тааруулах"
+              >
+                ⏱ Гар цаг
+              </button>
+            )}
             {onSwitchToSyncSource && (
               <button
                 type="button"
@@ -1458,7 +1520,10 @@ export default function MongolSubtitleOverlay({
                             placeholder="09:53"
                             autoFocus
                             onKeyDown={(e) => {
-                              if (e.key === "Escape") setEditingClock(false);
+                              if (e.key === "Escape") {
+                                e.stopPropagation();
+                                setEditingClock(false);
+                              }
                             }}
                           />
                           <button type="submit" className="mn-sub-tool-btn active">
@@ -1709,7 +1774,10 @@ export default function MongolSubtitleOverlay({
                           autoFocus
                           onBlur={() => setEditingOffset(false)}
                           onKeyDown={(e) => {
-                            if (e.key === "Escape") setEditingOffset(false);
+                            if (e.key === "Escape") {
+                              e.stopPropagation();
+                              setEditingOffset(false);
+                            }
                           }}
                         />
                       </form>
@@ -1826,6 +1894,7 @@ export default function MongolSubtitleOverlay({
       {/* Clickable & Searchable Transcript Drawer */}
       {transcriptOpen && (
         <div
+          ref={transcriptRef}
           className={`mn-sub-transcript${dockedAbove ? " mn-sub-transcript--docked" : ""}`}
           onClick={(e) => e.stopPropagation()}
           role="dialog"
