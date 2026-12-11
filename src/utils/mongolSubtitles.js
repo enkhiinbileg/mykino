@@ -2845,8 +2845,10 @@ export function computeNativeVttBottomLine(bottomOffset = 0) {
 
 /**
  * Generate dynamic `video::cue` + WebKit caption backdrop CSS so iOS/Safari native
- * fullscreen captions match the configured default/custom style (including removing
- * WebKit's default dark translucent rounded box when bgOpacity is 0).
+ * fullscreen captions match the configured default/custom style:
+ * - Removes WebKit's default dark translucent rounded box via `::-webkit-media-text-track-display-backdrop`
+ * - Uses pure multi-layer `text-shadow` on `video::cue` (NEVER `-webkit-text-stroke` or `paint-order`,
+ *   which trigger an iOS Safari WebKit bug that drops `text-shadow` and leaves naked white text!)
  */
 export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
   const color = normalizeSafeSubtitleColor(prefs?.color) || DEFAULT_SUBTITLE_PREFS.color;
@@ -2857,7 +2859,10 @@ export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
   const edgeStyle = ["shadow", "outline", "none"].includes(prefs?.edgeStyle)
     ? prefs.edgeStyle
     : DEFAULT_SUBTITLE_PREFS.edgeStyle;
-  const shadow = getSubtitleEdgeShadowCss(edgeStyle);
+  const shadow =
+    edgeStyle === "outline"
+      ? `-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, ${getSubtitleEdgeShadowCss("outline")}`
+      : getSubtitleEdgeShadowCss(edgeStyle);
   const sizePct =
     prefs?.fontSize === "sm"
       ? "88%"
@@ -2866,22 +2871,18 @@ export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
         : prefs?.fontSize === "xl"
           ? "134%"
           : "100%";
-  const strokeDecl =
-    edgeStyle === "outline"
-      ? " paint-order: stroke fill; -webkit-text-stroke: 0.14em rgba(0, 0, 0, 0.95);"
-      : " -webkit-text-stroke: 0px transparent;";
   const bgRgba = `rgba(6, 6, 10, ${opacity.toFixed(2)})`;
   const cueBgCss = isTransparent
-    ? `background: transparent !important; background-color: ${bgRgba} !important;`
-    : `background: transparent !important; background-color: transparent !important;`;
+    ? `background-color: ${bgRgba};`
+    : `background-color: transparent;`;
   const backdropCss = isTransparent
-    ? `background: transparent !important; background-color: ${bgRgba} !important; border-radius: 0 !important; padding: 0 !important; box-shadow: none !important;`
+    ? `background: transparent !important; background-color: ${bgRgba} !important;`
     : `background-color: ${bgRgba} !important; border-radius: 7px !important; padding: 0.14em 0.45em !important; border: 1px solid rgba(255, 255, 255, ${(opacity * 0.16).toFixed(2)}) !important;`;
 
   return [
-    `video::cue { color: ${color} !important; ${cueBgCss} font-family: ${fontCss} !important; font-weight: 600 !important; font-size: ${sizePct} !important; line-height: 1.35 !important; text-shadow: ${shadow} !important;${strokeDecl} }`,
+    `video::cue { color: ${color}; ${cueBgCss} font-family: ${fontCss}; font-weight: 600; font-size: ${sizePct}; text-shadow: ${shadow}; }`,
     `video::-webkit-media-text-track-display-backdrop { ${backdropCss} }`,
     `video::-webkit-media-text-track-display { background: transparent !important; background-color: transparent !important; }`,
-    `video::-webkit-media-text-track-container { background: transparent !important; overflow: visible !important; }`,
+    `video::-webkit-media-text-track-container { background: transparent !important; }`,
   ].join("\n");
 }

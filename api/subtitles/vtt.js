@@ -242,7 +242,7 @@ function buildWebVttStyleBlock(cueStyle = null) {
       ? "none"
       : edge === "shadow"
         ? "0 1px 3px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.84), 0 0 14px rgba(0, 0, 0, 0.5)"
-        : "0 1px 2px #000, 0 -1px 2px #000, 1px 0 2px #000, -1px 0 2px #000, 1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000, 0 3px 8px rgba(0, 0, 0, 0.85)";
+        : "-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 1px 2px #000, 0 -1px 2px #000, 1px 0 2px #000, -1px 0 2px #000, 1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000, 0 3px 8px rgba(0, 0, 0, 0.85)";
   const sizePct =
     cueStyle.fontSize === "sm"
       ? "88%"
@@ -253,7 +253,7 @@ function buildWebVttStyleBlock(cueStyle = null) {
           : "100%";
   const bgLines =
     opacity <= 0.02
-      ? ["  background: transparent;", "  background-color: rgba(6, 6, 10, 0.00);"]
+      ? ["  background-color: rgba(6, 6, 10, 0.00);"]
       : [`  background-color: rgba(6, 6, 10, ${opacity.toFixed(2)});`];
 
   return [

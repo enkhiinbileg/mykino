@@ -1070,12 +1070,15 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
 
   it("removes WebKit dark backdrop box, lifts mobile WebVTT bottom cues to line:84%, and syncs subtitle prefs to NativeHlsPlayer track", async () => {
     // 1. Default transparent Netflix/Cinema style clears WebKit ::-webkit-media-text-track-display-backdrop
+    //    and uses pure multi-layer text-shadow (no -webkit-text-stroke/paint-order which drops shadow on iOS Safari)
     const defaultCss = buildNativeCueStyleCss(DEFAULT_SUBTITLE_PREFS);
     expect(defaultCss).toContain("video::-webkit-media-text-track-display-backdrop");
     expect(defaultCss).toContain("background: transparent !important");
     expect(defaultCss).toContain("rgba(6, 6, 10, 0.00)");
-    expect(defaultCss).toContain("font-weight: 600 !important");
-    expect(defaultCss).toContain("-webkit-text-stroke: 0.14em");
+    expect(defaultCss).toContain("font-weight: 600");
+    expect(defaultCss).toContain("-1px -1px 0 #000");
+    expect(defaultCss).not.toContain("-webkit-text-stroke");
+    expect(defaultCss).not.toContain("paint-order");
     expect(defaultCss).toContain("Oswald");
 
     // Non-transparent user preset styles backdrop only (no double-boxing on ::cue)
@@ -1085,7 +1088,7 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
       edgeStyle: "shadow",
     });
     expect(boxCss).toContain("video::-webkit-media-text-track-display-backdrop { background-color: rgba(6, 6, 10, 0.72) !important");
-    expect(boxCss).toContain("video::cue { color: #ffffff !important; background: transparent !important; background-color: transparent !important;");
+    expect(boxCss).toContain("video::cue { color: #ffffff; background-color: transparent;");
 
     // 2. Bottom line calculation lifts cues above mobile home bar and respects bottomOffset slider
     expect(computeNativeVttBottomLine(0)).toBe(84);
@@ -1135,7 +1138,8 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
     );
     expect(resDefault.statusCode).toBe(200);
     expect(resDefault.body).toContain("STYLE\n::cue {");
-    expect(resDefault.body).toContain("background: transparent;");
+    expect(resDefault.body).toContain("background-color: rgba(6, 6, 10, 0.00);");
+    expect(resDefault.body).toContain("-1px -1px 0 #000");
     expect(resDefault.body).toContain("font-family: 'Oswald'");
     expect(resDefault.body).toContain("00:00:01.000 --> 00:00:04.000 line:8%");
     expect(resDefault.body).toContain("00:00:05.000 --> 00:00:08.000 line:84%");
