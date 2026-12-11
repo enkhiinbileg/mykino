@@ -18,12 +18,14 @@ import {
   polishSrtBlocksNetflixQc,
   findReplayCueIndex,
   SUBTITLE_STYLE_PRESETS,
+  DEFAULT_SUBTITLE_PREFS,
   loadSubtitlePrefs,
   saveSubtitlePrefs,
   computeSyncOffsetForCue,
   bakeSubtitleOffsetToSrt,
   loadEpisodeSyncOffset,
   saveEpisodeSyncOffset,
+  computeNativeVttBottomLine,
   buildNativeCueStyleCss,
 } from "../src/utils/mongolSubtitles.js";
 import MongolSubtitleOverlay from "../src/components/MongolSubtitleOverlay.jsx";
@@ -1058,6 +1060,133 @@ Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{\\an8}{\\b1}Дээд гарч
         await vi.advanceTimersByTimeAsync(3300);
       });
       expect(syncSpy.mock.calls.at(-1)?.[0]?.controlsVisible).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("removes WebKit dark backdrop box, lifts mobile WebVTT bottom cues to line:84%, and syncs subtitle prefs to NativeHlsPlayer track", async () => {
+    // 1. Default transparent Netflix/Cinema style clears WebKit ::-webkit-media-text-track-display-backdrop
+    const defaultCss = buildNativeCueStyleCss(DEFAULT_SUBTITLE_PREFS);
+    expect(defaultCss).toContain("video::-webkit-media-text-track-display-backdrop");
+    expect(defaultCss).toContain("background: transparent !important");
+    expect(defaultCss).toContain("rgba(6, 6, 10, 0.00)");
+    expect(defaultCss).toContain("font-weight: 600 !important");
+    expect(defaultCss).toContain("-webkit-text-stroke: 0.14em");
+    expect(defaultCss).toContain("Oswald");
+
+    // Non-transparent user preset styles backdrop only (no double-boxing on ::cue)
+    const boxCss = buildNativeCueStyleCss({
+      ...DEFAULT_SUBTITLE_PREFS,
+      bgOpacity: 72,
+      edgeStyle: "shadow",
+    });
+    expect(boxCss).toContain("video::-webkit-media-text-track-display-backdrop { background-color: rgba(6, 6, 10, 0.72) !important");
+    expect(boxCss).toContain("video::cue { color: #ffffff !important; background: transparent !important; background-color: transparent !important;");
+
+    // 2. Bottom line calculation lifts cues above mobile home bar and respects bottomOffset slider
+    expect(computeNativeVttBottomLine(0)).toBe(84);
+    expect(computeNativeVttBottomLine(12)).toBe(75);
+    expect(computeNativeVttBottomLine(22)).toBe(68);
+
+    // 3. /api/subtitles/vtt emits STYLE block matching default/custom style and line:84% on bottom cues while keeping line:8% on top cues
+    const mod = await import("../api/subtitles/vtt.js");
+    const handleSubtitleVtt =
+      mod.handleSubtitleVtt || mod.default?.handleSubtitleVtt;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            srt_content:
+              "1\n00:00:01,000 --> 00:00:04,000\n{\\an8}Дээд тайлбар\n\n2\n00:00:05,000 --> 00:00:08,000\nУ-уучлаарай. Шинэ цус ууж дасаагүй юм.\n",
+            srt_url: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    const makeRes = () => {
+      const headers = {};
+      return {
+        headers,
+        statusCode: 200,
+        body: "",
+        setHeader(k, v) {
+          headers[k.toLowerCase()] = v;
+        },
+        status(code) {
+          this.statusCode = code;
+          return this;
+        },
+        end(payload = "") {
+          this.body = payload;
+          return this;
+        },
+      };
+    };
+
+    const resDefault = makeRes();
+    await handleSubtitleVtt(
+      { method: "GET", url: "/api/subtitles/vtt?key=tv_1_s1e1", headers: {} },
+      resDefault,
+    );
+    expect(resDefault.statusCode).toBe(200);
+    expect(resDefault.body).toContain("STYLE\n::cue {");
+    expect(resDefault.body).toContain("background: transparent;");
+    expect(resDefault.body).toContain("font-family: 'Oswald'");
+    expect(resDefault.body).toContain("00:00:01.000 --> 00:00:04.000 line:8%");
+    expect(resDefault.body).toContain("00:00:05.000 --> 00:00:08.000 line:84%");
+
+    const resCustom = makeRes();
+    await handleSubtitleVtt(
+      {
+        method: "GET",
+        url: "/api/subtitles/vtt?key=tv_1_s1e1&line=76&color=ffd54f&bg=55&font=rounded&size=lg",
+        headers: {},
+      },
+      resCustom,
+    );
+    expect(resCustom.body).toContain("color: #ffd54f;");
+    expect(resCustom.body).toContain("background-color: rgba(6, 6, 10, 0.55);");
+    expect(resCustom.body).toContain("font-size: 116%;");
+    expect(resCustom.body).toContain("00:00:05.000 --> 00:00:08.000 line:76%");
+
+    // 4. NativeHlsPlayer mounts <track> with line=84 by default and updates live when saveSubtitlePrefs fires
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(NativeHlsPlayer, {
+            src: "https://cdn.uzverse.site/tv/1/ep1.mp4",
+            subKey: "tv_1_s1e1",
+            subEnabled: true,
+            playerWrapRef: { current: container },
+          }),
+        );
+      });
+      let track = container.querySelector("track");
+      expect(track?.getAttribute("src")).toContain("/api/subtitles/vtt?");
+      expect(track?.getAttribute("src")).toContain("line=84");
+      expect(track?.getAttribute("src")).not.toContain("bg=");
+
+      await act(async () => {
+        saveSubtitlePrefs({
+          ...DEFAULT_SUBTITLE_PREFS,
+          bottomOffset: 10,
+          color: "#ffd54f",
+          bgOpacity: 55,
+        });
+      });
+      track = container.querySelector("track");
+      expect(track?.getAttribute("src")).toContain("line=77");
+      expect(track?.getAttribute("src")).toContain("color=ffd54f");
+      expect(track?.getAttribute("src")).toContain("bg=55");
     } finally {
       await act(async () => {
         root.unmount();

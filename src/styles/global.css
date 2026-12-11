@@ -6493,9 +6493,32 @@ html[data-player-fullscreen="1"] body {
     .player-wrap--fullscreen .mn-sub-pill,
     .player-wrap:fullscreen .mn-sub-pill,
     .player-wrap:-webkit-full-screen .mn-sub-pill {
-        font-size: clamp(15px, 2.5vw, 22px);
         padding: 6px 14px;
         line-height: 1.4;
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--sm,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--sm,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--sm {
+        font-size: clamp(13px, 2.2vw, 18px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--md,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--md,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--md {
+        font-size: clamp(16px, 2.8vw, 23px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--lg,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--lg,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--lg {
+        font-size: clamp(19px, 3.4vw, 28px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--xl,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--xl,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--xl {
+        font-size: clamp(22px, 4vw, 34px);
     }
 
     .player-wrap--fullscreen .mn-pause-overlay,
@@ -9629,24 +9652,28 @@ html[data-player-fullscreen="1"] body {
         display: none;
     }
 
-    /* Portrait subtitles: crisp clearance above bottom controls, low cinema position when controls hide */
+    /* Portrait subtitles: crisp clearance above bottom controls, cinema height when controls hide */
     .mn-sub-container {
         left: 4%;
         right: 4%;
-        bottom: 64px;
+        bottom: 66px;
     }
 
     .mn-sub-container.mn-sub-container--controls-hidden {
-        bottom: 12px;
+        bottom: clamp(20px, 9%, 32px);
     }
 
     .mn-sub-pill {
-        font-size: clamp(12.5px, 3.4vw, 15.5px);
         line-height: 1.34;
         padding: 4px 10px;
         max-width: 96%;
         border-radius: 6px;
     }
+
+    .mn-sub-pill.mn-sub--sm { font-size: clamp(11px, 2.9vw, 13.5px); }
+    .mn-sub-pill.mn-sub--md { font-size: clamp(13px, 3.5vw, 16px); }
+    .mn-sub-pill.mn-sub--lg { font-size: clamp(15.5px, 4.2vw, 19px); }
+    .mn-sub-pill.mn-sub--xl { font-size: clamp(18px, 4.9vw, 23px); }
 
     /* Fullscreen on mobile: restore cinematic pause overlay, spacious subtitles & safe areas */
     .player-wrap--fullscreen .native-hls-controls,
@@ -9733,13 +9760,13 @@ html[data-player-fullscreen="1"] body {
     .player-wrap--fullscreen .mn-sub-container,
     .player-wrap:fullscreen .mn-sub-container,
     .player-wrap:-webkit-full-screen .mn-sub-container {
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
     }
 
     .player-wrap--fullscreen .mn-sub-container.mn-sub-container--controls-hidden,
     .player-wrap:fullscreen .mn-sub-container.mn-sub-container--controls-hidden,
     .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--controls-hidden {
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+        bottom: calc(env(safe-area-inset-bottom, 0px) + max(40px, 11dvh));
     }
 
     /* Compact Autoplay Next Overlay on Portrait Mobile Player */
@@ -10310,14 +10337,44 @@ html[data-player-fullscreen="1"] body {
 
     .player-wrap--fullscreen .mn-sub-container,
     .player-wrap:fullscreen .mn-sub-container,
-    .player-wrap:-webkit-full-screen .mn-sub-container {
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 70px);
+    .player-wrap:-webkit-full-screen .mn-sub-container,
+    .player-wrap--fullscreen .mn-sub-container.mn-sub-container--native,
+    .player-wrap:fullscreen .mn-sub-container.mn-sub-container--native,
+    .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--native {
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 82px);
     }
 
     .player-wrap--fullscreen .mn-sub-container.mn-sub-container--controls-hidden,
     .player-wrap:fullscreen .mn-sub-container.mn-sub-container--controls-hidden,
-    .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--controls-hidden {
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+    .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--controls-hidden,
+    .player-wrap--fullscreen .mn-sub-container.mn-sub-container--native.mn-sub-container--controls-hidden,
+    .player-wrap:fullscreen .mn-sub-container.mn-sub-container--native.mn-sub-container--controls-hidden,
+    .player-wrap:-webkit-full-screen .mn-sub-container.mn-sub-container--native.mn-sub-container--controls-hidden {
+        bottom: calc(env(safe-area-inset-bottom, 0px) + max(42px, 11dvh));
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--sm,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--sm,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--sm {
+        font-size: clamp(13px, 3.8dvh, 17px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--md,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--md,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--md {
+        font-size: clamp(16px, 4.8dvh, 22px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--lg,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--lg,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--lg {
+        font-size: clamp(19px, 5.8dvh, 27px);
+    }
+
+    .player-wrap--fullscreen .mn-sub-pill.mn-sub--xl,
+    .player-wrap:fullscreen .mn-sub-pill.mn-sub--xl,
+    .player-wrap:-webkit-full-screen .mn-sub-pill.mn-sub--xl {
+        font-size: clamp(22px, 6.8dvh, 32px);
     }
 }
 
@@ -10399,11 +10456,11 @@ html[data-player-fullscreen="1"] .kat-mobile-bottom-nav {
     }
 
     html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-container {
-        bottom: 66px;
+        bottom: 82px;
     }
 
     html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-container.mn-sub-container--controls-hidden {
-        bottom: 16px;
+        bottom: max(42px, 11vw);
     }
 
     html[data-player-fullscreen="1"][data-player-rotated="1"] .player-wrap--fullscreen .mn-sub-top-container {
@@ -14312,6 +14369,18 @@ body.compact-mode .card-poster-bottom .card-type-label {
     }
 }
 
+/* Baseline transparent WebKit native caption backdrop (matches Cinema Netflix default; overridden by dynamic <style data-mn-native-cue="1"> when user adds opacity) */
+video::-webkit-media-text-track-display-backdrop {
+    background: transparent;
+    background-color: transparent;
+}
+
+video::-webkit-media-text-track-display,
+video::-webkit-media-text-track-container {
+    background: transparent;
+    background-color: transparent;
+}
+
 .mn-sub-container {
     padding-bottom: calc(var(--mn-sub-lift, 0%) * 0.55);
     transition: bottom 0.22s ease, padding-bottom 0.16s ease;
@@ -15536,20 +15605,24 @@ body.compact-mode .card-poster-bottom .card-type-label {
         font-size: 13.5px;
     }
 
-    /* Portrait subtitles: tucked cleanly right above the thin scrub bar, BELOW center Play */
+    /* Portrait subtitles: clear of scrub bar, lifted comfortably above bottom edge when controls hide */
     .mn-sub-container {
-        bottom: 46px;
+        bottom: 58px;
     }
 
     .mn-sub-container.mn-sub-container--controls-hidden {
-        bottom: 10px;
+        bottom: clamp(20px, 9%, 30px);
     }
 
     .mn-sub-pill {
-        font-size: clamp(12px, 3.3vw, 14.5px);
         line-height: 1.32;
         padding: 3px 9px;
     }
+
+    .mn-sub-pill.mn-sub--sm { font-size: clamp(11px, 2.9vw, 13px); }
+    .mn-sub-pill.mn-sub--md { font-size: clamp(13px, 3.5vw, 15.5px); }
+    .mn-sub-pill.mn-sub--lg { font-size: clamp(15.5px, 4.2vw, 18.5px); }
+    .mn-sub-pill.mn-sub--xl { font-size: clamp(18px, 4.9vw, 22px); }
 
     /* Ultra-compact collapsed top-right pill: ONLY [CC] + [⚙] (ZERO title overlap!) */
     .mn-sub-toolbar:not(.expanded) {

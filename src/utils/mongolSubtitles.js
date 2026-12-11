@@ -2744,6 +2744,13 @@ export function saveSubtitlePrefs(prefs) {
     "subBgStyle",
     clean.bgOpacity <= 5 ? "transparent" : clean.bgOpacity >= 90 ? "solid" : "dark",
   );
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("streambert:subtitle-prefs-changed", { detail: clean }),
+      );
+    } catch {}
+  }
   return clean;
 }
 
@@ -2825,16 +2832,32 @@ export function getSubtitleEdgeShadowCss(edgeStyle = "shadow") {
   return "0 1px 3px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.84), 0 0 14px rgba(0, 0, 0, 0.5)";
 }
 
+export const DEFAULT_NATIVE_VTT_BOTTOM_LINE = 84;
+
 /**
- * Generate dynamic `video::cue` CSS so iOS/Safari native fullscreen captions
- * mirror the user's chosen color, opacity, font family, and shadow!
+ * Compute WebVTT `line:<pct>%` for native iOS/Safari fullscreen bottom cues so
+ * captions sit comfortably above the bottom edge/home indicator instead of 100%.
+ */
+export function computeNativeVttBottomLine(bottomOffset = 0) {
+  const offset = Math.max(0, Math.min(22, Number(bottomOffset) || 0));
+  return Math.max(64, Math.min(86, Math.round(DEFAULT_NATIVE_VTT_BOTTOM_LINE - offset * 0.75)));
+}
+
+/**
+ * Generate dynamic `video::cue` + WebKit caption backdrop CSS so iOS/Safari native
+ * fullscreen captions match the configured default/custom style (including removing
+ * WebKit's default dark translucent rounded box when bgOpacity is 0).
  */
 export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
   const color = normalizeSafeSubtitleColor(prefs?.color) || DEFAULT_SUBTITLE_PREFS.color;
   const opacity =
     Math.max(0, Math.min(100, Number(prefs?.bgOpacity ?? DEFAULT_SUBTITLE_PREFS.bgOpacity))) / 100;
+  const isTransparent = opacity <= 0.02;
   const fontCss = getSubtitleFontCss(prefs?.fontFamily || DEFAULT_SUBTITLE_PREFS.fontFamily);
-  const shadow = getSubtitleEdgeShadowCss(prefs?.edgeStyle || DEFAULT_SUBTITLE_PREFS.edgeStyle);
+  const edgeStyle = ["shadow", "outline", "none"].includes(prefs?.edgeStyle)
+    ? prefs.edgeStyle
+    : DEFAULT_SUBTITLE_PREFS.edgeStyle;
+  const shadow = getSubtitleEdgeShadowCss(edgeStyle);
   const sizePct =
     prefs?.fontSize === "sm"
       ? "88%"
@@ -2843,5 +2866,22 @@ export function buildNativeCueStyleCss(prefs = DEFAULT_SUBTITLE_PREFS) {
         : prefs?.fontSize === "xl"
           ? "134%"
           : "100%";
-  return `video::cue { color: ${color}; background-color: rgba(6, 6, 10, ${opacity.toFixed(2)}); font-family: ${fontCss}; font-size: ${sizePct}; text-shadow: ${shadow}; }`;
+  const strokeDecl =
+    edgeStyle === "outline"
+      ? " paint-order: stroke fill; -webkit-text-stroke: 0.14em rgba(0, 0, 0, 0.95);"
+      : " -webkit-text-stroke: 0px transparent;";
+  const bgRgba = `rgba(6, 6, 10, ${opacity.toFixed(2)})`;
+  const cueBgCss = isTransparent
+    ? `background: transparent !important; background-color: ${bgRgba} !important;`
+    : `background: transparent !important; background-color: transparent !important;`;
+  const backdropCss = isTransparent
+    ? `background: transparent !important; background-color: ${bgRgba} !important; border-radius: 0 !important; padding: 0 !important; box-shadow: none !important;`
+    : `background-color: ${bgRgba} !important; border-radius: 7px !important; padding: 0.14em 0.45em !important; border: 1px solid rgba(255, 255, 255, ${(opacity * 0.16).toFixed(2)}) !important;`;
+
+  return [
+    `video::cue { color: ${color} !important; ${cueBgCss} font-family: ${fontCss} !important; font-weight: 600 !important; font-size: ${sizePct} !important; line-height: 1.35 !important; text-shadow: ${shadow} !important;${strokeDecl} }`,
+    `video::-webkit-media-text-track-display-backdrop { ${backdropCss} }`,
+    `video::-webkit-media-text-track-display { background: transparent !important; background-color: transparent !important; }`,
+    `video::-webkit-media-text-track-container { background: transparent !important; overflow: visible !important; }`,
+  ].join("\n");
 }

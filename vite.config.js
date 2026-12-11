@@ -28,7 +28,7 @@ const {
 } = requireCjs("./api/_shared/support.js");
 
 function srtToVtt(srtText) {
-  return convertSrtToWebVtt(srtText);
+  return convertSrtToWebVtt(srtText, { bottomLine: 84 });
 }
 
 function extractFirstSrtFromZipBuffer(buf) {

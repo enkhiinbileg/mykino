@@ -4,6 +4,9 @@ import {
   getMongolSubtitleEntry,
   loadMongolSubtitleCues,
   getActiveSubtitleCues,
+  DEFAULT_SUBTITLE_PREFS,
+  loadSubtitlePrefs,
+  computeNativeVttBottomLine,
 } from "../utils/mongolSubtitles";
 import { storage } from "../utils/storage";
 import {
@@ -132,6 +135,13 @@ export default function NativeHlsPlayer({
   const [subVersion, setSubVersion] = useState(
     () => (subKey ? getMongolSubtitleEntry(subKey)?.updatedAt || 0 : 0),
   );
+  const [subPrefs, setSubPrefs] = useState(() => loadSubtitlePrefs());
+  const nativeBottomLine = useMemo(
+    () => computeNativeVttBottomLine(subPrefs?.bottomOffset),
+    [subPrefs?.bottomOffset],
+  );
+  const nativeBottomLineRef = useRef(nativeBottomLine);
+  nativeBottomLineRef.current = nativeBottomLine;
 
   useEffect(() => {
     const syncVer = () => {
@@ -146,10 +156,56 @@ export default function NativeHlsPlayer({
     return undefined;
   }, [subKey]);
 
-  const nativeVttUrl =
-    subKey && subEnabled
-      ? `/api/subtitles/vtt?key=${encodeURIComponent(subKey)}${subVersion ? `&v=${subVersion}` : ""}`
-      : "";
+  useEffect(() => {
+    const syncPrefs = (evt) => {
+      const next = evt?.detail && typeof evt.detail === "object" ? evt.detail : loadSubtitlePrefs();
+      setSubPrefs(next);
+    };
+    syncPrefs();
+    if (typeof window !== "undefined") {
+      window.addEventListener("streambert:subtitle-prefs-changed", syncPrefs);
+      window.addEventListener("storage", syncPrefs);
+      return () => {
+        window.removeEventListener("streambert:subtitle-prefs-changed", syncPrefs);
+        window.removeEventListener("storage", syncPrefs);
+      };
+    }
+    return undefined;
+  }, []);
+
+  const nativeVttUrl = useMemo(() => {
+    if (!subKey || !subEnabled) return "";
+    const params = new URLSearchParams();
+    params.set("key", subKey);
+    if (subVersion) params.set("v", String(subVersion));
+    params.set("line", String(nativeBottomLine));
+    if (subPrefs?.bgOpacity && Number(subPrefs.bgOpacity) > 0) {
+      params.set("bg", String(Math.round(Number(subPrefs.bgOpacity))));
+    }
+    if (subPrefs?.color && subPrefs.color.toLowerCase() !== DEFAULT_SUBTITLE_PREFS.color) {
+      params.set("color", subPrefs.color.replace(/^#/, ""));
+    }
+    if (subPrefs?.fontFamily && subPrefs.fontFamily !== DEFAULT_SUBTITLE_PREFS.fontFamily) {
+      params.set("font", subPrefs.fontFamily);
+    }
+    if (subPrefs?.edgeStyle && subPrefs.edgeStyle !== DEFAULT_SUBTITLE_PREFS.edgeStyle) {
+      params.set("edge", subPrefs.edgeStyle);
+    }
+    if (subPrefs?.fontSize && subPrefs.fontSize !== DEFAULT_SUBTITLE_PREFS.fontSize) {
+      params.set("size", subPrefs.fontSize);
+    }
+    return `/api/subtitles/vtt?${params.toString()}`;
+  }, [
+    subKey,
+    subEnabled,
+    subVersion,
+    nativeBottomLine,
+    subPrefs?.bgOpacity,
+    subPrefs?.color,
+    subPrefs?.fontFamily,
+    subPrefs?.edgeStyle,
+    subPrefs?.fontSize,
+  ]);
 
   const [paused, setPaused] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -266,6 +322,23 @@ export default function NativeHlsPlayer({
               ? "showing"
               : "hidden";
           if (t.mode !== desired) t.mode = desired;
+          // Ensure bottom cues stay comfortably lifted above mobile home indicator
+          const cueList = t.cues;
+          if (cueList && cueList.length > 0) {
+            const targetLine = nativeBottomLineRef.current;
+            for (let j = 0; j < cueList.length; j++) {
+              const cue = cueList[j];
+              if (!cue) continue;
+              const isTopCue =
+                typeof cue.line === "number" && cue.line >= 0 && cue.line <= 25;
+              if (!isTopCue) {
+                try {
+                  cue.snapToLines = false;
+                  cue.line = targetLine;
+                } catch {}
+              }
+            }
+          }
         } else if (suppressNativeSubtitlesRef.current && t.mode !== "disabled") {
           t.mode = "disabled";
         }
@@ -930,7 +1003,7 @@ export default function NativeHlsPlayer({
       >
         {nativeVttUrl && (
           <track
-            key={`${subKey}_${subVersion}`}
+            key={nativeVttUrl}
             ref={mnTrackRef}
             kind="subtitles"
             srcLang="mn"

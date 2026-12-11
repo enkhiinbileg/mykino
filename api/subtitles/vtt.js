@@ -195,9 +195,78 @@ function splitVttSpeakerTurns(rawText = "") {
   return turns;
 }
 
+const VTT_DEFAULT_BOTTOM_LINE = 84;
+const VTT_FONT_STACKS = {
+  display: "'Oswald', 'Inter', 'Noto Sans', sans-serif",
+  sans: "'Inter', 'Noto Sans', system-ui, sans-serif",
+  rounded: "'Nunito', 'SF Pro Rounded', ui-rounded, 'Noto Sans', system-ui, sans-serif",
+  serif: "Georgia, 'Noto Serif', 'Times New Roman', serif",
+};
+
 function withVttTopPosition(timeLine) {
   if (/\bline:/i.test(timeLine)) return timeLine;
   return `${timeLine.trim()} line:8%`;
+}
+
+function withVttBottomPosition(timeLine, bottomLinePct) {
+  if (bottomLinePct == null || !Number.isFinite(Number(bottomLinePct))) {
+    return timeLine;
+  }
+  if (/\bline:/i.test(timeLine)) return timeLine;
+  const pct = Math.max(60, Math.min(90, Math.round(Number(bottomLinePct))));
+  return `${timeLine.trim()} line:${pct}%`;
+}
+
+function buildWebVttStyleBlock(cueStyle = null) {
+  if (!cueStyle || typeof cueStyle !== "object") return "";
+  const rawColor = String(cueStyle.color || "#ffffff").trim();
+  const normalizedColor = /^#?[0-9a-f]{6}$/i.test(rawColor)
+    ? rawColor.startsWith("#")
+      ? rawColor.toLowerCase()
+      : `#${rawColor.toLowerCase()}`
+    : "#ffffff";
+  const bgPct = Math.max(0, Math.min(100, Number(cueStyle.bgOpacity ?? 0) || 0));
+  const opacity = bgPct / 100;
+  const fontId = Object.prototype.hasOwnProperty.call(
+    VTT_FONT_STACKS,
+    String(cueStyle.fontFamily || "display"),
+  )
+    ? String(cueStyle.fontFamily || "display")
+    : "display";
+  const fontCss = VTT_FONT_STACKS[fontId];
+  const edge = ["outline", "shadow", "none"].includes(cueStyle.edgeStyle)
+    ? cueStyle.edgeStyle
+    : "outline";
+  const shadowCss =
+    edge === "none"
+      ? "none"
+      : edge === "shadow"
+        ? "0 1px 3px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.84), 0 0 14px rgba(0, 0, 0, 0.5)"
+        : "0 1px 2px #000, 0 -1px 2px #000, 1px 0 2px #000, -1px 0 2px #000, 1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000, 0 3px 8px rgba(0, 0, 0, 0.85)";
+  const sizePct =
+    cueStyle.fontSize === "sm"
+      ? "88%"
+      : cueStyle.fontSize === "lg"
+        ? "116%"
+        : cueStyle.fontSize === "xl"
+          ? "134%"
+          : "100%";
+  const bgLines =
+    opacity <= 0.02
+      ? ["  background: transparent;", "  background-color: rgba(6, 6, 10, 0.00);"]
+      : [`  background-color: rgba(6, 6, 10, ${opacity.toFixed(2)});`];
+
+  return [
+    "STYLE",
+    "::cue {",
+    `  color: ${normalizedColor};`,
+    ...bgLines,
+    `  font-family: ${fontCss};`,
+    "  font-weight: 600;",
+    `  font-size: ${sizePct};`,
+    `  text-shadow: ${shadowCss};`,
+    "}",
+  ].join("\n");
 }
 
 function normalizeVttDialogueText(rawText = "") {
@@ -342,7 +411,12 @@ function computeVttStretchedLeadIns(parsedBlocks = []) {
   return recs;
 }
 
-function convertSrtToWebVtt(rawText = "") {
+function convertSrtToWebVtt(rawText = "", options = {}) {
+  const bottomLine =
+    options && options.bottomLine != null && Number.isFinite(Number(options.bottomLine))
+      ? Math.max(60, Math.min(90, Math.round(Number(options.bottomLine))))
+      : null;
+  const styleBlock = buildWebVttStyleBlock(options?.cueStyle || null);
   const sourceText = isAssText(rawText)
     ? convertAssToSrtServer(rawText)
     : rawText;
@@ -429,10 +503,11 @@ function convertSrtToWebVtt(rawText = "") {
       const topText = firstBelongsTop ? firstText : secondText;
       const bottomText = firstBelongsTop ? secondText : firstText;
       const topCue = `${withVttTopPosition(timeLine)}\n${topText}`;
+      const bottomTimeLine = withVttBottomPosition(timeLine, bottomLine);
       const bottomCue =
         prefixLines.length > 0
-          ? `${prefixLines.join("\n")}\n${timeLine}\n${bottomText}`
-          : `${timeLine}\n${bottomText}`;
+          ? `${prefixLines.join("\n")}\n${bottomTimeLine}\n${bottomText}`
+          : `${bottomTimeLine}\n${bottomText}`;
       outBlocks.push(bottomCue, topCue);
       activeBottom = {
         outIndex: outBlocks.length - 2,
@@ -478,7 +553,9 @@ function convertSrtToWebVtt(rawText = "") {
       }
     }
 
-    const finalTimeLine = placeOnTop ? withVttTopPosition(timeLine) : timeLine;
+    const finalTimeLine = placeOnTop
+      ? withVttTopPosition(timeLine)
+      : withVttBottomPosition(timeLine, bottomLine);
     const header =
       prefixLines.length > 0
         ? `${prefixLines.join("\n")}\n${finalTimeLine}`
@@ -500,6 +577,9 @@ function convertSrtToWebVtt(rawText = "") {
 
   if (/^WEBVTT\b/i.test(formatted)) {
     return `${formatted}\n`;
+  }
+  if (styleBlock) {
+    return `WEBVTT\n\n${styleBlock}\n\n${formatted}\n`;
   }
   return `WEBVTT\n\n${formatted}\n`;
 }
@@ -564,7 +644,22 @@ async function handleSubtitleVtt(req, res, envSource = process.env) {
     const hasVersionParam = Boolean(
       req.query?.v || parsedUrl.searchParams.get("v"),
     );
-    const vtt = convertSrtToWebVtt(rawSrt);
+    const rawLine = req.query?.line ?? parsedUrl.searchParams.get("line");
+    const parsedLine =
+      rawLine !== null && rawLine !== undefined && String(rawLine).trim() !== ""
+        ? Number(rawLine)
+        : VTT_DEFAULT_BOTTOM_LINE;
+    const bottomLine = Number.isFinite(parsedLine)
+      ? Math.max(60, Math.min(90, Math.round(parsedLine)))
+      : VTT_DEFAULT_BOTTOM_LINE;
+    const cueStyle = {
+      color: req.query?.color ?? parsedUrl.searchParams.get("color") ?? "#ffffff",
+      bgOpacity: req.query?.bg ?? parsedUrl.searchParams.get("bg") ?? 0,
+      fontFamily: req.query?.font ?? parsedUrl.searchParams.get("font") ?? "display",
+      edgeStyle: req.query?.edge ?? parsedUrl.searchParams.get("edge") ?? "outline",
+      fontSize: req.query?.size ?? parsedUrl.searchParams.get("size") ?? "md",
+    };
+    const vtt = convertSrtToWebVtt(rawSrt, { bottomLine, cueStyle });
     const etag = `W/"${crypto.createHash("sha1").update(vtt).digest("hex").slice(0, 16)}"`;
     res.setHeader("Content-Type", "text/vtt; charset=utf-8");
     res.setHeader("ETag", etag);
