@@ -13,9 +13,14 @@ import {
   formatRatingFilterLabel,
   RATING_FILTER_OPTIONS,
   getItemHentaiGenres,
+  getItemAdultMovieGenres,
+  getItemKinoGenres,
   isHentaiOnlyMode,
   isAnimeCatalogItem,
+  isAdultMovieCatalogItem,
+  isAdminMovieCatalogItem,
   canCurrentUserAccessAnime,
+  canCurrentUserAccessAdminMovies,
 } from "../utils/adminCatalog";
 import { hasMongolSubtitle } from "../utils/mongolSubtitles";
 import {
@@ -34,7 +39,10 @@ export function buildHybridSearchResults(
   catalog = null,
   yearFilter = "all",
   ratingFilter = "all",
-  { allowAnime = canCurrentUserAccessAnime() } = {},
+  {
+    allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
+  } = {},
 ) {
   const q = String(query || "").trim().toLowerCase();
   const hasYearFilter = Boolean(yearFilter && yearFilter !== "all");
@@ -42,11 +50,14 @@ export function buildHybridSearchResults(
   if (!q && !hasYearFilter && !hasRatingFilter) return [];
   const adminList = getPublicAdminCatalog(
     Array.isArray(catalog) ? catalog : null,
-    { allowAnime },
+    { allowAnime, allowAdminMovies },
   );
   if (adminList.length === 0) return [];
 
-  const adminMap = buildAdminCatalogMap(adminList, { allowAnime });
+  const adminMap = buildAdminCatalogMap(adminList, {
+    allowAnime,
+    allowAdminMovies,
+  });
 
   const localMatches = q
     ? adminList.filter((item) => {
@@ -61,11 +72,37 @@ export function buildHybridSearchResults(
         );
         const genreTokens = isAnimeCatalogItem(item)
           ? ["анимэ", "anime"]
-          : getItemHentaiGenres(item).flatMap((g) => [
-              g.label,
-              g.shortLabel,
-              ...(g.keywords || []),
-            ]);
+          : isAdminMovieCatalogItem(item)
+            ? [
+                "кино",
+                "цуврал",
+                "драма",
+                "movie",
+                "series",
+                ...getItemKinoGenres(item).flatMap((g) => [
+                  g.label,
+                  g.shortLabel,
+                  ...(g.keywords || []),
+                ]),
+              ]
+            : isAdultMovieCatalogItem(item)
+              ? [
+                  "18+ кино",
+                  "насанд хүрэгчдийн",
+                  "насанд хүрэгчдийн кино",
+                  "adult",
+                  "18+",
+                  ...getItemAdultMovieGenres(item).flatMap((g) => [
+                    g.label,
+                    g.shortLabel,
+                    ...(g.keywords || []),
+                  ]),
+                ]
+              : getItemHentaiGenres(item).flatMap((g) => [
+                  g.label,
+                  g.shortLabel,
+                  ...(g.keywords || []),
+                ]);
         const fields = [
           item.customTitle,
           cached?.title,
@@ -170,10 +207,12 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
     window.addEventListener("streambert:admin-catalog-changed", sync);
     window.addEventListener("streambert:hentai-categories-changed", sync);
     window.addEventListener("streambert:anime-access-changed", sync);
+    window.addEventListener("streambert:admin-access-changed", sync);
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", sync);
       window.removeEventListener("streambert:hentai-categories-changed", sync);
       window.removeEventListener("streambert:anime-access-changed", sync);
+      window.removeEventListener("streambert:admin-access-changed", sync);
     };
   }, []);
 
@@ -512,16 +551,33 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                           color: "#a5b4fc",
                           borderColor: "rgba(99, 102, 241, 0.45)",
                         }
-                      : undefined
+                      : isAdminMovieCatalogItem(r)
+                        ? {
+                            background: "rgba(20, 184, 166, 0.2)",
+                            color: "#5eead4",
+                            borderColor: "rgba(45, 212, 191, 0.48)",
+                          }
+                        : isAdultMovieCatalogItem(r)
+                          ? {
+                              background: "rgba(244, 63, 94, 0.2)",
+                              color: "#fda4af",
+                              borderColor: "rgba(244, 63, 94, 0.48)",
+                            }
+                          : undefined
                   }
                 >
                   {isAnimeCatalogItem(r)
                     ? "Анимэ"
-                    : hentaiOnly
-                      ? getItemHentaiGenres(r)[0]?.shortLabel || "Хентай"
-                      : r.media_type === "tv"
-                        ? "Цуврал"
-                        : "Кино"}
+                    : isAdminMovieCatalogItem(r)
+                      ? getItemKinoGenres(r)[0]?.shortLabel ||
+                        (r.media_type === "tv" ? "Цуврал" : "Кино")
+                      : isAdultMovieCatalogItem(r)
+                        ? getItemAdultMovieGenres(r)[0]?.shortLabel || "18+ Кино"
+                        : hentaiOnly
+                          ? getItemHentaiGenres(r)[0]?.shortLabel || "Хентай"
+                          : r.media_type === "tv"
+                            ? "Цуврал"
+                            : "Кино"}
                 </span>
               </div>
             ))}

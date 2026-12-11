@@ -74,8 +74,13 @@ import {
   getCatalogItemKey,
   isHentaiOnlyMode,
   isAnimeCatalogItem,
+  isAdultMovieCategoryId,
+  isKinoCategoryId,
+  isAdminMovieCatalogItem,
   normalizeSiteCategory,
   getHentaiGenreById,
+  getAdultMovieGenreById,
+  getKinoGenreById,
 } from "./utils/adminCatalog";
 
 // Lazy-loaded pages: each chunk is only downloaded when the user first visits
@@ -102,6 +107,7 @@ function AppShell() {
     clearPasswordRecovery,
     refreshProfile,
   } = useAuth();
+  const canAccessAdminMovies = Boolean(user && isAdmin);
   const initialRoute = useMemo(() => getCurrentRouteFromLocation(), []);
   // apiKey loaded async from secure storage (OS keychain) or default web key
   const [apiKey, setApiKey] = useState(() => getApiKey());
@@ -188,8 +194,12 @@ function AppShell() {
   }, []);
 
   const adminCatalogMap = useMemo(
-    () => buildAdminCatalogMap(adminCatalog, { allowAnime: canAccessAnime }),
-    [adminCatalog, canAccessAnime],
+    () =>
+      buildAdminCatalogMap(adminCatalog, {
+        allowAnime: canAccessAnime,
+        allowAdminMovies: canAccessAdminMovies,
+      }),
+    [adminCatalog, canAccessAnime, canAccessAdminMovies],
   );
 
   const allAdminCatalogMap = useMemo(
@@ -236,9 +246,12 @@ function AppShell() {
     }
   }, [authLoading, isAdmin, canAccessAnime, user?.id]);
 
-  // Guard /category/anime on cold load & revoke/sign-out so unauthorized users never see it
+  // Guard /category/anime and Admin-only /category/kino* on cold load & revoke/sign-out
   const initialAnimeRouteHydratedRef = useRef(
     initialRoute.category !== "anime",
+  );
+  const initialKinoRouteHydratedRef = useRef(
+    !isKinoCategoryId(initialRoute.category),
   );
   useEffect(() => {
     if (authLoading) return;
@@ -249,7 +262,22 @@ function AppShell() {
         return;
       }
     }
+    if (!initialKinoRouteHydratedRef.current) {
+      initialKinoRouteHydratedRef.current = true;
+      if (canAccessAdminMovies) {
+        setActiveCategory(
+          normalizeSiteCategory(initialRoute.category, {
+            allowAnime: canAccessAnime,
+            allowAdminMovies: true,
+          }),
+        );
+        return;
+      }
+    }
     if (!canAccessAnime && activeCategory === "anime") {
+      setActiveCategory("all");
+    }
+    if (!canAccessAdminMovies && isKinoCategoryId(activeCategory)) {
       setActiveCategory("all");
     }
     if (
@@ -262,7 +290,25 @@ function AppShell() {
       setSelected(null);
       setPage("home");
     }
-  }, [authLoading, canAccessAnime, isAdmin, activeCategory, page, selected]);
+    if (
+      !canAccessAdminMovies &&
+      (page === "movie" || page === "tv") &&
+      selected &&
+      isAdminMovieCatalogItem(selected)
+    ) {
+      setSelected(null);
+      setPage("home");
+    }
+  }, [
+    authLoading,
+    canAccessAnime,
+    canAccessAdminMovies,
+    isAdmin,
+    activeCategory,
+    initialRoute.category,
+    page,
+    selected,
+  ]);
 
   // ── Player accent + subtitle lang ─────────────────────────────────────────
   // Computed once here and passed as a prop to MoviePage / TVPage so neither
@@ -898,6 +944,7 @@ function AppShell() {
     fetchMediaItemForRoute(initialRoute, apiKey, {
       allowHidden: isAdmin,
       allowAnime: canAccessAnime,
+      allowAdminMovies: canAccessAdminMovies,
     })
       .then((item) => {
         if (cancelled) return;
@@ -914,7 +961,15 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [apiKeyLoaded, authLoading, apiKey, initialRoute, isAdmin, canAccessAnime]);
+  }, [
+    apiKeyLoaded,
+    authLoading,
+    apiKey,
+    initialRoute,
+    isAdmin,
+    canAccessAnime,
+    canAccessAdminMovies,
+  ]);
 
   useEffect(() => {
     const onPopOrHash = async () => {
@@ -925,6 +980,7 @@ function AppShell() {
         const item = await fetchMediaItemForRoute(route, apiKey, {
           allowHidden: isAdmin,
           allowAnime: canAccessAnime,
+          allowAdminMovies: canAccessAdminMovies,
         });
         if (item) {
           setSelected(item);
@@ -939,7 +995,10 @@ function AppShell() {
       setPage(route.page || "home");
       if (route.category) {
         setActiveCategory(
-          normalizeSiteCategory(route.category, { allowAnime: canAccessAnime }),
+          normalizeSiteCategory(route.category, {
+            allowAnime: canAccessAnime,
+            allowAdminMovies: canAccessAdminMovies,
+          }),
         );
       }
     };
@@ -949,11 +1008,17 @@ function AppShell() {
       window.removeEventListener("popstate", onPopOrHash);
       window.removeEventListener("hashchange", onPopOrHash);
     };
-  }, [apiKey, isAdmin, canAccessAnime]);
+  }, [apiKey, isAdmin, canAccessAnime, canAccessAdminMovies]);
 
   useEffect(() => {
     if (!apiKeyLoaded || !routeHydratedRef.current) return;
-    if (authLoading && initialRoute.category === "anime") return;
+    if (
+      authLoading &&
+      (initialRoute.category === "anime" ||
+        isKinoCategoryId(initialRoute.category))
+    ) {
+      return;
+    }
     const hentaiOnly = isHentaiOnlyMode();
     const itemTitle = selected?.customTitle || selected?.title || selected?.name;
     if ((page === "movie" || page === "tv") && itemTitle) {
@@ -968,6 +1033,16 @@ function AppShell() {
       document.title = "Сошиал — UZVERSE";
     } else if (activeCategory === "anime" && canAccessAnime) {
       document.title = "Анимэ — UZVERSE";
+    } else if (isKinoCategoryId(activeCategory) && canAccessAdminMovies) {
+      const kinoGenreObj = getKinoGenreById(activeCategory);
+      document.title = kinoGenreObj
+        ? `${kinoGenreObj.label} — UZVERSE Кино (Админ)`
+        : "Кино (Админ) — UZVERSE";
+    } else if (isAdultMovieCategoryId(activeCategory)) {
+      const adultGenreObj = getAdultMovieGenreById(activeCategory);
+      document.title = adultGenreObj
+        ? `${adultGenreObj.label} — UZVERSE 18+ Кино`
+        : "18+ Кино — UZVERSE";
     } else if (hentaiOnly) {
       const genreObj = getHentaiGenreById(activeCategory);
       document.title = genreObj
@@ -1000,6 +1075,7 @@ function AppShell() {
     authLoading,
     initialRoute.category,
     canAccessAnime,
+    canAccessAdminMovies,
     page,
     activeCategory,
     selected,
@@ -1327,24 +1403,27 @@ function AppShell() {
     () =>
       filterItemsToAdminCatalog(history, adminCatalogMap, {
         allowAnime: canAccessAnime,
+        allowAdminMovies: canAccessAdminMovies,
       }),
-    [history, adminCatalogMap, canAccessAnime],
+    [history, adminCatalogMap, canAccessAnime, canAccessAdminMovies],
   );
 
   const visibleInProgress = useMemo(
     () =>
       filterItemsToAdminCatalog(inProgress, adminCatalogMap, {
         allowAnime: canAccessAnime,
+        allowAdminMovies: canAccessAdminMovies,
       }),
-    [inProgress, adminCatalogMap, canAccessAnime],
+    [inProgress, adminCatalogMap, canAccessAnime, canAccessAdminMovies],
   );
 
   const visibleSavedList = useMemo(
     () =>
       filterItemsToAdminCatalog(savedList, adminCatalogMap, {
         allowAnime: canAccessAnime,
+        allowAdminMovies: canAccessAdminMovies,
       }),
-    [savedList, adminCatalogMap, canAccessAnime],
+    [savedList, adminCatalogMap, canAccessAnime, canAccessAdminMovies],
   );
 
   const handleReorderSaved = useCallback((newOrder) => {
@@ -1376,6 +1455,7 @@ function AppShell() {
         const mediaItem = await fetchMediaItemForRoute(route, apiKey, {
           allowHidden: isAdmin,
           allowAnime: canAccessAnime,
+          allowAdminMovies: canAccessAdminMovies,
         });
         if (mediaItem) {
           navigate(route.page, {
@@ -1386,7 +1466,7 @@ function AppShell() {
         }
       } catch {}
     },
-    [apiKey, isAdmin, canAccessAnime, navigate],
+    [apiKey, isAdmin, canAccessAnime, canAccessAdminMovies, navigate],
   );
 
   // Stable handler
@@ -1413,7 +1493,10 @@ function AppShell() {
             activeCategory={activeCategory}
             onSelectCategory={(cat) => {
               setActiveCategory(
-                normalizeSiteCategory(cat, { allowAnime: canAccessAnime }),
+                normalizeSiteCategory(cat, {
+                  allowAnime: canAccessAnime,
+                  allowAdminMovies: canAccessAdminMovies,
+                }),
               );
               if (page !== "home") navigate("home");
             }}
@@ -1493,9 +1576,13 @@ function AppShell() {
                 onToggleSave={toggleSave}
                 activeCategory={activeCategory}
                 canAccessAnime={canAccessAnime}
+                canAccessAdminMovies={canAccessAdminMovies}
                 onSelectCategory={(cat) =>
                   setActiveCategory(
-                    normalizeSiteCategory(cat, { allowAnime: canAccessAnime }),
+                    normalizeSiteCategory(cat, {
+                      allowAnime: canAccessAnime,
+                      allowAdminMovies: canAccessAdminMovies,
+                    }),
                   )
                 }
                 onOpenAdmin={
@@ -1911,6 +1998,16 @@ function AppShell() {
             (page === "movie" || page === "tv") &&
             canAccessAnime &&
             isAnimeCatalogItem(selected)
+          ) &&
+          !(
+            page === "home" &&
+            isKinoCategoryId(activeCategory) &&
+            canAccessAdminMovies
+          ) &&
+          !(
+            (page === "movie" || page === "tv") &&
+            canAccessAdminMovies &&
+            isAdminMovieCatalogItem(selected)
           ) &&
           (() => {
             const ageLim = getAgeLimitSetting(storage);

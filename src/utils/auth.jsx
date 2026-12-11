@@ -8,7 +8,10 @@ import {
 } from "react";
 import { getSupabase, getSupabaseAuthHeaders } from "./supabase";
 import { applyPromoToPlan } from "./qpayHelpers";
-import { setCurrentUserAnimeAccess } from "./adminCatalog";
+import {
+  setCurrentUserAnimeAccess,
+  setCurrentUserAdminAccess,
+} from "./adminCatalog";
 
 export const ANIME_ACCESS_CONFIG_KEY = "private_anime_access_v1";
 
@@ -799,6 +802,10 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     setCurrentUserAnimeAccess(canAccessAnime);
   }, [canAccessAnime]);
+
+  useEffect(() => {
+    setCurrentUserAdminAccess(Boolean(user && isAdmin));
+  }, [user, isAdmin]);
 
   const value = useMemo(
     () => ({

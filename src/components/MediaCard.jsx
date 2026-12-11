@@ -7,6 +7,10 @@ import {
 import {
   getAdminItem,
   getItemHentaiGenres,
+  getItemAdultMovieGenres,
+  getItemKinoGenres,
+  isAdultMovieCatalogItem,
+  isAdminMovieCatalogItem,
   isAnimeCatalogItem,
   isHentaiOnlyMode,
 } from "../utils/adminCatalog";
@@ -185,24 +189,41 @@ const MediaCard = memo(function MediaCard({
     setMenu(null);
   };
 
-  const itemHentaiGenres = isHentaiOnlyMode()
-    ? getItemHentaiGenres(adminOverride || item)
-    : [];
+  const resolvedItem = adminOverride || item;
+  const isAdultMovie = isAdultMovieCatalogItem(resolvedItem);
+  const isAdminKino = isAdminMovieCatalogItem(resolvedItem);
+  const itemAdultGenres = isAdultMovie ? getItemAdultMovieGenres(resolvedItem) : [];
+  const itemKinoGenres = isAdminKino ? getItemKinoGenres(resolvedItem) : [];
+  const itemHentaiGenres =
+    isHentaiOnlyMode() && !isAdultMovie && !isAdminKino
+      ? getItemHentaiGenres(resolvedItem)
+      : [];
+  const primaryAdultGenre = itemAdultGenres[0] || null;
+  const primaryKinoGenre = itemKinoGenres[0] || null;
   const primaryHentaiGenre = itemHentaiGenres[0] || null;
+  const hoverGenres = isAdultMovie
+    ? itemAdultGenres
+    : isAdminKino
+      ? itemKinoGenres
+      : itemHentaiGenres;
 
-  const isPrivateAnime = isAnimeCatalogItem(adminOverride || item);
+  const isPrivateAnime = isAnimeCatalogItem(resolvedItem);
   const typeLabel =
     isTV && item.season != null && item.episode != null
       ? `${item.season}-р бүлэг, ${item.episode}-р анги`
       : isPrivateAnime
         ? "Анимэ"
-        : isHentaiOnlyMode()
-          ? primaryHentaiGenre?.shortLabel || "Хентай"
-          : isAnime
-            ? "Анимэ"
-            : isTV
-              ? "Цуврал"
-              : "Кино";
+        : isAdultMovie
+          ? primaryAdultGenre?.shortLabel || (isTV ? "18+ Цуврал" : "18+ Кино")
+          : isAdminKino
+            ? primaryKinoGenre?.shortLabel || (isTV ? "Цуврал" : "Кино")
+            : isHentaiOnlyMode()
+              ? primaryHentaiGenre?.shortLabel || "Хентай"
+              : isAnime
+                ? "Анимэ"
+                : isTV
+                  ? "Цуврал"
+                  : "Кино";
 
   const handleCardKeyDown = (e) => {
     if (e.key === "Enter" || e.key === " ") {
@@ -302,9 +323,9 @@ const MediaCard = memo(function MediaCard({
                 {hoverContinueText && (
                   <div className="kat-hover-progress">{hoverContinueText}</div>
                 )}
-                {itemHentaiGenres.length > 0 && (
+                {hoverGenres.length > 0 && (
                   <div className="kat-hover-tags">
-                    {itemHentaiGenres.slice(0, 2).map((g) => (
+                    {hoverGenres.slice(0, 2).map((g) => (
                       <span key={g.id} className="kat-hover-tag">
                         {g.shortLabel}
                       </span>

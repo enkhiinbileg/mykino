@@ -12,7 +12,14 @@ import {
 } from "./Icons";
 import { isElectron } from "../utils/storage";
 import { useAuth } from "../utils/auth";
-import { isHentaiOnlyMode, HENTAI_GENRES } from "../utils/adminCatalog";
+import {
+  isHentaiOnlyMode,
+  HENTAI_GENRES,
+  ADULT_MOVIE_CATEGORY_ID,
+  KINO_CATEGORY_ID,
+  isAdultMovieCategoryId,
+  isKinoCategoryId,
+} from "../utils/adminCatalog";
 import {
   NAV_CATEGORIES,
   getNavCategories,
@@ -92,7 +99,11 @@ export default function Sidebar({
     null;
 
   const hentaiOnly = isHentaiOnlyMode();
-  const navCategories = getNavCategories({ allowAnime: canAccessAnime });
+  const canAccessAdminMovies = Boolean(user && isAdmin);
+  const navCategories = getNavCategories({
+    allowAnime: canAccessAnime,
+    allowAdminMovies: canAccessAdminMovies,
+  });
 
   return (
     <>
@@ -149,7 +160,9 @@ export default function Sidebar({
                 page === "home" &&
                 activeCategory !== "all" &&
                 activeCategory !== "catalog" &&
-                activeCategory !== "anime"
+                activeCategory !== "anime" &&
+                !isAdultMovieCategoryId(activeCategory) &&
+                !isKinoCategoryId(activeCategory)
                   ? " active"
                   : ""
               }`}
@@ -158,6 +171,34 @@ export default function Sidebar({
             >
               Ангилал
             </button>
+
+            <button
+              type="button"
+              className={`kat-nav-link kat-nav-link--adult${
+                page === "home" && isAdultMovieCategoryId(activeCategory)
+                  ? " active"
+                  : ""
+              }`}
+              onClick={() => handleCatClick(ADULT_MOVIE_CATEGORY_ID)}
+              title="Насанд хүрэгчдийн (18+) кино хэсэг"
+            >
+              18+ Кино
+            </button>
+
+            {canAccessAdminMovies && (
+              <button
+                type="button"
+                className={`kat-nav-link kat-nav-link--kino${
+                  page === "home" && isKinoCategoryId(activeCategory)
+                    ? " active"
+                    : ""
+                }`}
+                onClick={() => handleCatClick(KINO_CATEGORY_ID)}
+                title="Энгийн бүх төрлийн кино хэсэг (Зөвхөн Админд)"
+              >
+                🎬 Кино
+              </button>
+            )}
 
             {canAccessAnime && (
               <button
@@ -520,11 +561,35 @@ export default function Sidebar({
                   className="kat-user-dropdown-item"
                   onClick={() => {
                     setMenuOpen(false);
+                    handleCatClick(ADULT_MOVIE_CATEGORY_ID);
+                  }}
+                >
+                  <span>🔞</span> 18+ Кино хэсэг
+                </button>
+
+                <button
+                  type="button"
+                  className="kat-user-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
                     onNavigate("social");
                   }}
                 >
                   <span>🌐</span> Сошиал сувгууд
                 </button>
+
+                {canAccessAdminMovies && (
+                  <button
+                    type="button"
+                    className="kat-user-dropdown-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleCatClick(KINO_CATEGORY_ID);
+                    }}
+                  >
+                    <span>🎬</span> Кино хэсэг (Админ)
+                  </button>
+                )}
 
                 {canAccessAnime && (
                   <button
@@ -715,6 +780,7 @@ export default function Sidebar({
         onClose={() => setCatSheetOpen(false)}
         activeCategory={activeCategory}
         canAccessAnime={canAccessAnime}
+        canAccessAdminMovies={canAccessAdminMovies}
         onSelectCategory={(catId) => {
           setCatSheetOpen(false);
           handleCatClick(catId);

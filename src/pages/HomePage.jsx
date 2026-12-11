@@ -19,8 +19,18 @@ import {
   ADMIN_CATEGORIES,
   HENTAI_GENRES,
   HENTAI_NAV_GENRES,
+  ADULT_MOVIE_CATEGORY_ID,
+  ADULT_MOVIE_GENRES,
+  KINO_CATEGORY_ID,
+  KINO_GENRES,
   getHentaiGenreById,
   getItemHentaiGenres,
+  getAdultMovieGenreById,
+  getItemAdultMovieGenres,
+  isAdultMovieCategoryId,
+  getKinoGenreById,
+  getItemKinoGenres,
+  isKinoCategoryId,
   hasHentaiGenreAssigned,
   autoTagAndSaveHentaiCatalogItem,
   isHentaiOnlyMode,
@@ -36,9 +46,12 @@ import {
   formatRatingFilterLabel,
   RATING_FILTER_OPTIONS,
   isAdultCatalogItem,
+  isAdultMovieCatalogItem,
+  isAdminMovieCatalogItem,
   isHentaiCatalogItem,
   isAnimeCatalogItem,
   canCurrentUserAccessAnime,
+  canCurrentUserAccessAdminMovies,
 } from "../utils/adminCatalog";
 import { isSupabaseReady } from "../utils/supabase";
 import { getMongolSubsManifest } from "../utils/mongolSubtitles";
@@ -96,19 +109,28 @@ export default function HomePage({
   onOpenAdmin = null,
   onOpenSocial = null,
   canAccessAnime = undefined,
+  canAccessAdminMovies = undefined,
 }) {
   const [animeAccessState, setAnimeAccessState] = useState(() =>
     canCurrentUserAccessAnime(),
   );
+  const [adminMoviesAccessState, setAdminMoviesAccessState] = useState(() =>
+    canCurrentUserAccessAdminMovies(),
+  );
   const allowAnime =
     canAccessAnime !== undefined ? Boolean(canAccessAnime) : animeAccessState;
+  const allowAdminMovies =
+    canAccessAdminMovies !== undefined
+      ? Boolean(canAccessAdminMovies)
+      : adminMoviesAccessState;
   const [recommendedItems, setRecommendedItems] = useState([]);
   const [adminItems, setAdminItems] = useState(() =>
-    getPublicAdminCatalog(null, { allowAnime }),
+    getPublicAdminCatalog(null, { allowAnime, allowAdminMovies }),
   );
   const [syncingCatalog, setSyncingCatalog] = useState(
     () =>
-      getPublicAdminCatalog(null, { allowAnime }).length === 0 &&
+      getPublicAdminCatalog(null, { allowAnime, allowAdminMovies }).length ===
+        0 &&
       !hasCompletedInitialCatalogSync() &&
       isSupabaseReady(),
   );
@@ -117,6 +139,8 @@ export default function HomePage({
   const [selectedMinRating, setSelectedMinRating] = useState("all");
   const [sortBy, setSortBy] = useState("recent"); // "recent" | "rating" | "title"
   const [animeTypeFilter, setAnimeTypeFilter] = useState("all"); // "all" | "tv" | "movie"
+  const [adultTypeFilter, setAdultTypeFilter] = useState("all"); // "all" | "movie" | "tv"
+  const [kinoTypeFilter, setKinoTypeFilter] = useState("all"); // "all" | "movie" | "tv"
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [heroHovered, setHeroHovered] = useState(false);
   const [catGridQuery, setCatGridQuery] = useState("");
@@ -182,13 +206,24 @@ export default function HomePage({
         canAccessAnime !== undefined
           ? Boolean(canAccessAnime)
           : canCurrentUserAccessAnime();
+      const nextAllowAdminMovies =
+        canAccessAdminMovies !== undefined
+          ? Boolean(canAccessAdminMovies)
+          : canCurrentUserAccessAdminMovies();
       setAnimeAccessState(canCurrentUserAccessAnime());
-      setAdminItems(getPublicAdminCatalog(null, { allowAnime: nextAllow }));
+      setAdminMoviesAccessState(canCurrentUserAccessAdminMovies());
+      setAdminItems(
+        getPublicAdminCatalog(null, {
+          allowAnime: nextAllow,
+          allowAdminMovies: nextAllowAdminMovies,
+        }),
+      );
     };
     const syncMeta = () => setMetaTick((n) => n + 1);
     syncAdmin();
     window.addEventListener("streambert:admin-catalog-changed", syncAdmin);
     window.addEventListener("streambert:anime-access-changed", syncAdmin);
+    window.addEventListener("streambert:admin-access-changed", syncAdmin);
     window.addEventListener("streambert:media-meta-changed", syncMeta);
     window.addEventListener("streambert:hentai-categories-changed", syncMeta);
     if (!hasCompletedInitialCatalogSync() && isSupabaseReady()) {
@@ -202,35 +237,50 @@ export default function HomePage({
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", syncAdmin);
       window.removeEventListener("streambert:anime-access-changed", syncAdmin);
+      window.removeEventListener("streambert:admin-access-changed", syncAdmin);
       window.removeEventListener("streambert:media-meta-changed", syncMeta);
       window.removeEventListener(
         "streambert:hentai-categories-changed",
         syncMeta,
       );
     };
-  }, [canAccessAnime]);
+  }, [canAccessAnime, canAccessAdminMovies]);
 
   useEffect(() => {
     if (activeCategory !== "anime" && animeTypeFilter !== "all") {
       setAnimeTypeFilter("all");
     }
-  }, [activeCategory, animeTypeFilter]);
+    if (!isAdultMovieCategoryId(activeCategory) && adultTypeFilter !== "all") {
+      setAdultTypeFilter("all");
+    }
+    if (!isKinoCategoryId(activeCategory) && kinoTypeFilter !== "all") {
+      setKinoTypeFilter("all");
+    }
+  }, [activeCategory, animeTypeFilter, adultTypeFilter, kinoTypeFilter]);
 
   const isLoading = Boolean(loading || syncingCatalog);
 
   const adminCatalogMap = useMemo(
-    () => buildAdminCatalogMap(adminItems, { allowAnime }),
-    [adminItems, allowAnime],
+    () => buildAdminCatalogMap(adminItems, { allowAnime, allowAdminMovies }),
+    [adminItems, allowAnime, allowAdminMovies],
   );
 
   const visibleInProgress = useMemo(
-    () => filterItemsToAdminCatalog(inProgress, adminCatalogMap, { allowAnime }),
-    [inProgress, adminCatalogMap, allowAnime],
+    () =>
+      filterItemsToAdminCatalog(inProgress, adminCatalogMap, {
+        allowAnime,
+        allowAdminMovies,
+      }),
+    [inProgress, adminCatalogMap, allowAnime, allowAdminMovies],
   );
 
   const visibleHistory = useMemo(
-    () => filterItemsToAdminCatalog(history, adminCatalogMap, { allowAnime }),
-    [history, adminCatalogMap, allowAnime],
+    () =>
+      filterItemsToAdminCatalog(history, adminCatalogMap, {
+        allowAnime,
+        allowAdminMovies,
+      }),
+    [history, adminCatalogMap, allowAnime, allowAdminMovies],
   );
 
   const subbedTitleKeys = useMemo(() => {
@@ -248,31 +298,81 @@ export default function HomePage({
 
   const hentaiOnly = isHentaiOnlyMode();
   const isAnimeView = Boolean(allowAnime && activeCategory === "anime");
+  const isAdultMovieView = isAdultMovieCategoryId(activeCategory);
+  const isKinoView = Boolean(
+    allowAdminMovies && isKinoCategoryId(activeCategory),
+  );
+  const activeAdultGenre = useMemo(
+    () => (isAdultMovieView ? getAdultMovieGenreById(activeCategory) : null),
+    [isAdultMovieView, activeCategory],
+  );
+  const activeKinoGenre = useMemo(
+    () => (isKinoView ? getKinoGenreById(activeCategory) : null),
+    [isKinoView, activeCategory],
+  );
   const activeHentaiGenre = useMemo(
-    () => (hentaiOnly && !isAnimeView ? getHentaiGenreById(activeCategory) : null),
-    [hentaiOnly, isAnimeView, activeCategory],
+    () =>
+      hentaiOnly && !isAnimeView && !isAdultMovieView && !isKinoView
+        ? getHentaiGenreById(activeCategory)
+        : null,
+    [hentaiOnly, isAnimeView, isAdultMovieView, isKinoView, activeCategory],
   );
 
   const yearBuckets = useMemo(() => {
     const source = isAnimeView
       ? adminItems.filter((a) => isAnimeCatalogItem(a))
-      : hentaiOnly
-        ? activeHentaiGenre
+      : isKinoView
+        ? activeKinoGenre
+          ? adminItems.filter((a) => {
+              if (!isAdminMovieCatalogItem(a)) return false;
+              const cats = a.categories || [];
+              if (cats.includes(activeKinoGenre.id)) return true;
+              if (activeKinoGenre.id === "kino_kdrama" && cats.includes("kdrama")) {
+                return true;
+              }
+              if (
+                activeKinoGenre.id === "kino_series" &&
+                (cats.includes("series") ||
+                  (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv")
+              ) {
+                return true;
+              }
+              return false;
+            })
+          : adminItems.filter((a) => isAdminMovieCatalogItem(a))
+      : isAdultMovieView
+        ? activeAdultGenre
           ? adminItems.filter(
               (a) =>
-                isHentaiCatalogItem(a) &&
-                (a.categories || []).includes(activeHentaiGenre.id),
+                isAdultMovieCatalogItem(a) &&
+                (a.categories || []).includes(activeAdultGenre.id),
             )
-          : adminItems.filter((a) => isHentaiCatalogItem(a))
-        : activeCategory === "hentai"
-          ? adminItems.filter((a) => isHentaiCatalogItem(a))
-          : activeCategory === "adult"
-            ? adminItems.filter((a) => (a.categories || []).includes("adult"))
+          : adminItems.filter((a) => isAdultMovieCatalogItem(a))
+        : hentaiOnly
+          ? activeHentaiGenre
+            ? adminItems.filter(
+                (a) =>
+                  isHentaiCatalogItem(a) &&
+                  (a.categories || []).includes(activeHentaiGenre.id),
+              )
+            : adminItems.filter((a) => isHentaiCatalogItem(a))
+          : activeCategory === "hentai"
+            ? adminItems.filter((a) => isHentaiCatalogItem(a))
             : adminItems.filter(
                 (a) => !isAdultCatalogItem(a) && !isAnimeCatalogItem(a),
               );
     return getAvailableYearBuckets(source);
-  }, [adminItems, activeCategory, hentaiOnly, isAnimeView, activeHentaiGenre]);
+  }, [
+    adminItems,
+    activeCategory,
+    hentaiOnly,
+    isAnimeView,
+    isKinoView,
+    activeKinoGenre,
+    isAdultMovieView,
+    activeAdultGenre,
+    activeHentaiGenre,
+  ]);
 
   const filterSubItems = useCallback(
     (list) => {
@@ -313,7 +413,7 @@ export default function HomePage({
   const { ratingsMap, ageLimitSetting } = useRatings(allItems);
 
   const isAdultTab =
-    !hentaiOnly && (activeCategory === "hentai" || activeCategory === "adult");
+    !hentaiOnly && (activeCategory === "hentai" || isAdultMovieView);
   const isHentaiBlockedByAgeLimit =
     ageLimitSetting !== null &&
     ageLimitSetting !== undefined &&
@@ -337,13 +437,23 @@ export default function HomePage({
 
   const filteredRecommendedItems = useMemo(() => {
     if (hentaiOnly) return [];
-    return filterItemsToAdminCatalog(recommendedItems, adminCatalogMap).filter(
+    return filterItemsToAdminCatalog(recommendedItems, adminCatalogMap, {
+      allowAnime,
+      allowAdminMovies,
+    }).filter(
       (item) =>
         !itemRestricted(item) &&
         !isAdultCatalogItem(item) &&
         !isAnimeCatalogItem(item),
     );
-  }, [hentaiOnly, recommendedItems, adminCatalogMap, itemRestricted]);
+  }, [
+    hentaiOnly,
+    recommendedItems,
+    adminCatalogMap,
+    allowAnime,
+    allowAdminMovies,
+    itemRestricted,
+  ]);
 
   // Fetch personalised recommendations from recent history, strictly limited to site-added titles
   useEffect(() => {
@@ -484,8 +594,167 @@ export default function HomePage({
     [adminItems],
   );
   const adminAdultItems = useMemo(
-    () => adminItems.filter((a) => (a.categories || []).includes("adult")),
+    () => adminItems.filter((a) => isAdultMovieCatalogItem(a)),
     [adminItems],
+  );
+  const adultGenreItemsMap = useMemo(() => {
+    const map = new Map();
+    for (const genre of ADULT_MOVIE_GENRES) {
+      map.set(
+        genre.id,
+        adminAdultItems.filter((a) => (a.categories || []).includes(genre.id)),
+      );
+    }
+    return map;
+  }, [adminAdultItems]);
+  const adultFeaturedItems = useMemo(
+    () =>
+      adminAdultItems.filter(
+        (a) => a.isHero || (a.categories || []).includes("featured"),
+      ),
+    [adminAdultItems],
+  );
+  const adultMovieOnlyItems = useMemo(
+    () =>
+      adminAdultItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "movie",
+      ),
+    [adminAdultItems],
+  );
+  const adultSeriesOnlyItems = useMemo(
+    () =>
+      adminAdultItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv",
+      ),
+    [adminAdultItems],
+  );
+  const adultSubbedCount = useMemo(
+    () =>
+      adminAdultItems.filter((item) => {
+        const mt = item.media_type || (item.first_air_date ? "tv" : "movie");
+        return subbedTitleKeys.has(`${mt}_${item.id}`);
+      }).length,
+    [adminAdultItems, subbedTitleKeys],
+  );
+  const activeAdultPool = useMemo(() => {
+    const base = activeAdultGenre
+      ? adultGenreItemsMap.get(activeAdultGenre.id) || []
+      : adminAdultItems;
+    if (adultTypeFilter === "movie") {
+      return base.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "movie",
+      );
+    }
+    if (adultTypeFilter === "tv") {
+      return base.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv",
+      );
+    }
+    return base;
+  }, [activeAdultGenre, adultGenreItemsMap, adminAdultItems, adultTypeFilter]);
+  const adultInProgress = useMemo(
+    () => visibleInProgress.filter((i) => isAdultMovieCatalogItem(i)),
+    [visibleInProgress],
+  );
+  const orderedAdultHomeGenres = useMemo(
+    () =>
+      ADULT_MOVIE_GENRES.filter(
+        (g) => (adultGenreItemsMap.get(g.id) || []).length > 0,
+      ).sort(
+        (a, b) =>
+          (adultGenreItemsMap.get(b.id) || []).length -
+          (adultGenreItemsMap.get(a.id) || []).length,
+      ),
+    [adultGenreItemsMap],
+  );
+  const adminKinoItems = useMemo(
+    () =>
+      allowAdminMovies
+        ? adminItems.filter((a) => isAdminMovieCatalogItem(a))
+        : [],
+    [adminItems, allowAdminMovies],
+  );
+  const kinoGenreItemsMap = useMemo(() => {
+    const map = new Map();
+    for (const genre of KINO_GENRES) {
+      map.set(
+        genre.id,
+        adminKinoItems.filter((a) => {
+          const cats = a.categories || [];
+          if (cats.includes(genre.id)) return true;
+          if (genre.id === "kino_kdrama" && cats.includes("kdrama")) return true;
+          if (
+            genre.id === "kino_series" &&
+            (cats.includes("series") ||
+              (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv")
+          ) {
+            return true;
+          }
+          return false;
+        }),
+      );
+    }
+    return map;
+  }, [adminKinoItems]);
+  const kinoFeaturedItems = useMemo(
+    () =>
+      adminKinoItems.filter(
+        (a) => a.isHero || (a.categories || []).includes("featured"),
+      ),
+    [adminKinoItems],
+  );
+  const kinoMovieOnlyItems = useMemo(
+    () =>
+      adminKinoItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "movie",
+      ),
+    [adminKinoItems],
+  );
+  const kinoSeriesOnlyItems = useMemo(
+    () =>
+      adminKinoItems.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv",
+      ),
+    [adminKinoItems],
+  );
+  const kinoSubbedCount = useMemo(
+    () =>
+      adminKinoItems.filter((item) => {
+        const mt = item.media_type || (item.first_air_date ? "tv" : "movie");
+        return subbedTitleKeys.has(`${mt}_${item.id}`);
+      }).length,
+    [adminKinoItems, subbedTitleKeys],
+  );
+  const activeKinoPool = useMemo(() => {
+    const base = activeKinoGenre
+      ? kinoGenreItemsMap.get(activeKinoGenre.id) || []
+      : adminKinoItems;
+    if (kinoTypeFilter === "movie") {
+      return base.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "movie",
+      );
+    }
+    if (kinoTypeFilter === "tv") {
+      return base.filter(
+        (a) => (a.media_type || (a.first_air_date ? "tv" : "movie")) === "tv",
+      );
+    }
+    return base;
+  }, [activeKinoGenre, kinoGenreItemsMap, adminKinoItems, kinoTypeFilter]);
+  const kinoInProgress = useMemo(
+    () => visibleInProgress.filter((i) => isAdminMovieCatalogItem(i)),
+    [visibleInProgress],
+  );
+  const orderedKinoHomeGenres = useMemo(
+    () =>
+      KINO_GENRES.filter(
+        (g) => (kinoGenreItemsMap.get(g.id) || []).length > 0,
+      ).sort(
+        (a, b) =>
+          (kinoGenreItemsMap.get(b.id) || []).length -
+          (kinoGenreItemsMap.get(a.id) || []).length,
+      ),
+    [kinoGenreItemsMap],
   );
   const adminAnimeItems = useMemo(
     () => (allowAnime ? adminItems.filter((a) => isAnimeCatalogItem(a)) : []),
@@ -558,8 +827,16 @@ export default function HomePage({
     return map;
   }, [adminHentaiItems]);
 
-  const isCategoriesView = hentaiOnly && activeCategory === "categories";
-  const isCatalogAllView = hentaiOnly && activeCategory === "catalog";
+  const isCategoriesView =
+    hentaiOnly &&
+    !isAdultMovieView &&
+    !isKinoView &&
+    activeCategory === "categories";
+  const isCatalogAllView =
+    hentaiOnly &&
+    !isAdultMovieView &&
+    !isKinoView &&
+    activeCategory === "catalog";
 
   const orderedRailGenres = useMemo(() => {
     const populated = HENTAI_GENRES.filter(
@@ -751,6 +1028,40 @@ export default function HomePage({
       return slides.slice(0, 5);
     }
 
+    if (isKinoView) {
+      if (activeKinoGenre || adminKinoItems.length === 0) return [];
+      const seen = new Set();
+      const slides = [];
+      const pushSlide = (item) => {
+        if (!item) return;
+        const key = `${item.media_type || "movie"}_${item.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        slides.push(item);
+      };
+      filterSubItems(adminKinoItems.filter((a) => a.isHero)).forEach(pushSlide);
+      filterSubItems(kinoFeaturedItems).forEach(pushSlide);
+      filterSubItems(adminKinoItems).forEach(pushSlide);
+      return slides.slice(0, 5);
+    }
+
+    if (isAdultMovieView) {
+      if (activeAdultGenre || adminAdultItems.length === 0) return [];
+      const seen = new Set();
+      const slides = [];
+      const pushSlide = (item) => {
+        if (!item) return;
+        const key = `${item.media_type || "movie"}_${item.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        slides.push(item);
+      };
+      filterSubItems(adminAdultItems.filter((a) => a.isHero)).forEach(pushSlide);
+      filterSubItems(adultFeaturedItems).forEach(pushSlide);
+      filterSubItems(adminAdultItems).forEach(pushSlide);
+      return slides.slice(0, 5);
+    }
+
     if (hentaiOnly) {
       if (isCategoriesView || isCatalogAllView || activeHentaiGenre) return [];
       const seen = new Set();
@@ -812,6 +1123,13 @@ export default function HomePage({
   }, [
     showHentaiGate,
     isAnimeView,
+    isKinoView,
+    activeKinoGenre,
+    adminKinoItems,
+    kinoFeaturedItems,
+    isAdultMovieView,
+    activeAdultGenre,
+    adultFeaturedItems,
     adminAnimeItems,
     animeFeaturedItems,
     hentaiOnly,
@@ -850,7 +1168,8 @@ export default function HomePage({
 
   // Quick-watch episode strip items strictly from added catalog items
   const quickStripItems = useMemo(() => {
-    if (hentaiOnly || isAdultTab || isAnimeView) return [];
+    if (hentaiOnly || isAdultTab || isAnimeView || isAdultMovieView || isKinoView)
+      return [];
     const safeInProgress = visibleInProgress.filter(
       (i) => !isAdultCatalogItem(i) && !isAnimeCatalogItem(i),
     );
@@ -886,6 +1205,8 @@ export default function HomePage({
     hentaiOnly,
     isAdultTab,
     isAnimeView,
+    isAdultMovieView,
+    isKinoView,
     visibleInProgress,
     filterSubItems,
     adminKdramaItems,
@@ -900,6 +1221,40 @@ export default function HomePage({
       return hero?.media_type === "tv"
         ? "🎌 Анимэ · Олон ангит"
         : "🎌 Анимэ · Бүрэн хэмжээний";
+    }
+    if (isKinoView) {
+      if (activeKinoGenre) {
+        return `${activeKinoGenre.emoji} Кино · ${activeKinoGenre.label}`;
+      }
+      if (hero) {
+        const genres = getItemKinoGenres(hero);
+        if (genres.length > 0) {
+          return `🎬 Кино · ${genres
+            .slice(0, 2)
+            .map((g) => g.shortLabel || g.label)
+            .join(" · ")}`;
+        }
+      }
+      return hero?.media_type === "tv"
+        ? "🎬 Кино · Олон ангит цуврал"
+        : "🎬 Кино · Бүрэн хэмжээний";
+    }
+    if (isAdultMovieView) {
+      if (activeAdultGenre) {
+        return `${activeAdultGenre.emoji} 18+ Кино · ${activeAdultGenre.label}`;
+      }
+      if (hero) {
+        const genres = getItemAdultMovieGenres(hero);
+        if (genres.length > 0) {
+          return `🔞 18+ Кино · ${genres
+            .slice(0, 2)
+            .map((g) => g.shortLabel || g.label)
+            .join(" · ")}`;
+        }
+      }
+      return hero?.media_type === "tv"
+        ? "🔞 18+ Насанд хүрэгчдийн · Цуврал"
+        : "🔞 18+ Насанд хүрэгчдийн · Кино";
     }
     if (hentaiOnly) {
       if (activeHentaiGenre) {
@@ -921,13 +1276,29 @@ export default function HomePage({
     if (activeCategory === "cdrama") return "Эрэлттэй · Хятад драма";
     if (activeCategory === "jdrama") return "Эрэлттэй · Япон драма";
     if (activeCategory === "hentai") return "🔞 18+ · Хентай";
-    if (activeCategory === "adult") return "🔞 18+ · Порн видео";
+    if (activeCategory === "adult") return "🔞 18+ · Насанд хүрэгчдийн кино";
     return hero.media_type === "tv" ? "Эрэлттэй · Цуврал" : "Эрэлттэй · Кино";
-  }, [hero, activeCategory, hentaiOnly, isAnimeView, activeHentaiGenre]);
+  }, [
+    hero,
+    activeCategory,
+    hentaiOnly,
+    isAnimeView,
+    isKinoView,
+    activeKinoGenre,
+    isAdultMovieView,
+    activeAdultGenre,
+    activeHentaiGenre,
+  ]);
 
   const visibleCount = useMemo(() => {
     if (isAnimeView) {
       return filterSubItems(activeAnimePool).length;
+    }
+    if (isKinoView) {
+      return filterSubItems(activeKinoPool).length;
+    }
+    if (isAdultMovieView) {
+      return filterSubItems(activeAdultPool).length;
     }
     if (hentaiOnly) {
       if (activeHentaiGenre) {
@@ -962,6 +1333,10 @@ export default function HomePage({
     return lists.reduce((sum, list) => sum + filterSubItems(list).length, 0);
   }, [
     isAnimeView,
+    isKinoView,
+    activeKinoPool,
+    isAdultMovieView,
+    activeAdultPool,
     activeAnimePool,
     hentaiOnly,
     activeHentaiGenre,
@@ -1119,8 +1494,13 @@ export default function HomePage({
           heroCachedMeta?.overview,
           hero.overview,
         );
-        const heroGenres =
-          hentaiOnly && !isAnimeView ? getItemHentaiGenres(hero).slice(0, 3) : [];
+        const heroGenres = isKinoView
+          ? getItemKinoGenres(hero).slice(0, 3)
+          : isAdultMovieView
+            ? getItemAdultMovieGenres(hero).slice(0, 3)
+            : hentaiOnly && !isAnimeView
+              ? getItemHentaiGenres(hero).slice(0, 3)
+              : [];
         const heroSaved = typeof isSaved === "function" ? isSaved(hero) : false;
         const heroSubbed = Boolean(
           subManifest[
@@ -1146,7 +1526,8 @@ export default function HomePage({
             <div className="hero-gradient" />
             <div className="hero-content-wrap">
               <div className="hero-content">
-                {(!hentaiOnly || isAnimeView) && heroTypeLabel && (
+                {(!hentaiOnly || isAnimeView || isAdultMovieView || isKinoView) &&
+                  heroTypeLabel && (
                   <div className="hero-type">{heroTypeLabel}</div>
                 )}
                 <h1 className="hero-title">{heroDisplayTitle}</h1>
@@ -1535,8 +1916,675 @@ export default function HomePage({
         </section>
       )}
 
+      {/* ── Dedicated Adult Movies (18+ Кино) Section ── */}
+      {!isLoading && isAdultMovieView && !showHentaiGate && (
+        <section
+          className="kat-adult-section"
+          aria-label="Насанд хүрэгчдийн кино хэсэг"
+        >
+          <div
+            className="kat-genre-bar-wrap kat-adult-bar-wrap"
+            role="region"
+            aria-label="18+ Кино ангилал ба шүүлтүүр"
+          >
+            <div className="kat-adult-header-row">
+              <div className="kat-adult-header-left">
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() =>
+                    onSelectCategory?.(
+                      activeAdultGenre ? ADULT_MOVIE_CATEGORY_ID : "all",
+                    )
+                  }
+                >
+                  {activeAdultGenre ? "← Бүх 18+ Кино" : "← Нүүр"}
+                </button>
+                <div className="kat-adult-title-group">
+                  <h2 className="kat-adult-title">
+                    {activeAdultGenre
+                      ? `${activeAdultGenre.emoji} ${activeAdultGenre.label}`
+                      : "🔞 Насанд хүрэгчдийн кино"}
+                  </h2>
+                  <span className="kat-badge-adult">18+ VIP</span>
+                  <span className="kat-adult-count">
+                    {filterSubItems(activeAdultPool).length} контент
+                  </span>
+                </div>
+              </div>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  className="kat-cats-page-back kat-adult-admin-btn"
+                  onClick={() => onOpenAdmin({ initialPreset: "adult_movies" })}
+                  title="Админ самбараас шинэ 18+ кино нэмэх"
+                >
+                  ➕ 18+ Кино нэмэх
+                </button>
+              )}
+            </div>
+
+            {activeAdultGenre?.subtitle && (
+              <p className="kat-adult-subtitle">{activeAdultGenre.subtitle}</p>
+            )}
+
+            {/* Sub-genre pill rail */}
+            <div
+              className="kat-genre-bar-rail kat-adult-genre-rail"
+              role="tablist"
+              aria-label="18+ Кино төрлүүд"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!activeAdultGenre}
+                className={`kat-genre-pill${!activeAdultGenre ? " active" : ""}`}
+                onClick={() => onSelectCategory?.(ADULT_MOVIE_CATEGORY_ID)}
+              >
+                <span>Бүгд</span>
+                {adminAdultItems.length > 0 && (
+                  <span className="kat-genre-pill-count">
+                    {adminAdultItems.length}
+                  </span>
+                )}
+              </button>
+              {ADULT_MOVIE_GENRES.map((genre) => {
+                const count = (adultGenreItemsMap.get(genre.id) || []).length;
+                const isActive = activeAdultGenre?.id === genre.id;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`kat-genre-pill${isActive ? " active" : ""}`}
+                    style={
+                      isActive
+                        ? {
+                            borderColor: genre.accent,
+                            background: genre.accentBg,
+                            color: "#fff",
+                          }
+                        : undefined
+                    }
+                    onClick={() => onSelectCategory?.(genre.id)}
+                  >
+                    <span>
+                      {genre.emoji} {genre.shortLabel || genre.label}
+                    </span>
+                    {count > 0 && (
+                      <span className="kat-genre-pill-count">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {adminAdultItems.length > 0 && (
+              <div className="kat-adult-filter-row">
+                <div className="kat-adult-type-pills">
+                  {[
+                    { id: "all", label: "Бүгд", count: activeAdultGenre ? (adultGenreItemsMap.get(activeAdultGenre.id) || []).length : adminAdultItems.length },
+                    { id: "movie", label: "Кино", count: adultMovieOnlyItems.length },
+                    { id: "tv", label: "Цуврал", count: adultSeriesOnlyItems.length },
+                  ].map((tab) => {
+                    const active = adultTypeFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className={`kat-genre-pill${active ? " active" : ""}`}
+                        onClick={() => setAdultTypeFilter(tab.id)}
+                      >
+                        <span>{tab.label}</span>
+                        {!activeAdultGenre && (
+                          <span className="kat-genre-pill-count">{tab.count}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {adultSubbedCount > 0 && (
+                    <button
+                      type="button"
+                      className={`kat-genre-pill${onlyMongolSubs ? " active" : ""}`}
+                      style={
+                        onlyMongolSubs
+                          ? {
+                              borderColor: "#3ecf8e",
+                              background: "rgba(62, 207, 142, 0.2)",
+                              color: "#fff",
+                            }
+                          : undefined
+                      }
+                      onClick={() => setOnlyMongolSubs((v) => !v)}
+                    >
+                      <span>🇲🇳 Монгол хадмалтай</span>
+                      <span className="kat-genre-pill-count">{adultSubbedCount}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="kat-genre-filters">
+                  <div className="kat-sort-group" role="group" aria-label="Эрэмбэлэх">
+                    {[
+                      { id: "recent", label: "Шинэ" },
+                      { id: "rating", label: "Үнэлгээ" },
+                      { id: "title", label: "А–Я" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`kat-sort-btn${sortBy === opt.id ? " active" : ""}`}
+                        onClick={() => setSortBy(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {yearBuckets.years.length > 0 && (
+                    <select
+                      aria-label="Оноор шүүх"
+                      className={`kat-year-select kat-pill-select${selectedYear !== "all" ? " active" : ""}`}
+                      value={selectedYear}
+                      onChange={(e) => setSelectedYear(e.target.value)}
+                    >
+                      <option value="all">Бүх он</option>
+                      {yearBuckets.years.map((y) => (
+                        <option key={y} value={y}>
+                          {y} он
+                        </option>
+                      ))}
+                      {yearBuckets.decades.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <select
+                    aria-label="Үнэлгээгээр шүүх"
+                    className={`kat-year-select kat-pill-select${selectedMinRating !== "all" ? " active" : ""}`}
+                    value={selectedMinRating}
+                    onChange={(e) => setSelectedMinRating(e.target.value)}
+                  >
+                    {RATING_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {(onlyMongolSubs ||
+                    selectedYear !== "all" ||
+                    selectedMinRating !== "all" ||
+                    adultTypeFilter !== "all" ||
+                    sortBy !== "recent") && (
+                    <button
+                      type="button"
+                      className="kat-genre-filter-clear"
+                      onClick={() => {
+                        setOnlyMongolSubs(false);
+                        setSelectedYear("all");
+                        setSelectedMinRating("all");
+                        setAdultTypeFilter("all");
+                        setSortBy("recent");
+                      }}
+                    >
+                      ✕ Цэвэрлэх
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {activeAdultGenre ||
+          adultTypeFilter !== "all" ||
+          onlyMongolSubs ||
+          selectedYear !== "all" ||
+          selectedMinRating !== "all" ||
+          sortBy !== "recent" ? (
+            filterSubItems(activeAdultPool).length > 0 && (
+              <TrendingCarousel
+                items={sortDisplayItems(filterSubItems(activeAdultPool))}
+                title={
+                  activeAdultGenre
+                    ? `${activeAdultGenre.emoji} ${activeAdultGenre.label}`
+                    : adultTypeFilter === "tv"
+                      ? "18+ Цуврал"
+                      : adultTypeFilter === "movie"
+                        ? "18+ Кино"
+                        : "Бүх 18+ Кино"
+                }
+                onSelect={onSelect}
+                ratingsMap={enrichedRatingsMap}
+                watched={watched}
+                onMarkWatched={onMarkWatched}
+                onMarkUnwatched={onMarkUnwatched}
+                isSaved={isSaved}
+                onToggleSave={onToggleSave}
+                defaultExpanded={true}
+                hideHeader={true}
+              />
+            )
+          ) : (
+            <>
+              {filterSubItems(adultInProgress).length > 0 && (
+                <TrendingCarousel
+                  items={filterSubItems(adultInProgress)}
+                  title="Үргэлжлүүлэн үзэх"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  progressMap={progress}
+                  continueWatching={true}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {adultFeaturedItems.length > 0 && (
+                <TrendingCarousel
+                  items={adultFeaturedItems}
+                  title="Онцлох 18+ Кино"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {adminAdultItems.length > 0 && (
+                <TrendingCarousel
+                  items={adminAdultItems}
+                  title="Бүх 18+ Кино"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                  defaultExpanded={orderedAdultHomeGenres.length === 0}
+                />
+              )}
+
+              {orderedAdultHomeGenres.map((genre) => (
+                <TrendingCarousel
+                  key={genre.id}
+                  items={adultGenreItemsMap.get(genre.id) || []}
+                  title={`${genre.emoji} ${genre.label}`}
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                  onExploreAll={() => onSelectCategory?.(genre.id)}
+                />
+              ))}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* ── Dedicated Admin-Only Movies (🎬 Кино) Section ── */}
+      {!isLoading && isKinoView && (
+        <section
+          className="kat-kino-section"
+          aria-label="Бүх төрлийн кино хэсэг (Зөвхөн Админд)"
+        >
+          <div
+            className="kat-genre-bar-wrap kat-kino-bar-wrap"
+            role="region"
+            aria-label="Кино ангилал ба шүүлтүүр"
+          >
+            <div className="kat-adult-header-row">
+              <div className="kat-adult-header-left">
+                <button
+                  type="button"
+                  className="kat-cats-page-back"
+                  onClick={() =>
+                    onSelectCategory?.(activeKinoGenre ? KINO_CATEGORY_ID : "all")
+                  }
+                >
+                  {activeKinoGenre ? "← Бүх Кино" : "← Нүүр"}
+                </button>
+                <div className="kat-adult-title-group">
+                  <h2 className="kat-adult-title">
+                    {activeKinoGenre
+                      ? `${activeKinoGenre.emoji} ${activeKinoGenre.label}`
+                      : "🎬 Бүх төрлийн кино"}
+                  </h2>
+                  <span className="kat-badge-kino">👑 Зөвхөн Админд</span>
+                  <span className="kat-adult-count">
+                    {filterSubItems(activeKinoPool).length} контент
+                  </span>
+                </div>
+              </div>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  className="kat-cats-page-back kat-kino-admin-btn"
+                  onClick={() => onOpenAdmin({ initialPreset: "kino_movies" })}
+                  title="Админ самбараас энгийн кино, цуврал нэмэх"
+                >
+                  ➕ Кино нэмэх
+                </button>
+              )}
+            </div>
+
+            {activeKinoGenre?.subtitle && (
+              <p className="kat-adult-subtitle">{activeKinoGenre.subtitle}</p>
+            )}
+
+            {/* Sub-genre pill rail */}
+            <div
+              className="kat-genre-bar-rail kat-adult-genre-rail"
+              role="tablist"
+              aria-label="Кино төрлүүд"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!activeKinoGenre}
+                className={`kat-genre-pill${!activeKinoGenre ? " active" : ""}`}
+                style={
+                  !activeKinoGenre
+                    ? {
+                        borderColor: "#14b8a6",
+                        background: "rgba(20, 184, 166, 0.22)",
+                        color: "#fff",
+                      }
+                    : undefined
+                }
+                onClick={() => onSelectCategory?.(KINO_CATEGORY_ID)}
+              >
+                <span>Бүгд</span>
+                {adminKinoItems.length > 0 && (
+                  <span className="kat-genre-pill-count">
+                    {adminKinoItems.length}
+                  </span>
+                )}
+              </button>
+              {KINO_GENRES.map((genre) => {
+                const count = (kinoGenreItemsMap.get(genre.id) || []).length;
+                const isActive = activeKinoGenre?.id === genre.id;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`kat-genre-pill${isActive ? " active" : ""}`}
+                    style={
+                      isActive
+                        ? {
+                            borderColor: genre.accent,
+                            background: genre.accentBg,
+                            color: "#fff",
+                          }
+                        : undefined
+                    }
+                    onClick={() => onSelectCategory?.(genre.id)}
+                  >
+                    <span>
+                      {genre.emoji} {genre.shortLabel || genre.label}
+                    </span>
+                    {count > 0 && (
+                      <span className="kat-genre-pill-count">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {adminKinoItems.length > 0 && (
+              <div className="kat-adult-filter-row">
+                <div className="kat-adult-type-pills">
+                  {[
+                    {
+                      id: "all",
+                      label: "Бүгд",
+                      count: activeKinoGenre
+                        ? (kinoGenreItemsMap.get(activeKinoGenre.id) || []).length
+                        : adminKinoItems.length,
+                    },
+                    { id: "movie", label: "Кино", count: kinoMovieOnlyItems.length },
+                    { id: "tv", label: "Цуврал", count: kinoSeriesOnlyItems.length },
+                  ].map((tab) => {
+                    const active = kinoTypeFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className={`kat-genre-pill${active ? " active" : ""}`}
+                        style={
+                          active
+                            ? {
+                                borderColor: "#14b8a6",
+                                background: "rgba(20, 184, 166, 0.22)",
+                                color: "#fff",
+                              }
+                            : undefined
+                        }
+                        onClick={() => setKinoTypeFilter(tab.id)}
+                      >
+                        <span>{tab.label}</span>
+                        {!activeKinoGenre && (
+                          <span className="kat-genre-pill-count">{tab.count}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {kinoSubbedCount > 0 && (
+                    <button
+                      type="button"
+                      className={`kat-genre-pill${onlyMongolSubs ? " active" : ""}`}
+                      style={
+                        onlyMongolSubs
+                          ? {
+                              borderColor: "#3ecf8e",
+                              background: "rgba(62, 207, 142, 0.2)",
+                              color: "#fff",
+                            }
+                          : undefined
+                      }
+                      onClick={() => setOnlyMongolSubs((v) => !v)}
+                    >
+                      <span>🇲🇳 Монгол хадмалтай</span>
+                      <span className="kat-genre-pill-count">{kinoSubbedCount}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="kat-genre-filters">
+                  <div className="kat-sort-group" role="group" aria-label="Эрэмбэлэх">
+                    {[
+                      { id: "recent", label: "Шинэ" },
+                      { id: "rating", label: "Үнэлгээ" },
+                      { id: "title", label: "А–Я" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`kat-sort-btn${sortBy === opt.id ? " active" : ""}`}
+                        onClick={() => setSortBy(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {yearBuckets.years.length > 0 && (
+                    <select
+                      aria-label="Оноор шүүх"
+                      className={`kat-year-select kat-pill-select${selectedYear !== "all" ? " active" : ""}`}
+                      value={selectedYear}
+                      onChange={(e) => setSelectedYear(e.target.value)}
+                    >
+                      <option value="all">Бүх он</option>
+                      {yearBuckets.years.map((y) => (
+                        <option key={y} value={y}>
+                          {y} он
+                        </option>
+                      ))}
+                      {yearBuckets.decades.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <select
+                    aria-label="Үнэлгээгээр шүүх"
+                    className={`kat-year-select kat-pill-select${selectedMinRating !== "all" ? " active" : ""}`}
+                    value={selectedMinRating}
+                    onChange={(e) => setSelectedMinRating(e.target.value)}
+                  >
+                    {RATING_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {(onlyMongolSubs ||
+                    selectedYear !== "all" ||
+                    selectedMinRating !== "all" ||
+                    kinoTypeFilter !== "all" ||
+                    sortBy !== "recent") && (
+                    <button
+                      type="button"
+                      className="kat-genre-filter-clear"
+                      onClick={() => {
+                        setOnlyMongolSubs(false);
+                        setSelectedYear("all");
+                        setSelectedMinRating("all");
+                        setKinoTypeFilter("all");
+                        setSortBy("recent");
+                      }}
+                    >
+                      ✕ Цэвэрлэх
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {activeKinoGenre ||
+          kinoTypeFilter !== "all" ||
+          onlyMongolSubs ||
+          selectedYear !== "all" ||
+          selectedMinRating !== "all" ||
+          sortBy !== "recent" ? (
+            filterSubItems(activeKinoPool).length > 0 && (
+              <TrendingCarousel
+                items={sortDisplayItems(filterSubItems(activeKinoPool))}
+                title={
+                  activeKinoGenre
+                    ? `${activeKinoGenre.emoji} ${activeKinoGenre.label}`
+                    : kinoTypeFilter === "tv"
+                      ? "Олон ангит цуврал"
+                      : kinoTypeFilter === "movie"
+                        ? "Бүрэн хэмжээний кино"
+                        : "Бүх Кино"
+                }
+                onSelect={onSelect}
+                ratingsMap={enrichedRatingsMap}
+                watched={watched}
+                onMarkWatched={onMarkWatched}
+                onMarkUnwatched={onMarkUnwatched}
+                isSaved={isSaved}
+                onToggleSave={onToggleSave}
+                defaultExpanded={true}
+                hideHeader={true}
+              />
+            )
+          ) : (
+            <>
+              {filterSubItems(kinoInProgress).length > 0 && (
+                <TrendingCarousel
+                  items={filterSubItems(kinoInProgress)}
+                  title="Үргэлжлүүлэн үзэх"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  progressMap={progress}
+                  continueWatching={true}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {kinoFeaturedItems.length > 0 && (
+                <TrendingCarousel
+                  items={kinoFeaturedItems}
+                  title="Онцлох Кино"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                />
+              )}
+
+              {adminKinoItems.length > 0 && (
+                <TrendingCarousel
+                  items={adminKinoItems}
+                  title="Бүх Кино"
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                  defaultExpanded={orderedKinoHomeGenres.length === 0}
+                />
+              )}
+
+              {orderedKinoHomeGenres.map((genre) => (
+                <TrendingCarousel
+                  key={genre.id}
+                  items={kinoGenreItemsMap.get(genre.id) || []}
+                  title={`${genre.emoji} ${genre.label}`}
+                  onSelect={onSelect}
+                  ratingsMap={enrichedRatingsMap}
+                  watched={watched}
+                  onMarkWatched={onMarkWatched}
+                  onMarkUnwatched={onMarkUnwatched}
+                  isSaved={isSaved}
+                  onToggleSave={onToggleSave}
+                  onExploreAll={() => onSelectCategory?.(genre.id)}
+                />
+              ))}
+            </>
+          )}
+        </section>
+      )}
+
       {/* ── Hentai-Only Mode: Dedicated Categories Page OR Video-First Home ── */}
-      {!isLoading && hentaiOnly && !isAnimeView && isCategoriesView && (
+      {!isLoading &&
+        hentaiOnly &&
+        !isAnimeView &&
+        !isAdultMovieView &&
+        !isKinoView &&
+        isCategoriesView && (
         <section
           id="kat-all-hentai-categories"
           className="kat-cats-page"
@@ -1750,7 +2798,12 @@ export default function HomePage({
         </section>
       )}
 
-      {!isLoading && hentaiOnly && !isAnimeView && !isCategoriesView && (
+      {!isLoading &&
+        hentaiOnly &&
+        !isAnimeView &&
+        !isAdultMovieView &&
+        !isKinoView &&
+        !isCategoriesView && (
         <>
           {activeHentaiGenre && (
             <div className="kat-genre-page-header">
@@ -2127,6 +3180,8 @@ export default function HomePage({
       {!isLoading &&
         !hentaiOnly &&
         !isAnimeView &&
+        !isAdultMovieView &&
+        !isKinoView &&
         filterSubItems(
           visibleInProgress.filter(
             (i) => !isAdultCatalogItem(i) && !isAnimeCatalogItem(i),
@@ -2277,6 +3332,7 @@ export default function HomePage({
 
       {!isLoading &&
         !hentaiOnly &&
+        !isAdultMovieView &&
         activeCategory === "adult" &&
         !showHentaiGate && (
           <TrendingCarousel
@@ -2329,7 +3385,9 @@ export default function HomePage({
           {onlyMongolSubs ||
           selectedYear !== "all" ||
           selectedMinRating !== "all" ||
-          (isAnimeView && animeTypeFilter !== "all") ? (
+          (isAnimeView && animeTypeFilter !== "all") ||
+          (isAdultMovieView && adultTypeFilter !== "all") ||
+          (isKinoView && kinoTypeFilter !== "all") ? (
             <>
               <div style={{ fontSize: 30 }}>
                 {onlyMongolSubs
@@ -2338,7 +3396,11 @@ export default function HomePage({
                     ? "⭐"
                     : isAnimeView && animeTypeFilter !== "all"
                       ? "🎌"
-                      : "📅"}
+                      : isAdultMovieView && adultTypeFilter !== "all"
+                        ? "🔞"
+                        : isKinoView && kinoTypeFilter !== "all"
+                          ? "🎬"
+                          : "📅"}
               </div>
               <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
                 {[
@@ -2346,7 +3408,15 @@ export default function HomePage({
                     ? "Олон ангит"
                     : isAnimeView && animeTypeFilter === "movie"
                       ? "Бүрэн хэмжээний"
-                      : null,
+                      : isAdultMovieView && adultTypeFilter === "tv"
+                        ? "18+ Цуврал"
+                        : isAdultMovieView && adultTypeFilter === "movie"
+                          ? "18+ Кино"
+                          : isKinoView && kinoTypeFilter === "tv"
+                            ? "Цуврал"
+                            : isKinoView && kinoTypeFilter === "movie"
+                              ? "Кино"
+                              : null,
                   selectedYear !== "all"
                     ? formatYearFilterLabel(selectedYear)
                     : null,
@@ -2359,16 +3429,24 @@ export default function HomePage({
                   .join(" · ")}{" "}
                 {isAnimeView
                   ? "анимэ одоогоор олдсонгүй"
-                  : hentaiOnly
-                    ? "Хентай одоогоор олдсонгүй"
-                    : "кино одоогоор олдсонгүй"}
+                  : isAdultMovieView
+                    ? "18+ кино одоогоор олдсонгүй"
+                    : isKinoView
+                      ? "кино одоогоор олдсонгүй"
+                      : hentaiOnly
+                        ? "Хентай одоогоор олдсонгүй"
+                        : "кино одоогоор олдсонгүй"}
               </div>
               <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 420 }}>
                 {isAnimeView
                   ? "Та шүүлтүүрийг арилгаж бүх Анимэ контентыг үзнэ үү."
-                  : hentaiOnly
-                    ? "Та шүүлтүүрийг арилгаж бүх Хентай контентыг үзэх эсвэл өөр төрөл сонгоно уу."
-                    : "Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг үзэх эсвэл өөр ангилал сонгоно уу."}
+                  : isAdultMovieView
+                    ? "Та шүүлтүүрийг арилгаж бүх 18+ Кино жагсаалтыг үзэх эсвэл өөр дэд төрөл сонгоно уу."
+                    : isKinoView
+                      ? "Та шүүлтүүрийг арилгаж бүх Кино жагсаалтыг үзэх эсвэл өөр төрөл сонгоно уу."
+                      : hentaiOnly
+                        ? "Та шүүлтүүрийг арилгаж бүх Хентай контентыг үзэх эсвэл өөр төрөл сонгоно уу."
+                        : "Та шүүлтүүрийг арилгаж сайтад нэмэгдсэн бүх кино болон цувралыг үзэх эсвэл өөр ангилал сонгоно уу."}
               </div>
               <button
                 type="button"
@@ -2379,10 +3457,122 @@ export default function HomePage({
                   setSelectedYear("all");
                   setSelectedMinRating("all");
                   setAnimeTypeFilter("all");
+                  setAdultTypeFilter("all");
+                  setKinoTypeFilter("all");
                 }}
               >
                 Шүүлтүүрийг цэвэрлэх
               </button>
+            </>
+          ) : isKinoView ? (
+            <>
+              <div style={{ fontSize: 36 }}>
+                {activeKinoGenre ? activeKinoGenre.emoji : "🎬"}
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                {activeKinoGenre
+                  ? `«${activeKinoGenre.label}» төрөлд одоогоор нэмэгдсэн кино алга байна`
+                  : "Админы Кино хэсэгт одоогоор нэмэгдсэн кино алга байна"}
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                {activeKinoGenre
+                  ? `Админ самбараас энгийн кино/цуврал нэмж «${activeKinoGenre.label}» төрөл оноосноор зөвхөн танд (Админд) энд харагдана.`
+                  : "Энэ хэсэг нь зөвхөн Админд харагдана — энгийн хэрэглэгчид болон VIP гишүүдэд харагдахгүй. Админ самбараас «🎬 Бүх Кино (Админ)» эсвэл «📺 Бүх Цуврал (Админ)» хэсгээр нэмээрэй."}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{
+                      background: "linear-gradient(135deg, #14b8a6, #0f766e)",
+                      border: "none",
+                    }}
+                    onClick={() => onOpenAdmin({ initialPreset: "kino_movies" })}
+                  >
+                    👑 Админ самбараас Кино нэмэх
+                  </button>
+                )}
+                {activeKinoGenre ? (
+                  <button
+                    type="button"
+                    className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                    onClick={() => onSelectCategory?.(KINO_CATEGORY_ID)}
+                  >
+                    Бүх Кино руу буцах
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                    onClick={() => onSelectCategory?.("all")}
+                  >
+                    Нүүр хуудас руу буцах
+                  </button>
+                )}
+              </div>
+            </>
+          ) : isAdultMovieView ? (
+            <>
+              <div style={{ fontSize: 36 }}>
+                {activeAdultGenre ? activeAdultGenre.emoji : "🔞"}
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text)" }}>
+                {activeAdultGenre
+                  ? `«${activeAdultGenre.label}» төрөлд одоогоор нэмэгдсэн 18+ кино алга байна`
+                  : "Насанд хүрэгчдийн (18+) кино хэсэгт одоогоор контент алга байна"}
+              </div>
+              <div style={{ fontSize: 13, color: "var(--text2)", maxWidth: 440 }}>
+                {onOpenAdmin
+                  ? activeAdultGenre
+                    ? `Админ самбараас 18+ кино нэмж эсвэл байгаа кинонд «${activeAdultGenre.label}» төрөл оноосноор энд харагдана.`
+                    : "Админ самбараас «🔞 18+ Кино (TMDB)» эсвэл «➕ Өөрийн видео шууд нэмэх» хэсгээр нэмсний дараа энд тоглох болно."
+                  : "Админ удахгүй энэ хэсэгт насанд хүрэгчдийн (18+) кино нэмэх болно."}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  marginTop: 4,
+                }}
+              >
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenAdmin({ initialPreset: "adult_movies" })}
+                  >
+                    👑 Админ самбараас 18+ Кино нэмэх
+                  </button>
+                )}
+                {activeAdultGenre ? (
+                  <button
+                    type="button"
+                    className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                    onClick={() => onSelectCategory?.(ADULT_MOVIE_CATEGORY_ID)}
+                  >
+                    Бүх 18+ Кино руу буцах
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={onOpenAdmin ? "btn btn-secondary" : "btn btn-primary"}
+                    onClick={() => onSelectCategory?.("all")}
+                  >
+                    Нүүр хуудас руу буцах
+                  </button>
+                )}
+              </div>
             </>
           ) : isAnimeView ? (
             <>

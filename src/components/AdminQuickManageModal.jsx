@@ -4,10 +4,15 @@ import {
   ADMIN_CATEGORIES,
   HENTAI_ADMIN_CATEGORIES,
   HENTAI_GENRE_IDS,
+  ADULT_MOVIE_GENRE_IDS,
+  KINO_CATEGORY_ID,
+  KINO_GENRE_IDS,
   LEGACY_NON_HENTAI_CATEGORIES,
   isHentaiOnlyMode,
   getAdminItem,
   getHentaiGenreById,
+  getAdultMovieGenreById,
+  getKinoGenreById,
   addOrUpdateAdminItem,
   removeAdminItem,
   isCatalogItemHidden,
@@ -102,12 +107,38 @@ export function computeStudioReadiness({
     selectedCategories.includes("anime") &&
     !selectedCategories.includes("hentai") &&
     !selectedCategories.includes("adult") &&
+    !selectedCategories.includes("kino") &&
+    !selectedCategories.some((c) => KINO_GENRE_IDS.has(c)) &&
+    !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
+  const isAdminKinoCats =
+    !isPrivateAnimeCats &&
+    (selectedCategories.includes("kino") ||
+      selectedCategories.some((c) => KINO_GENRE_IDS.has(c))) &&
+    !selectedCategories.includes("hentai") &&
+    !selectedCategories.includes("adult") &&
+    !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
+  const isAdultMovieCats =
+    !isPrivateAnimeCats &&
+    !isAdminKinoCats &&
+    (selectedCategories.includes("adult") ||
+      selectedCategories.some((c) => ADULT_MOVIE_GENRE_IDS.has(c))) &&
+    !selectedCategories.includes("hentai") &&
     !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
   const genreCount = isPrivateAnimeCats
     ? 1
-    : hentaiOnly
-      ? selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c)).length
-      : selectedCategories.length;
+    : isAdminKinoCats
+      ? Math.max(
+          1,
+          selectedCategories.filter((c) => KINO_GENRE_IDS.has(c)).length,
+        )
+      : isAdultMovieCats
+        ? Math.max(
+            1,
+            selectedCategories.filter((c) => ADULT_MOVIE_GENRE_IDS.has(c)).length,
+          )
+        : hentaiOnly
+          ? selectedCategories.filter((c) => HENTAI_GENRE_IDS.has(c)).length
+          : selectedCategories.length;
 
   const videoKind = detectVideoUrlKind(customVideoUrl);
   const hasMovieVideo = Boolean(videoKind && videoKind.id !== "invalid");
@@ -141,15 +172,23 @@ export function computeStudioReadiness({
       id: "genres",
       label: isPrivateAnimeCats
         ? "Анимэ хэсэг"
-        : hentaiOnly
-          ? "Хентай төрөл"
-          : "Ангилал",
+        : isAdminKinoCats
+          ? "Кино төрөл (Админ)"
+          : isAdultMovieCats
+            ? "18+ Кино төрөл"
+            : hentaiOnly
+              ? "Хентай төрөл"
+              : "Ангилал",
       done: genreCount > 0,
       detail: isPrivateAnimeCats
         ? "🎌 Нууц Анимэ"
-        : genreCount > 0
-          ? `${genreCount} сонгосон`
-          : "Сонгоогүй",
+        : isAdminKinoCats
+          ? "🎬🔒 Админ Кино"
+          : isAdultMovieCats
+            ? "🔞 18+ Кино"
+            : genreCount > 0
+              ? `${genreCount} сонгосон`
+              : "Сонгоогүй",
       tab: "general",
       focus: "genres",
     },
@@ -242,6 +281,26 @@ export default function AdminQuickManageModal({
     const guessed = guessDefaultAdminCategories(item, mt);
     if (item?._presetCategory === "anime" || guessed.includes("anime")) {
       return ["anime"];
+    }
+    if (item?._presetCategory === "kino" || guessed.includes("kino")) {
+      return Array.from(
+        new Set([
+          KINO_CATEGORY_ID,
+          ...guessed.filter(
+            (c) => c === KINO_CATEGORY_ID || c === "featured" || KINO_GENRE_IDS.has(c),
+          ),
+        ]),
+      );
+    }
+    if (item?._presetCategory === "adult" || guessed.includes("adult")) {
+      return Array.from(
+        new Set([
+          "adult",
+          ...guessed.filter(
+            (c) => c === "adult" || c === "featured" || ADULT_MOVIE_GENRE_IDS.has(c),
+          ),
+        ]),
+      );
     }
     if (hentaiOnly) {
       return Array.from(
@@ -362,6 +421,32 @@ export default function AdminQuickManageModal({
             const guessed = guessDefaultAdminCategories(item, mt);
             if (item?._presetCategory === "anime" || guessed.includes("anime")) {
               return ["anime"];
+            }
+            if (item?._presetCategory === "kino" || guessed.includes("kino")) {
+              return Array.from(
+                new Set([
+                  KINO_CATEGORY_ID,
+                  ...guessed.filter(
+                    (c) =>
+                      c === KINO_CATEGORY_ID ||
+                      c === "featured" ||
+                      KINO_GENRE_IDS.has(c),
+                  ),
+                ]),
+              );
+            }
+            if (item?._presetCategory === "adult" || guessed.includes("adult")) {
+              return Array.from(
+                new Set([
+                  "adult",
+                  ...guessed.filter(
+                    (c) =>
+                      c === "adult" ||
+                      c === "featured" ||
+                      ADULT_MOVIE_GENRE_IDS.has(c),
+                  ),
+                ]),
+              );
             }
             return hentaiOnly
               ? Array.from(
@@ -780,14 +865,55 @@ export default function AdminQuickManageModal({
       if (catId === "anime") {
         return [
           ...prev.filter(
-            (c) => c !== "hentai" && c !== "adult" && !HENTAI_GENRE_IDS.has(c),
+            (c) =>
+              c !== "hentai" &&
+              c !== "adult" &&
+              c !== "kino" &&
+              !ADULT_MOVIE_GENRE_IDS.has(c) &&
+              !KINO_GENRE_IDS.has(c) &&
+              !HENTAI_GENRE_IDS.has(c),
           ),
           "anime",
         ];
       }
+      if (catId === "kino" || KINO_GENRE_IDS.has(catId)) {
+        const cleaned = prev.filter(
+          (c) =>
+            c !== "anime" &&
+            c !== "hentai" &&
+            c !== "adult" &&
+            !ADULT_MOVIE_GENRE_IDS.has(c) &&
+            !HENTAI_GENRE_IDS.has(c),
+        );
+        if (KINO_GENRE_IDS.has(catId) && !cleaned.includes("kino")) {
+          return [...cleaned, "kino", catId];
+        }
+        return [...cleaned, catId];
+      }
+      if (catId === "adult" || ADULT_MOVIE_GENRE_IDS.has(catId)) {
+        const cleaned = prev.filter(
+          (c) =>
+            c !== "anime" &&
+            c !== "kino" &&
+            c !== "hentai" &&
+            !KINO_GENRE_IDS.has(c) &&
+            !HENTAI_GENRE_IDS.has(c),
+        );
+        if (ADULT_MOVIE_GENRE_IDS.has(catId) && !cleaned.includes("adult")) {
+          return [...cleaned, "adult", catId];
+        }
+        return [...cleaned, catId];
+      }
       const cleaned =
-        catId === "hentai" || catId === "adult" || HENTAI_GENRE_IDS.has(catId)
-          ? prev.filter((c) => c !== "anime")
+        catId === "hentai" || HENTAI_GENRE_IDS.has(catId)
+          ? prev.filter(
+              (c) =>
+                c !== "anime" &&
+                c !== "adult" &&
+                c !== "kino" &&
+                !ADULT_MOVIE_GENRE_IDS.has(c) &&
+                !KINO_GENRE_IDS.has(c),
+            )
           : prev;
       if (HENTAI_GENRE_IDS.has(catId) && !cleaned.includes("hentai")) {
         return [...cleaned, "hentai", catId];
@@ -1358,14 +1484,33 @@ export default function AdminQuickManageModal({
     selectedCategories.includes("anime") &&
     !selectedCategories.includes("hentai") &&
     !selectedCategories.includes("adult") &&
+    !selectedCategories.includes("kino") &&
+    !selectedCategories.some((c) => KINO_GENRE_IDS.has(c)) &&
+    !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
+  const isAdminKinoItem =
+    !isPrivateAnimeItem &&
+    (selectedCategories.includes("kino") ||
+      selectedCategories.some((c) => KINO_GENRE_IDS.has(c))) &&
+    !selectedCategories.includes("hentai") &&
+    !selectedCategories.includes("adult") &&
     !selectedCategories.some((c) => HENTAI_GENRE_IDS.has(c));
   const selectedGenreIds = hentaiOnly
-    ? selectedCategories.filter((c) => c === "anime" || HENTAI_GENRE_IDS.has(c))
+    ? selectedCategories.filter(
+        (c) =>
+          c === "anime" ||
+          c === "adult" ||
+          c === "kino" ||
+          ADULT_MOVIE_GENRE_IDS.has(c) ||
+          KINO_GENRE_IDS.has(c) ||
+          HENTAI_GENRE_IDS.has(c),
+      )
     : selectedCategories;
   const primaryGenreLabel = isPrivateAnimeItem
     ? "Анимэ"
     : selectedGenreIds.length > 0
-      ? getHentaiGenreById(selectedGenreIds[0])?.shortLabel ||
+      ? getKinoGenreById(selectedGenreIds[0])?.shortLabel ||
+        getAdultMovieGenreById(selectedGenreIds[0])?.shortLabel ||
+        getHentaiGenreById(selectedGenreIds[0])?.shortLabel ||
         getHentaiGenreById(selectedGenreIds[0])?.label ||
         ADMIN_CATEGORIES.find((c) => c.id === selectedGenreIds[0])?.label ||
         ""
@@ -1447,6 +1592,14 @@ export default function AdminQuickManageModal({
                       title="Энгийн хэрэглэгчдэд харагдахгүй — зөвхөн Анимэ эрхтэй хүмүүст харагдана"
                     >
                       🎌🔒 Нууц Анимэ
+                    </span>
+                  )}
+                  {isAdminKinoItem && (
+                    <span
+                      className="kat-badge-kino"
+                      title="Энгийн хэрэглэгч болон VIP гишүүдэд харагдахгүй — зөвхөн Админд харагдана"
+                    >
+                      🎬🔒 Зөвхөн Админ Кино
                     </span>
                   )}
                   <a
@@ -1650,7 +1803,7 @@ export default function AdminQuickManageModal({
                       </span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      {!isPrivateAnimeItem && (
+                      {!isPrivateAnimeItem && !isAdminKinoItem && (
                         <button
                           type="button"
                           className="btn btn-secondary studio-auto-tag-btn"
@@ -1688,7 +1841,10 @@ export default function AdminQuickManageModal({
                   {selectedGenreIds.length > 0 && (
                     <div className="studio-selected-strip">
                       {selectedGenreIds.map((catId) => {
-                        const genre = getHentaiGenreById(catId);
+                        const genre =
+                          getKinoGenreById(catId) ||
+                          getAdultMovieGenreById(catId) ||
+                          getHentaiGenreById(catId);
                         const catObj = (
                           hentaiOnly ? HENTAI_ADMIN_CATEGORIES : ADMIN_CATEGORIES
                         ).find((c) => c.id === catId);
@@ -1701,11 +1857,19 @@ export default function AdminQuickManageModal({
                               borderColor:
                                 catId === "anime"
                                   ? "#818cf8"
-                                  : genre?.accent || "var(--red)",
+                                  : catId === "kino"
+                                    ? "#2dd4bf"
+                                    : catId === "adult"
+                                      ? "#fb7185"
+                                      : genre?.accent || "var(--red)",
                               background:
                                 catId === "anime"
                                   ? "rgba(99, 102, 241, 0.24)"
-                                  : genre?.accentBg || "rgba(229, 9, 20, 0.2)",
+                                  : catId === "kino"
+                                    ? "rgba(20, 184, 166, 0.22)"
+                                    : catId === "adult"
+                                      ? "rgba(244, 63, 94, 0.22)"
+                                      : genre?.accentBg || "rgba(229, 9, 20, 0.2)",
                             }}
                             onClick={() => toggleCategory(catId)}
                             title="Дарж хасах"
@@ -1734,7 +1898,10 @@ export default function AdminQuickManageModal({
                       const q = catSearchQuery.trim().toLowerCase();
                       const filtered = sourceList.filter((cat) => {
                         if (!q) return true;
-                        const genre = getHentaiGenreById(cat.id);
+                        const genre =
+                          getKinoGenreById(cat.id) ||
+                          getAdultMovieGenreById(cat.id) ||
+                          getHentaiGenreById(cat.id);
                         return (
                           cat.label.toLowerCase().includes(q) ||
                           cat.id.toLowerCase().includes(q) ||
@@ -1750,7 +1917,10 @@ export default function AdminQuickManageModal({
                       });
                       return sorted.map((cat) => {
                         const active = selectedCategories.includes(cat.id);
-                        const genre = getHentaiGenreById(cat.id);
+                        const genre =
+                          getKinoGenreById(cat.id) ||
+                          getAdultMovieGenreById(cat.id) ||
+                          getHentaiGenreById(cat.id);
                         return (
                           <button
                             key={cat.id}
@@ -1763,12 +1933,20 @@ export default function AdminQuickManageModal({
                                     borderColor:
                                       cat.id === "anime"
                                         ? "#818cf8"
-                                        : genre?.accent || "var(--red)",
+                                        : cat.id === "kino"
+                                          ? "#2dd4bf"
+                                          : cat.id === "adult"
+                                            ? "#fb7185"
+                                            : genre?.accent || "var(--red)",
                                     background:
                                       cat.id === "anime"
                                         ? "rgba(99, 102, 241, 0.24)"
-                                        : genre?.accentBg ||
-                                          "rgba(229, 9, 20, 0.18)",
+                                        : cat.id === "kino"
+                                          ? "rgba(20, 184, 166, 0.22)"
+                                          : cat.id === "adult"
+                                            ? "rgba(244, 63, 94, 0.22)"
+                                            : genre?.accentBg ||
+                                              "rgba(229, 9, 20, 0.18)",
                                   }
                                 : undefined
                             }

@@ -254,7 +254,7 @@ describe("Mobile UX/UI components", () => {
       });
 
       const catCards = document.body.querySelectorAll(".kat-cat-card");
-      expect(catCards.length).toBe(1 + HENTAI_GENRES.length);
+      expect(catCards.length).toBe(2 + HENTAI_GENRES.length);
       expect(document.body.querySelector(".kat-cat-sheet-search")).toBeTruthy();
       const maidCard = Array.from(catCards).find((c) => c.textContent?.includes("Үйлчлэгч"));
       expect(maidCard).toBeTruthy();

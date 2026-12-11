@@ -21,10 +21,17 @@ import {
   HENTAI_ONLY_MODE,
   HENTAI_GENRES,
   HENTAI_NAV_GENRES,
+  ADULT_MOVIE_CATEGORY_ID,
+  ADULT_MOVIE_GENRES,
+  KINO_CATEGORY_ID,
+  KINO_GENRES,
   isHentaiOnlyMode,
   isHentaiCatalogItem,
+  isAdultMovieCatalogItem,
+  isAdminMovieCatalogItem,
   isAnimeCatalogItem,
   canCurrentUserAccessAnime,
+  canCurrentUserAccessAdminMovies,
 } from "../utils/adminCatalog";
 
 export const FULL_NAV_CATEGORIES = [
@@ -36,16 +43,36 @@ export const FULL_NAV_CATEGORIES = [
   { id: "series", label: "Цуврал" },
   { id: "top10", label: "Шилдэг 10" },
   { id: "hentai", label: "Хентай" },
-  { id: "adult", label: "18+ Порн" },
+  { id: ADULT_MOVIE_CATEGORY_ID, label: "18+ Кино" },
 ];
+
+const ADULT_MOVIE_SHEET_ITEM = {
+  id: ADULT_MOVIE_CATEGORY_ID,
+  label: "18+ Кино",
+  shortLabel: "18+ Кино",
+  enLabel: "18+ MOVIES",
+  keywords: [
+    "18+",
+    "кино",
+    "насанд хүрэгчдийн",
+    "эротик",
+    "солонгос 18+",
+    "япон 18+",
+    "adult",
+    "movie",
+    "jav",
+  ],
+};
 
 export const HENTAI_NAV_CATEGORIES = [
   { id: "all", label: "Нүүр" },
+  { id: ADULT_MOVIE_CATEGORY_ID, label: "18+ Кино" },
   ...HENTAI_NAV_GENRES.map((g) => ({ id: g.id, label: g.shortLabel })),
 ];
 
 export const ALL_HENTAI_SHEET_CATEGORIES = [
   { id: "all", label: "Нүүр", enLabel: "HOME", keywords: ["нүүр", "all", "home"] },
+  ADULT_MOVIE_SHEET_ITEM,
   ...HENTAI_GENRES.map((g) => ({
     id: g.id,
     label: g.label,
@@ -67,23 +94,48 @@ const PRIVATE_ANIME_SHEET_ITEM = {
   keywords: ["анимэ", "anime", "япон", "цуврал"],
 };
 
+const ADMIN_KINO_SHEET_ITEM = {
+  id: KINO_CATEGORY_ID,
+  label: "Кино (Админ)",
+  shortLabel: "🎬 Кино",
+  enLabel: "MOVIES (ADMIN)",
+  keywords: [
+    "кино",
+    "цуврал",
+    "энгийн кино",
+    "драма",
+    "тулаант",
+    "инээдмийн",
+    "movie",
+    "kino",
+    "admin",
+  ],
+};
+
 export function getNavCategories({
   allowAnime = canCurrentUserAccessAnime(),
+  allowAdminMovies = canCurrentUserAccessAdminMovies(),
 } = {}) {
   if (!isHentaiOnlyMode()) {
-    if (!allowAnime) return FULL_NAV_CATEGORIES;
-    const hentaiIdx = FULL_NAV_CATEGORIES.findIndex((c) => c.id === "hentai");
+    const out = [...FULL_NAV_CATEGORIES];
+    if (allowAdminMovies) {
+      out.splice(1, 0, { id: KINO_CATEGORY_ID, label: "🎬 Кино" });
+    }
+    if (!allowAnime) return out;
+    const hentaiIdx = out.findIndex((c) => c.id === "hentai");
     if (hentaiIdx === -1) {
-      return [...FULL_NAV_CATEGORIES, { id: "anime", label: "Анимэ" }];
+      return [...out, { id: "anime", label: "Анимэ" }];
     }
     return [
-      ...FULL_NAV_CATEGORIES.slice(0, hentaiIdx),
+      ...out.slice(0, hentaiIdx),
       { id: "anime", label: "Анимэ" },
-      ...FULL_NAV_CATEGORIES.slice(hentaiIdx),
+      ...out.slice(hentaiIdx),
     ];
   }
   return [
     { id: "all", label: "Нүүр" },
+    { id: ADULT_MOVIE_CATEGORY_ID, label: "18+ Кино" },
+    ...(allowAdminMovies ? [{ id: KINO_CATEGORY_ID, label: "🎬 Кино" }] : []),
     ...(allowAnime ? [{ id: "anime", label: "Анимэ" }] : []),
     ...HENTAI_NAV_GENRES.map((g) => ({ id: g.id, label: g.shortLabel })),
   ];
@@ -91,21 +143,28 @@ export function getNavCategories({
 
 export function getAllSheetCategories({
   allowAnime = canCurrentUserAccessAnime(),
+  allowAdminMovies = canCurrentUserAccessAdminMovies(),
 } = {}) {
   if (!isHentaiOnlyMode()) {
-    if (!allowAnime) return FULL_NAV_CATEGORIES;
-    const hentaiIdx = FULL_NAV_CATEGORIES.findIndex((c) => c.id === "hentai");
+    const out = [...FULL_NAV_CATEGORIES];
+    if (allowAdminMovies) {
+      out.splice(1, 0, ADMIN_KINO_SHEET_ITEM);
+    }
+    if (!allowAnime) return out;
+    const hentaiIdx = out.findIndex((c) => c.id === "hentai");
     if (hentaiIdx === -1) {
-      return [...FULL_NAV_CATEGORIES, PRIVATE_ANIME_SHEET_ITEM];
+      return [...out, PRIVATE_ANIME_SHEET_ITEM];
     }
     return [
-      ...FULL_NAV_CATEGORIES.slice(0, hentaiIdx),
+      ...out.slice(0, hentaiIdx),
       PRIVATE_ANIME_SHEET_ITEM,
-      ...FULL_NAV_CATEGORIES.slice(hentaiIdx),
+      ...out.slice(hentaiIdx),
     ];
   }
   return [
     { id: "all", label: "Нүүр", enLabel: "HOME", keywords: ["нүүр", "all", "home"] },
+    ADULT_MOVIE_SHEET_ITEM,
+    ...(allowAdminMovies ? [ADMIN_KINO_SHEET_ITEM] : []),
     ...(allowAnime ? [PRIVATE_ANIME_SHEET_ITEM] : []),
     ...HENTAI_GENRES.map((g) => ({
       id: g.id,
@@ -187,6 +246,31 @@ const HENTAI_GENRE_META = Object.fromEntries(
   ]),
 );
 
+const ADULT_MOVIE_GENRE_META = Object.fromEntries(
+  ADULT_MOVIE_GENRES.map((g) => [
+    g.id,
+    {
+      subtitle: g.subtitle,
+      accent: g.accent,
+      accentBg: g.accentBg,
+      monogram: g.monogram,
+      adult: true,
+    },
+  ]),
+);
+
+const KINO_GENRE_META = Object.fromEntries(
+  KINO_GENRES.map((g) => [
+    g.id,
+    {
+      subtitle: g.subtitle,
+      accent: g.accent,
+      accentBg: g.accentBg,
+      monogram: g.monogram,
+    },
+  ]),
+);
+
 const CATEGORY_META = {
   all: {
     subtitle: "Бүх онцлох кино & цуврал",
@@ -196,6 +280,12 @@ const CATEGORY_META = {
     icon: () => <HomeIcon />,
     fullWidth: true,
   },
+  kino: {
+    subtitle: "Бүх төрлийн кино · Зөвхөн Админд",
+    accent: "#2dd4bf",
+    accentBg: "rgba(20, 184, 166, 0.18)",
+    icon: () => <FilmIcon />,
+  },
   anime: {
     subtitle: "Тусгай эрхтэй анимэ сан",
     accent: "#818cf8",
@@ -203,6 +293,8 @@ const CATEGORY_META = {
     monogram: "AN",
   },
   ...HENTAI_GENRE_META,
+  ...ADULT_MOVIE_GENRE_META,
+  ...KINO_GENRE_META,
   kdrama: {
     subtitle: "Солонгос олон ангит",
     accent: "#fb7185",
@@ -247,9 +339,9 @@ const CATEGORY_META = {
     adult: true,
   },
   adult: {
-    subtitle: "Насанд хүрэгчдэд",
+    subtitle: "Насанд хүрэгчдийн кино & цуврал",
     accent: "#f43f5e",
-    accentBg: "rgba(244, 63, 94, 0.16)",
+    accentBg: "rgba(244, 63, 94, 0.2)",
     monogram: "18+",
     adult: true,
   },
@@ -398,10 +490,13 @@ function BottomSheet({ open, onClose, title, headerRight, footer, children, clas
   return createPortal(sheetNode, document.body);
 }
 
-function computeCatalogCategoryCounts(allowAnime = canCurrentUserAccessAnime()) {
-  const items = getPublicAdminCatalog(null, { allowAnime }) || [];
+function computeCatalogCategoryCounts(
+  allowAnime = canCurrentUserAccessAnime(),
+  allowAdminMovies = canCurrentUserAccessAdminMovies(),
+) {
+  const items = getPublicAdminCatalog(null, { allowAnime, allowAdminMovies }) || [];
   const hentaiOnly = isHentaiOnlyMode();
-  const categories = getAllSheetCategories({ allowAnime });
+  const categories = getAllSheetCategories({ allowAnime, allowAdminMovies });
   const counts = {
     all: hentaiOnly
       ? items.filter((a) => isHentaiCatalogItem(a)).length
@@ -413,9 +508,33 @@ function computeCatalogCategoryCounts(allowAnime = canCurrentUserAccessAnime()) 
       counts.anime = items.filter((a) => isAnimeCatalogItem(a)).length;
       continue;
     }
+    if (cat.id === ADULT_MOVIE_CATEGORY_ID) {
+      counts[ADULT_MOVIE_CATEGORY_ID] = items.filter((a) =>
+        isAdultMovieCatalogItem(a),
+      ).length;
+      continue;
+    }
+    if (cat.id === KINO_CATEGORY_ID) {
+      counts[KINO_CATEGORY_ID] = items.filter((a) =>
+        isAdminMovieCatalogItem(a),
+      ).length;
+      continue;
+    }
     counts[cat.id] = items.filter((a) =>
       (a.categories || []).includes(cat.id),
     ).length;
+  }
+  for (const g of ADULT_MOVIE_GENRES) {
+    counts[g.id] = items.filter(
+      (a) => isAdultMovieCatalogItem(a) && (a.categories || []).includes(g.id),
+    ).length;
+  }
+  if (allowAdminMovies) {
+    for (const g of KINO_GENRES) {
+      counts[g.id] = items.filter(
+        (a) => isAdminMovieCatalogItem(a) && (a.categories || []).includes(g.id),
+      ).length;
+    }
   }
   return counts;
 }
@@ -428,13 +547,20 @@ export function CategoryBottomSheet({
   onOpenSocial = null,
   categoryCounts = null,
   canAccessAnime = undefined,
+  canAccessAdminMovies = undefined,
 }) {
   const allowAnime =
     canAccessAnime !== undefined
       ? Boolean(canAccessAnime)
       : canCurrentUserAccessAnime();
+  const allowAdminMovies =
+    canAccessAdminMovies !== undefined
+      ? Boolean(canAccessAdminMovies)
+      : canCurrentUserAccessAdminMovies();
   const [liveCounts, setLiveCounts] = useState(() =>
-    categoryCounts ? categoryCounts : computeCatalogCategoryCounts(allowAnime),
+    categoryCounts
+      ? categoryCounts
+      : computeCatalogCategoryCounts(allowAnime, allowAdminMovies),
   );
   const [sheetQuery, setSheetQuery] = useState("");
   const [, setLabelsTick] = useState(0);
@@ -479,19 +605,21 @@ export function CategoryBottomSheet({
     }
     if (!open) return;
     const refresh = () =>
-      setLiveCounts(computeCatalogCategoryCounts(allowAnime));
+      setLiveCounts(computeCatalogCategoryCounts(allowAnime, allowAdminMovies));
     refresh();
     window.addEventListener("streambert:admin-catalog-changed", refresh);
     window.addEventListener("streambert:anime-access-changed", refresh);
+    window.addEventListener("streambert:admin-access-changed", refresh);
     return () => {
       window.removeEventListener("streambert:admin-catalog-changed", refresh);
       window.removeEventListener("streambert:anime-access-changed", refresh);
+      window.removeEventListener("streambert:admin-access-changed", refresh);
     };
-  }, [open, categoryCounts, allowAnime]);
+  }, [open, categoryCounts, allowAnime, allowAdminMovies]);
 
   const counts = categoryCounts || liveCounts;
   const hentaiOnly = isHentaiOnlyMode();
-  const allCategories = getAllSheetCategories({ allowAnime });
+  const allCategories = getAllSheetCategories({ allowAnime, allowAdminMovies });
 
   const visibleCategories = (() => {
     const q = sheetQuery.trim().toLowerCase();
@@ -512,16 +640,28 @@ export function CategoryBottomSheet({
         })
       : allCategories;
     if (!hentaiOnly || q) return list;
-    // Keep "all" pinned first, then private "anime" (when granted), then populated categories by count desc
+    // Keep "all" pinned first, then "18+ Кино", then Admin-only "kino", then private "anime", then populated Hentai categories
     const homeItem = list.find((c) => c.id === "all");
+    const adultMovieItem = list.find((c) => c.id === ADULT_MOVIE_CATEGORY_ID);
+    const adminKinoItem = allowAdminMovies
+      ? list.find((c) => c.id === KINO_CATEGORY_ID)
+      : null;
     const animeItem = allowAnime ? list.find((c) => c.id === "anime") : null;
-    const rest = list.filter((c) => c.id !== "all" && c.id !== "anime");
+    const rest = list.filter(
+      (c) =>
+        c.id !== "all" &&
+        c.id !== ADULT_MOVIE_CATEGORY_ID &&
+        c.id !== KINO_CATEGORY_ID &&
+        c.id !== "anime",
+    );
     const populated = rest
       .filter((c) => (Number(counts?.[c.id]) || 0) > 0)
       .sort((a, b) => (Number(counts?.[b.id]) || 0) - (Number(counts?.[a.id]) || 0));
     const empty = rest.filter((c) => (Number(counts?.[c.id]) || 0) === 0);
     return [
       ...(homeItem ? [homeItem] : []),
+      ...(adultMovieItem ? [adultMovieItem] : []),
+      ...(adminKinoItem ? [adminKinoItem] : []),
       ...(animeItem ? [animeItem] : []),
       ...populated,
       ...empty,
@@ -659,11 +799,16 @@ export default function MobileCategoryBar({
   onClearAllFilters,
   visibleCount = 0,
   canAccessAnime = undefined,
+  canAccessAdminMovies = undefined,
 }) {
   const allowAnime =
     canAccessAnime !== undefined
       ? Boolean(canAccessAnime)
       : canCurrentUserAccessAnime();
+  const allowAdminMovies =
+    canAccessAdminMovies !== undefined
+      ? Boolean(canAccessAdminMovies)
+      : canCurrentUserAccessAdminMovies();
   const [catSheetOpen, setCatSheetOpen] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [railScrollState, setRailScrollState] = useState({
@@ -673,10 +818,12 @@ export default function MobileCategoryBar({
 
   const railRef = useRef(null);
 
-  const navCategories = getNavCategories({ allowAnime });
-  const allSheetCats = getAllSheetCategories({ allowAnime });
+  const navCategories = getNavCategories({ allowAnime, allowAdminMovies });
+  const allSheetCats = getAllSheetCategories({ allowAnime, allowAdminMovies });
   const activeCatObj =
     allSheetCats.find((c) => c.id === activeCategory) ||
+    ADULT_MOVIE_GENRES.find((g) => g.id === activeCategory) ||
+    (allowAdminMovies ? KINO_GENRES.find((g) => g.id === activeCategory) : null) ||
     navCategories.find((c) => c.id === activeCategory) ||
     navCategories[0];
   const isFilteredCategory = activeCategory !== "all";
@@ -878,6 +1025,7 @@ export default function MobileCategoryBar({
         onClose={() => setCatSheetOpen(false)}
         activeCategory={activeCategory}
         canAccessAnime={allowAnime}
+        canAccessAdminMovies={allowAdminMovies}
         onSelectCategory={handlePickCategory}
         categoryCounts={categoryCounts}
       />

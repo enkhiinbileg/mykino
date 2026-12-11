@@ -60,6 +60,286 @@ export function _setHentaiOnlyModeForTests(value) {
 }
 
 export const ANIME_CATEGORY_ID = "anime";
+export const ADULT_MOVIE_CATEGORY_ID = "adult";
+export const KINO_CATEGORY_ID = "kino";
+
+export const KINO_GENRES = [
+  {
+    id: "kino_action",
+    label: "Тулаант",
+    shortLabel: "Тулаант",
+    enLabel: "ACTION",
+    emoji: "💥",
+    monogram: "AC",
+    subtitle: "Адал явдал, тулаант кино",
+    accent: "#f97316",
+    accentBg: "rgba(249, 115, 22, 0.2)",
+    tmdbGenreIds: [28, 12, 10759, 10752],
+    keywords: ["тулаант", "адал явдал", "action", "adventure", "war", "кино"],
+  },
+  {
+    id: "kino_drama",
+    label: "Драма",
+    shortLabel: "Драма",
+    enLabel: "DRAMA",
+    emoji: "🎭",
+    monogram: "DR",
+    subtitle: "Амьдрал, сэтгэл зүйн драма",
+    accent: "#38bdf8",
+    accentBg: "rgba(56, 189, 248, 0.2)",
+    tmdbGenreIds: [18, 36],
+    keywords: ["драма", "түүхэн", "drama", "history", "кино"],
+  },
+  {
+    id: "kino_comedy",
+    label: "Инээдмийн",
+    shortLabel: "Инээдмийн",
+    enLabel: "COMEDY",
+    emoji: "😂",
+    monogram: "CM",
+    subtitle: "Хөгжилтэй, инээдмийн кино",
+    accent: "#facc15",
+    accentBg: "rgba(250, 204, 21, 0.2)",
+    tmdbGenreIds: [35],
+    keywords: ["инээдмийн", "хошин", "comedy", "кино"],
+  },
+  {
+    id: "kino_romance",
+    label: "Хайр дурлал",
+    shortLabel: "Хайр дурлал",
+    enLabel: "ROMANCE",
+    emoji: "❤️",
+    monogram: "RM",
+    subtitle: "Романтик, хайр дурлалын кино",
+    accent: "#fb7185",
+    accentBg: "rgba(244, 63, 94, 0.2)",
+    tmdbGenreIds: [10749],
+    keywords: ["хайр дурлал", "романтик", "romance", "love", "кино"],
+  },
+  {
+    id: "kino_scifi",
+    label: "Уран зөгнөлт",
+    shortLabel: "Уран зөгнөлт",
+    enLabel: "SCI-FI & FANTASY",
+    emoji: "🚀",
+    monogram: "SF",
+    subtitle: "Шинжлэх ухаан, уран зөгнөлт кино",
+    accent: "#34d399",
+    accentBg: "rgba(52, 211, 153, 0.2)",
+    tmdbGenreIds: [878, 14, 10765],
+    keywords: ["уран зөгнөлт", "зөгнөлт", "scifi", "sci-fi", "fantasy", "кино"],
+  },
+  {
+    id: "kino_horror",
+    label: "Аймшгийн",
+    shortLabel: "Аймшгийн",
+    enLabel: "HORROR",
+    emoji: "👻",
+    monogram: "HR",
+    subtitle: "Аймшгийн, ер бусын кино",
+    accent: "#ef4444",
+    accentBg: "rgba(239, 68, 68, 0.2)",
+    tmdbGenreIds: [27],
+    keywords: ["аймшгийн", "horror", "scary", "кино"],
+  },
+  {
+    id: "kino_thriller",
+    label: "Триллер / Гэмт хэрэг",
+    shortLabel: "Триллер",
+    enLabel: "THRILLER & CRIME",
+    emoji: "🔪",
+    monogram: "TH",
+    subtitle: "Хүчдэлтэй, нууцлаг, гэмт хэргийн кино",
+    accent: "#f59e0b",
+    accentBg: "rgba(245, 158, 11, 0.2)",
+    tmdbGenreIds: [53, 80, 9648],
+    keywords: ["триллер", "гэмт хэрэг", "нууцлаг", "thriller", "crime", "mystery", "кино"],
+  },
+  {
+    id: "kino_kdrama",
+    label: "К-Драма / Ази",
+    shortLabel: "К-Драма",
+    enLabel: "K-DRAMA & ASIA",
+    emoji: "🇰🇷",
+    monogram: "KR",
+    subtitle: "Солонгос, Япон, Хятад кино & драма",
+    accent: "#ec4899",
+    accentBg: "rgba(236, 72, 153, 0.2)",
+    tmdbGenreIds: [],
+    keywords: ["к-драма", "солонгос", "ази", "kdrama", "korean", "asian", "драма"],
+  },
+  {
+    id: "kino_series",
+    label: "Цуврал",
+    shortLabel: "Цуврал",
+    enLabel: "TV SERIES",
+    emoji: "📺",
+    monogram: "TV",
+    subtitle: "Олон ангит энгийн цувралууд",
+    accent: "#60a5fa",
+    accentBg: "rgba(96, 165, 250, 0.2)",
+    tmdbGenreIds: [],
+    keywords: ["цуврал", "олон ангит", "series", "tv"],
+  },
+  {
+    id: "kino_animation",
+    label: "Анимац / Гэр бүл",
+    shortLabel: "Анимац",
+    enLabel: "ANIMATION & FAMILY",
+    emoji: "✨",
+    monogram: "FM",
+    subtitle: "Гэр бүлийн болон хүүхэлдэйн кино",
+    accent: "#a78bfa",
+    accentBg: "rgba(167, 139, 250, 0.2)",
+    tmdbGenreIds: [16, 10751],
+    keywords: ["анимац", "гэр бүл", "хүүхэлдэй", "animation", "family", "кино"],
+  },
+];
+
+export const KINO_GENRE_IDS = new Set(KINO_GENRES.map((g) => g.id));
+export const KINO_GENRE_MAP = new Map(KINO_GENRES.map((g) => [g.id, g]));
+export const KINO_CATEGORY_IDS = new Set([KINO_CATEGORY_ID, ...KINO_GENRE_IDS]);
+const LEGACY_REGULAR_KINO_IDS = new Set([
+  "kdrama",
+  "cdrama",
+  "jdrama",
+  "movies",
+  "series",
+  "top10",
+]);
+
+let _currentUserAdminAccess = false;
+let _adminAccessTestOverride = null;
+
+export function canCurrentUserAccessAdminMovies() {
+  return _adminAccessTestOverride !== null
+    ? _adminAccessTestOverride
+    : _currentUserAdminAccess;
+}
+
+export function setCurrentUserAdminAccess(allowed) {
+  const next = Boolean(allowed);
+  if (_currentUserAdminAccess === next) return;
+  _currentUserAdminAccess = next;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("streambert:admin-access-changed", {
+        detail: { allowed: next },
+      }),
+    );
+    window.dispatchEvent(new CustomEvent("streambert:admin-catalog-changed"));
+  }
+}
+
+export function _setAdminAccessForTests(value) {
+  _adminAccessTestOverride = value === null ? null : Boolean(value);
+}
+
+export const ADULT_MOVIE_GENRES = [
+  {
+    id: "adult_erotic_drama",
+    label: "Эротик драма",
+    shortLabel: "Эротик драма",
+    enLabel: "EROTIC DRAMA",
+    emoji: "🎭",
+    monogram: "ED",
+    subtitle: "Хайр дурлал, сэтгэл зүйн 18+ кино",
+    accent: "#fb7185",
+    accentBg: "rgba(244, 63, 94, 0.2)",
+    keywords: ["эротик", "драма", "erotic", "drama", "romance", "18+", "насанд хүрэгчдийн"],
+  },
+  {
+    id: "adult_korean",
+    label: "Солонгос 18+",
+    shortLabel: "Солонгос 18+",
+    enLabel: "KOREAN 18+",
+    emoji: "🇰🇷",
+    monogram: "KR",
+    subtitle: "Солонгосын насанд хүрэгчдийн кино",
+    accent: "#f43f5e",
+    accentBg: "rgba(244, 63, 94, 0.22)",
+    keywords: ["солонгос", "korean", "kr", "к-кино", "18+"],
+  },
+  {
+    id: "adult_japanese",
+    label: "Япон 18+",
+    shortLabel: "Япон 18+",
+    enLabel: "JAPANESE 18+",
+    emoji: "🇯🇵",
+    monogram: "JP",
+    subtitle: "Японы насанд хүрэгчдийн кино & JAV",
+    accent: "#e879f9",
+    accentBg: "rgba(217, 70, 239, 0.2)",
+    keywords: ["япон", "japanese", "jav", "jp", "18+"],
+  },
+  {
+    id: "adult_western",
+    label: "Өрнөдийн 18+",
+    shortLabel: "Өрнөдийн 18+",
+    enLabel: "WESTERN 18+",
+    emoji: "🎬",
+    monogram: "US",
+    subtitle: "Америк, Европын 18+ бүрэн хэмжээний кино",
+    accent: "#f97316",
+    accentBg: "rgba(249, 115, 22, 0.2)",
+    keywords: ["өрнөд", "америк", "европ", "western", "hollywood", "us", "eu", "18+"],
+  },
+  {
+    id: "adult_series",
+    label: "18+ Цуврал",
+    shortLabel: "18+ Цуврал",
+    enLabel: "18+ SERIES",
+    emoji: "📺",
+    monogram: "TV",
+    subtitle: "Олон ангит насанд хүрэгчдийн цуврал",
+    accent: "#a78bfa",
+    accentBg: "rgba(139, 92, 246, 0.2)",
+    keywords: ["цуврал", "series", "tv", "олон ангит", "18+"],
+  },
+  {
+    id: "adult_thriller",
+    label: "Триллер / Нууцлаг 18+",
+    shortLabel: "Триллер 18+",
+    enLabel: "THRILLER 18+",
+    emoji: "🔪",
+    monogram: "TH",
+    subtitle: "Хүчдэлтэй, нууцлаг насанд хүрэгчдийн кино",
+    accent: "#ef4444",
+    accentBg: "rgba(239, 68, 68, 0.2)",
+    keywords: ["триллер", "нууцлаг", "thriller", "mystery", "crime", "18+"],
+  },
+  {
+    id: "adult_uncensored",
+    label: "Цензургүй 18+",
+    shortLabel: "Цензургүй 18+",
+    enLabel: "UNCENSORED 18+",
+    emoji: "🔥",
+    monogram: "UC",
+    subtitle: "Бүрэн хасалтгүй, цензургүй хувилбар",
+    accent: "#f59e0b",
+    accentBg: "rgba(245, 158, 11, 0.22)",
+    keywords: ["цензургүй", "uncensored", "unrated", "хасалтгүй", "18+"],
+  },
+  {
+    id: "adult_short",
+    label: "Богино / Клип",
+    shortLabel: "Богино / Клип",
+    enLabel: "SHORT / CLIP",
+    emoji: "🎞️",
+    monogram: "SH",
+    subtitle: "Богино хэмжээний 18+ видео & клип",
+    accent: "#38bdf8",
+    accentBg: "rgba(56, 189, 248, 0.2)",
+    keywords: ["богино", "клип", "short", "clip", "видео", "18+"],
+  },
+];
+
+export const ADULT_MOVIE_GENRE_IDS = new Set(ADULT_MOVIE_GENRES.map((g) => g.id));
+export const ADULT_MOVIE_GENRE_MAP = new Map(ADULT_MOVIE_GENRES.map((g) => [g.id, g]));
+export const ADULT_MOVIE_CATEGORY_IDS = new Set([
+  ADULT_MOVIE_CATEGORY_ID,
+  ...ADULT_MOVIE_GENRE_IDS,
+]);
 
 let _currentUserAnimeAccess = false;
 let _animeAccessTestOverride = null;
@@ -110,13 +390,22 @@ export const LEGACY_NON_HENTAI_CATEGORIES = [
   { id: "movies", label: "Кино" },
   { id: "series", label: "Цуврал" },
   { id: "top10", label: "Шилдэг 10" },
-  { id: "adult", label: "🔞 18+ Порн видео" },
 ];
 
 export const HENTAI_ADMIN_CATEGORIES = [
   { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
   { id: "hentai", label: "🔞 Хентай (18+)" },
+  { id: "adult", label: "🔞 18+ Кино (Насанд хүрэгчдийн)" },
+  { id: "kino", label: "🎬 Кино (Зөвхөн Админд)" },
   { id: "anime", label: "🎌 Анимэ (Зөвхөн эрхтэй хүмүүст)" },
+  ...KINO_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
+  ...ADULT_MOVIE_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
   ...HENTAI_GENRES.map((g) => ({
     id: g.id,
     label: `${g.emoji} ${g.label}`,
@@ -126,7 +415,17 @@ export const HENTAI_ADMIN_CATEGORIES = [
 export const ADMIN_CATEGORIES = [
   { id: "featured", label: "Онцлох (Нүүр хуудасны эхэнд)" },
   { id: "hentai", label: "🔞 Хентай (18+)" },
+  { id: "adult", label: "🔞 18+ Кино (Насанд хүрэгчдийн)" },
+  { id: "kino", label: "🎬 Кино (Зөвхөн Админд)" },
   { id: "anime", label: "🎌 Анимэ (Зөвхөн эрхтэй хүмүүст)" },
+  ...KINO_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
+  ...ADULT_MOVIE_GENRES.map((g) => ({
+    id: g.id,
+    label: `${g.emoji} ${g.label}`,
+  })),
   ...HENTAI_GENRES.map((g) => ({
     id: g.id,
     label: `${g.emoji} ${g.label}`,
@@ -161,6 +460,80 @@ export function getHentaiGenreById(id) {
   return HENTAI_GENRE_MAP.get(mapped) || null;
 }
 
+export function getAdultMovieGenreById(id) {
+  return ADULT_MOVIE_GENRE_MAP.get(id) || null;
+}
+
+export function getItemAdultMovieGenres(item) {
+  if (!Array.isArray(item?.categories)) return [];
+  const catSet = new Set(item.categories);
+  return ADULT_MOVIE_GENRES.filter((g) => catSet.has(g.id));
+}
+
+export function hasAdultMovieGenreAssigned(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => ADULT_MOVIE_GENRE_IDS.has(c))
+  );
+}
+
+export function isAdultMovieCategoryId(catId) {
+  return ADULT_MOVIE_CATEGORY_IDS.has(String(catId || "").trim());
+}
+
+export function getKinoGenreById(id) {
+  return KINO_GENRE_MAP.get(id) || null;
+}
+
+export function getItemKinoGenres(item) {
+  if (!Array.isArray(item?.categories)) return [];
+  const catSet = new Set(item.categories);
+  return KINO_GENRES.filter((g) => catSet.has(g.id));
+}
+
+export function isKinoCategoryId(catId) {
+  return KINO_CATEGORY_IDS.has(String(catId || "").trim());
+}
+
+/**
+ * Automatically infer regular movie/series sub-genres (`kino_*`) from a TMDB item's
+ * `genre_ids`, `origin_country`, `original_language`, and `media_type`.
+ */
+export function inferKinoGenresFromTmdbItem(item, mediaType = null) {
+  if (!item || typeof item !== "object") return [];
+  const mt =
+    mediaType || item.media_type || (item.first_air_date ? "tv" : "movie");
+  const rawIds = [
+    ...(Array.isArray(item.genre_ids) ? item.genre_ids : []),
+    ...(Array.isArray(item.genres)
+      ? item.genres.map((g) => Number(g?.id)).filter(Number.isFinite)
+      : []),
+  ];
+  const idSet = new Set(rawIds.map(Number));
+  const out = new Set();
+  for (const genre of KINO_GENRES) {
+    if (genre.tmdbGenreIds?.some((gid) => idSet.has(gid))) {
+      out.add(genre.id);
+    }
+  }
+  const countries = Array.isArray(item.origin_country)
+    ? item.origin_country.map((c) => String(c).toUpperCase())
+    : [];
+  const lang = String(item.original_language || "").toLowerCase();
+  if (
+    countries.includes("KR") ||
+    countries.includes("JP") ||
+    countries.includes("CN") ||
+    lang === "ko"
+  ) {
+    out.add("kino_kdrama");
+  }
+  if (mt === "tv") {
+    out.add("kino_series");
+  }
+  return Array.from(out).slice(0, 4);
+}
+
 export function getItemHentaiGenres(item) {
   if (!Array.isArray(item?.categories)) return [];
   const normalized = new Set(
@@ -181,11 +554,20 @@ export function hasHentaiGenreAssigned(item) {
 
 export function normalizeSiteCategory(
   catId,
-  { allowAnime = canCurrentUserAccessAnime() } = {},
+  {
+    allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
+  } = {},
 ) {
   const clean = String(catId || "").trim();
   if (clean === ANIME_CATEGORY_ID) {
     return allowAnime ? ANIME_CATEGORY_ID : "all";
+  }
+  if (KINO_CATEGORY_IDS.has(clean)) {
+    return allowAdminMovies ? clean : "all";
+  }
+  if (ADULT_MOVIE_CATEGORY_IDS.has(clean)) {
+    return clean;
   }
   if (isHentaiOnlyMode()) {
     if (!clean || clean === "all" || clean === "hentai") return "all";
@@ -199,6 +581,7 @@ export function normalizeSiteCategory(
 export const ADULT_CATEGORY_IDS = new Set([
   "hentai",
   "adult",
+  ...ADULT_MOVIE_GENRE_IDS,
   ...HENTAI_GENRE_IDS,
   ...Object.keys(LEGACY_HENTAI_GENRE_ALIASES),
 ]);
@@ -233,25 +616,41 @@ export function isCatalogItemHidden(item) {
 
 export function isCatalogItemVisibleOnSite(
   item,
-  { ignoreSiteMode = false, allowAnime = canCurrentUserAccessAnime() } = {},
+  {
+    ignoreSiteMode = false,
+    allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
+  } = {},
 ) {
   if (!item || isCatalogItemHidden(item)) return false;
   if (isAnimeCatalogItem(item)) {
     return Boolean(allowAnime);
   }
+  if (isExplicitAdminKinoItem(item)) {
+    return Boolean(allowAdminMovies);
+  }
   if (!ignoreSiteMode && isHentaiOnlyMode()) {
-    return isHentaiCatalogItem(item);
+    if (isHentaiCatalogItem(item) || isAdultMovieCatalogItem(item)) return true;
+    return Boolean(allowAdminMovies) && isAdminMovieCatalogItem(item);
   }
   return true;
 }
 
 export function getPublicAdminCatalog(
   catalog = null,
-  { ignoreSiteMode = false, allowAnime = canCurrentUserAccessAnime() } = {},
+  {
+    ignoreSiteMode = false,
+    allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
+  } = {},
 ) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
   return list.filter((item) =>
-    isCatalogItemVisibleOnSite(item, { ignoreSiteMode, allowAnime }),
+    isCatalogItemVisibleOnSite(item, {
+      ignoreSiteMode,
+      allowAnime,
+      allowAdminMovies,
+    }),
   );
 }
 
@@ -270,6 +669,13 @@ export function isHentaiCatalogItem(item) {
   );
 }
 
+export function isAdultMovieCatalogItem(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => ADULT_MOVIE_CATEGORY_IDS.has(c))
+  );
+}
+
 export function isAdultCatalogItem(item) {
   return (
     Array.isArray(item?.categories) &&
@@ -282,6 +688,26 @@ export function isAnimeCatalogItem(item) {
     Array.isArray(item?.categories) &&
     item.categories.includes(ANIME_CATEGORY_ID) &&
     !isAdultCatalogItem(item)
+  );
+}
+
+export function isExplicitAdminKinoItem(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    item.categories.some((c) => KINO_CATEGORY_IDS.has(c)) &&
+    !isAdultCatalogItem(item) &&
+    !isAnimeCatalogItem(item)
+  );
+}
+
+export function isAdminMovieCatalogItem(item) {
+  return (
+    Array.isArray(item?.categories) &&
+    !isAdultCatalogItem(item) &&
+    !isAnimeCatalogItem(item) &&
+    item.categories.some(
+      (c) => KINO_CATEGORY_IDS.has(c) || LEGACY_REGULAR_KINO_IDS.has(c),
+    )
   );
 }
 
@@ -681,9 +1107,17 @@ export function addOrUpdateAdminItem(tmdbItem, options = {}) {
     _adminAdded: true,
   };
 
-  const entryIsAnime = isAnimeCatalogItem(entry);
+  const resolveHeroSection = (it) =>
+    isAnimeCatalogItem(it)
+      ? "anime"
+      : isAdminMovieCatalogItem(it)
+        ? "kino"
+        : isAdultMovieCatalogItem(it) && !isHentaiCatalogItem(it)
+          ? "adult"
+          : "hentai";
+  const entrySection = resolveHeroSection(entry);
   let nextList = list.map((item) =>
-    isHero && isAnimeCatalogItem(item) === entryIsAnime
+    isHero && resolveHeroSection(item) === entrySection
       ? { ...item, isHero: false }
       : item,
   );
@@ -912,6 +1346,7 @@ export function buildAdminCatalogMap(
     includeHidden = false,
     ignoreSiteMode = false,
     allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
   } = {},
 ) {
   const list = Array.isArray(catalog) ? catalog : getAdminCatalog();
@@ -919,7 +1354,11 @@ export function buildAdminCatalogMap(
   for (const entry of list) {
     if (
       !includeHidden &&
-      !isCatalogItemVisibleOnSite(entry, { ignoreSiteMode, allowAnime })
+      !isCatalogItemVisibleOnSite(entry, {
+        ignoreSiteMode,
+        allowAnime,
+        allowAdminMovies,
+      })
     ) {
       continue;
     }
@@ -938,6 +1377,7 @@ export function isItemInAdminCatalog(
     includeHidden = false,
     ignoreSiteMode = false,
     allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
   } = {},
 ) {
   const key = getCatalogItemKey(item);
@@ -947,12 +1387,17 @@ export function isItemInAdminCatalog(
     if (!entry) return false;
     return includeHidden
       ? true
-      : isCatalogItemVisibleOnSite(entry, { ignoreSiteMode, allowAnime });
+      : isCatalogItemVisibleOnSite(entry, {
+          ignoreSiteMode,
+          allowAnime,
+          allowAdminMovies,
+        });
   }
   return buildAdminCatalogMap(catalog, {
     includeHidden,
     ignoreSiteMode,
     allowAnime,
+    allowAdminMovies,
   }).has(key);
 }
 
@@ -969,6 +1414,7 @@ export function filterItemsToAdminCatalog(
     includeHidden = false,
     ignoreSiteMode = false,
     allowAnime = canCurrentUserAccessAnime(),
+    allowAdminMovies = canCurrentUserAccessAdminMovies(),
   } = {},
 ) {
   if (!Array.isArray(items) || items.length === 0) return [];
@@ -979,6 +1425,7 @@ export function filterItemsToAdminCatalog(
           includeHidden,
           ignoreSiteMode,
           allowAnime,
+          allowAdminMovies,
         });
   if (adminMap.size === 0) return [];
 
@@ -989,7 +1436,11 @@ export function filterItemsToAdminCatalog(
     if (!adminEntry) continue;
     if (
       !includeHidden &&
-      !isCatalogItemVisibleOnSite(adminEntry, { ignoreSiteMode, allowAnime })
+      !isCatalogItemVisibleOnSite(adminEntry, {
+        ignoreSiteMode,
+        allowAnime,
+        allowAdminMovies,
+      })
     ) {
       continue;
     }
@@ -1044,6 +1495,11 @@ export function guessDefaultAdminCategories(item, mt = null) {
   }
   if (item?._presetCategory === ANIME_CATEGORY_ID) {
     return [ANIME_CATEGORY_ID];
+  }
+  if (item?._presetCategory === KINO_CATEGORY_ID) {
+    return Array.from(
+      new Set([KINO_CATEGORY_ID, ...inferKinoGenresFromTmdbItem(item, mt)]),
+    );
   }
   if (item?._presetCategory === "adult") {
     return ["adult"];

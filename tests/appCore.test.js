@@ -501,8 +501,9 @@ describe("buildHybridSearchResults", () => {
     expect(results[0].customTitle).toBe("Хаан ширээний тоглоом");
     expect(results.some((r) => r.id === 999)).toBe(false);
     expect(results.some((r) => r.id === 77777)).toBe(false);
-    // Non-hentai items (kdrama & adult porn) are hidden from search in Hentai-only mode
-    expect(buildHybridSearchResults("Нуугдсан", [], catalog)).toEqual([]);
+    // Non-adult/non-hentai items (kdrama) remain hidden while adult movies (18+ Кино) are searchable
+    expect(buildHybridSearchResults("К-Драма", [], catalog)).toEqual([]);
+    expect(buildHybridSearchResults("Нуугдсан", [], catalog).map((r) => r.id)).toEqual([88888]);
     // Searching by Hentai genre keyword (English or Mongolian) finds matching items
     expect(
       buildHybridSearchResults("maid", [], catalog).map((r) => r.id),
@@ -1151,13 +1152,14 @@ describe("release year filtering helpers", () => {
     expect(HENTAI_GENRES.some((g) => g.id === "hentai_school")).toBe(false);
     expect(HENTAI_GENRES.some((g) => g.id === "hentai_incest")).toBe(false);
     expect(HENTAI_GENRES.some((g) => g.id === "hentai_scat")).toBe(false);
-    // Active Hentai-only navbar shows Нүүр + 8 flagship Hentai genres (hiding kdrama, movies, adult porn)
+    // Active Hentai-only navbar shows Нүүр + 18+ Кино + 8 flagship Hentai genres (hiding kdrama, movies, series)
     expect(NAV_CATEGORIES.map((c) => c.id)).toEqual([
       "all",
+      "adult",
       ...HENTAI_NAV_GENRES.map((g) => g.id),
     ]);
     expect(NAV_CATEGORIES.some((c) => c.id === "kdrama")).toBe(false);
-    expect(NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(false);
+    expect(NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
     // Legacy full categories remain preserved for easy future restore
     expect(FULL_NAV_CATEGORIES.some((c) => c.id === "hentai")).toBe(true);
     expect(FULL_NAV_CATEGORIES.some((c) => c.id === "adult")).toBe(true);
@@ -1172,7 +1174,8 @@ describe("release year filtering helpers", () => {
     expect(normalizeSiteCategory("hentai_school")).toBe("all");
     expect(normalizeSiteCategory("hentai")).toBe("all");
     expect(normalizeSiteCategory("kdrama")).toBe("all");
-    expect(normalizeSiteCategory("adult")).toBe("all");
+    expect(normalizeSiteCategory("adult")).toBe("adult");
+    expect(normalizeSiteCategory("adult_korean")).toBe("adult_korean");
     expect(parseRoutePath("/category/hentai_ntr")).toEqual({
       page: "home",
       category: "hentai_ntr",
